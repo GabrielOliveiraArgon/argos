@@ -100,7 +100,7 @@ refuse "senha não fica no disco" fw "grep -rs '$PASSWORD' /etc/argos /var/lib/a
 panel="curl -ksf --max-time 5 https://192.168.50.1:8443/api/session"
 check "painel responde na LAN pelo IP virtual, já com usuário" client "$panel; $panel | grep -q '\"setup_needed\": *false'"
 check "login com o usuário criado" client "curl -ks --fail-with-body --max-time 5 -H 'X-Argos: 1' -H 'Content-Type: application/json' -d '{\"username\":\"admin\",\"password\":\"$PASSWORD\"}' https://192.168.50.1:8443/api/login"
-check "DHCP entrega IP da faixa escolhida" client "timeout 25 dhclient -1 -v -sf /bin/true -lf /tmp/l -pf /tmp/p lan0 >/tmp/dh 2>&1; pkill dhclient; cat /tmp/dh; grep -qE 'DHCPACK of 192\.168\.50\.(1[0-9][0-9]|200) ' /tmp/dh"
+check "DHCP entrega IP da faixa escolhida" client "timeout 25 dhclient -1 -v -sf /bin/true -lf /var/lib/dhcp/dhclient.lab.leases -pf /run/dhclient.lab.pid lan0 >/tmp/dh 2>&1; pkill dhclient; cat /tmp/dh; grep -qE 'DHCPACK of 192\.168\.50\.(1[0-9][0-9]|200) ' /tmp/dh"
 
 check "reinicia" reboot_fw
 check "firewall volta carregado" fw "$rules | grep -q 'hook forward' && systemctl is-active argos-firewall argos"

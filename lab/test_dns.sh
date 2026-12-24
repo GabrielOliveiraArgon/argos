@@ -233,7 +233,8 @@ echo "--- block mode, DHCP"
 base ',"block_mode":"zero","upstream_mode":"forward"' ',"dhcp":[{"id":"lan","interface":"lan","range_start":"192.168.50.150","range_end":"192.168.50.160","router":"192.168.50.1","domain":"cartorio.lan"}]' | put
 apply; daemon; wait_for 's["dhcp"]["serving"]'
 is "zero mode, plain forwarding" "$(ask $D ads.example.com)$(ask $D ads.example.com AAAA)$(ask $D www.example.net)" "NOERROR 0.0.0.0NOERROR ::NOERROR 203.0.113.80"
-LEASE='rm -f /tmp/l; dhclient -1 -v -sf /bin/true -lf /tmp/l -pf /tmp/p lan0 >/tmp/o 2>&1; pkill dhclient; awk "/fixed-address|routers|domain-name/{gsub(/[;\"]/,\"\"); printf \"%s \", \$NF}" /tmp/l'
+# Debian 13 (AppArmor) lets dhclient write its leases only there.
+LEASE='rm -f /var/lib/dhcp/dhclient.lab.leases; dhclient -1 -v -sf /bin/true -lf /var/lib/dhcp/dhclient.lab.leases -pf /run/dhclient.lab.pid lan0 >/tmp/o 2>&1; pkill dhclient; awk "/fixed-address|routers|domain-name/{gsub(/[;\"]/,\"\"); printf \"%s \", \$NF}" /var/lib/dhcp/dhclient.lab.leases'
 is "lease from the range, router, DNS and domain" "$(lab ssh "$N" client "$LEASE")" "192.168.50.15? 192.168.50.1 192.168.50.1 cartorio.lan *"
 MAC=$(lab ssh "$N" client cat /sys/class/net/lan0/address)
 is "lease shown" "$(lab ssh "$N" fw1 "sleep 1; cat /tmp/status")" "*$MAC*192.168.50.15*"
