@@ -197,7 +197,10 @@ def test_devices(st, monkeypatch):
     assert st.saw([n(1), n(2)]) == []                                            # learning
     now += S.LEARN_S + 1
     assert st.saw([n(1), n(2, False)]) == []
+    st.flush()
     assert st.saw([n(3)]) == [n(3)] and st.saw([n(3)]) == []
+    st.flush()
+    assert st._read("SELECT count(*) FROM devices") == [(3,)]                    # without waiting for the minute
     assert [(d["mac"][-1], d["last_seen"]) for d in st.devices()] == [("1", now), ("3", now), ("2", now - S.LEARN_S - 1)]
     st.close()
     again = Store(st.path)

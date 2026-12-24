@@ -118,15 +118,16 @@ fw1 cat /run/argos/test.json; echo
 
 echo "== flood: whatever is not stored is counted"
 rate=$(client "python3 /root/send.py 90000 0")
-client "python3 /root/send.py 100 100" >/dev/null          # a gap shows only when a later line arrives
-seen=$(packets)
-for _ in $(seq 25); do                                     # the queue drains after the flood is over
-  stored=$(rows); lost=$(field fw_lost)
-  [ $((stored + lost)) -ge "$seen" ] && break
-  sleep 1
+for _ in $(seq 25); do
+  # A gap shows only when a later line arrives, and that one needs room in the queue: keep probing while it drains.
+  client "python3 /root/send.py 1 100" >/dev/null; sleep 1.5
+  seen=$(packets); stored=$(rows); lost=$(field fw_lost)
+  [ $((stored + lost)) -eq "$seen" ] && break
 done
 echo "sent $rate/s, seen $seen, stored $stored, counted as lost $lost"
 ok "stored + lost = seen" $((stored + lost)) -eq "$seen"
+ok "the flood did overflow" "$lost" -gt 0
+ok "the loss became an event" "$(sql "SELECT count(*) FROM events WHERE message LIKE '%perdidos por excesso%'")" -ge 1
 ok "still responsive, ms" "$(field lag_ms)" -lt 500
 
 echo "== daemon killed under load; ulogd restarted"

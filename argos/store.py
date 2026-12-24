@@ -133,6 +133,7 @@ class Store:
                         continue
                     self._devices[n["mac"]] = [n["mac"], n["address"], n["interface"], now, now]
                     new.append(n)
+                    self._hourly_due = 0.0            # on disk with the next batch, or a restart would forget it
                 elif n["active"]:
                     d[1], d[2], d[4] = n["address"], n["interface"], now
                 else:
