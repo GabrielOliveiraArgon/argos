@@ -508,6 +508,8 @@ class Services:
         self.ups_low = self.ups_low + 1 if low else 0
         if self.ups_low == 2:                    # twice, so one bad reading does not turn the office off
             event("critical", "nobreak", "Bateria do nobreak no fim: o firewall vai desligar.")
+            if self.notifier:
+                self.notifier.next_at = 0.0      # the pause between two notices would outlive the machine
             time.sleep(notify.GATHER_S + 5)      # lets the notice leave
             systemctl("poweroff")
 

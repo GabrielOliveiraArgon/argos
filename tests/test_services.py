@@ -662,6 +662,21 @@ def test_ups_turns_off_only_with_two_low_readings_on_battery(box, monkeypatch):
     assert box.store.seen[-1][0] == "critical" and "O nobreak não responde" in box.m.status()["warnings"]
 
 
+def test_last_notice_leaves_before_the_shutdown(box, provider, clock, notifier, monkeypatch):
+    box.m.cfg = box.cfg = config(("ups",), dict(notifications=CHAT))
+    box.answers["upsc"] = ("battery.charge: 5\nups.status: OB LB\n", 0)
+
+    def sleep(s):
+        clock.t += s
+        notifier.tick()
+    monkeypatch.setattr(sv.time, "sleep", sleep)
+    box.m._watch_ups()
+    clock.t += notify.GATHER_S
+    notifier.tick()                                                   # "faltou energia" has just left
+    box.m._watch_ups()
+    assert ["poweroff"] in box.acted() and len(provider.seen) == 2 and "vai desligar" in json.loads(provider.seen[1].body)["text"]
+
+
 def test_remote_ups(box):
     box.cfg = config(("ups",), dict(ups_host="nut.example.org"))
     box.answers["upsc"] = ("rack\n", 0)
