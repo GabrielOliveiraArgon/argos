@@ -96,5 +96,11 @@ await run("flows", Number(process.argv[2] || 8105), async (p, t) => {
     const a = (await t.post("/mock", {})).answered, want = { site_name: "2º Ofício de Teste", node: "a", lan: { device: "eth2", address: "10.0.5.2/24" }, sync: { device: "eth3", address: "172.31.255.1/30" }, dhcp: { enabled: true, start: "10.0.5.100", end: "10.0.5.200" } };
     for (const k in want) must(JSON.stringify(a[k]) === JSON.stringify(want[k]), `${k}: ${JSON.stringify(a[k])}`); must(a.ha.lan_vip === "10.0.5.1/24" && a.ha.peer_lan === "10.0.5.3/24" && a.wans.length === 2 && a.wans[0].mode === "pppoe" && a.wans[0].pppoe_user === "cliente@operadora" && !("gateway" in a.wans[0]) && a.wans[1].mode === "dhcp" && a.state === "SP" && a.filter.mode === "deny" && a.filter.exempt.join() === "10.0.5.10", JSON.stringify(a));
   });
+  await t.test("first run: the second node signs in with the first one's users", async () => {
+    await t.post("/mock/reset", { setup: true }); await p.goto("about:blank"); await p.goto(t.base + "/"); await p.see("Primeiro acesso"); await p.fill("Código de instalação", "ARGOS-DEMO-TOKEN"); await p.click("o segundo, para fazer par"); await p.click("Continuar");
+    await p.see("Entrar no par"); await p.fill("IP do primeiro firewall na porta SYNC", "172.31.255.1"); await p.fill("Código de pareamento", "7KQ2-M9XD-4TPA"); await p.click("Continuar"); await p.see("Conferir e concluir"); await p.click("Concluir instalação"); await p.see("Entre com um usuário do primeiro firewall");
+    const a = (await t.post("/mock", {})).answered; must(a.node === "b" && a.pair.address === "172.31.255.1" && a.pair.token === "7KQ2-M9XD-4TPA", JSON.stringify(a));
+    await p.fill("Usuário", "admin"); await p.fill("Senha", "argos-demo-1"); await p.key("Enter"); await p.see("Tudo em ordem");
+  });
   t.ok("no script or policy error", !p.errors.length, [...new Set(p.errors)].slice(0, 3).join(" | "));
 });

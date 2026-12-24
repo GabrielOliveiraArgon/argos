@@ -15,7 +15,7 @@ function hundredEyes() {
 }
 const gate = (root, body, line) => mount(root, h("div.gate", h("div.gate-art", h("div.brand", eye("open"), "ARGOS"), hundredEyes(), h("p", line)), h("main.gate-form", body)));
 
-export function loginPage(root, done) {
+export function loginPage(root, done, notice) {
   if (S.session.setup_needed) return wizard(root, done);
   let totp = false;
   const f = form([
@@ -25,7 +25,7 @@ export function loginPage(root, done) {
   ], {});
   const ok = h("button.btn.primary", { type: "submit" }, "Entrar");
   f.el.style.display = "";
-  f.el.prepend(h("div", h("h1", "Entrar no ARGOS"), h("p.muted", "Use a conta criada pelo administrador deste firewall.")));
+  f.el.prepend(h("div", h("h1", "Entrar no ARGOS"), h("p.muted", "Use a conta criada pelo administrador deste firewall.")), ...(notice ? [note("", notice)] : []));
   f.el.append(ok);
   f.el.addEventListener("submit", async (e) => {
     e.preventDefault(); const v = f.read(); if (!v || ok.disabled) return;
@@ -121,7 +121,7 @@ function wizard(root, done) {
       const check = h("div"), err = h("div");
       const ok = btn("Concluir instalação", async () => {
         ok.disabled = true; ok.setAttribute("aria-busy", "true");
-        try { S.session = await api("setup", { token: a.token, username: a.username, password: a.password, answers: answers() }); done(); }
+        try { S.session = await api("setup", { token: a.token, ...(a.second ? {} : { username: a.username, password: a.password }), answers: answers() }); S.session.user ? done() : loginPage(root, done, "Par formado. Entre com um usuário do primeiro firewall: as contas são as mesmas nos dois."); }
         catch (e) { mount(err, note("bad", e.message)); ok.disabled = false; ok.removeAttribute("aria-busy"); }
       }, { kind: "primary" });
       ok.disabled = !a.second;

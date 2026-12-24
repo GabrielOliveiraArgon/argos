@@ -226,7 +226,7 @@ async def setup(request: Request):
         return err(403, "O código de instalação não confere.", "bad_token")
     S["answers"] = b["answers"]
     reset(answered=b["answers"])
-    S["user"] = {"username": b.get("username") or "admin", "role": "admin"}
+    S["user"] = None if b["answers"].get("pair") else {"username": b["username"], "role": "admin"}   # the pair brings its own users
     return session()
 
 
