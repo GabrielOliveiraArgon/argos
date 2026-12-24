@@ -3,10 +3,12 @@
 # Fails closed: if the saved rules do not load, nothing is forwarded and nothing comes in.
 rendered=/etc/argos/rendered
 if nft -f $rendered/argos.nft; then
-    # Blocked devices, in a table of their own. A fault here must not take the whole office down.
-    if [ -e $rendered/devices.nft ] && ! nft -f $rendered/devices.nft; then
-        echo "argos: os bloqueios por aparelho nao carregaram; entram quando o servico argos subir" >&2
-    fi
+    # Blocked devices and the guest portal, in tables of their own. A fault here must not take the whole office down.
+    for part in devices portal; do
+        if [ -e $rendered/$part.nft ] && ! nft -f $rendered/$part.nft; then
+            echo "argos: $part.nft nao carregou; entra quando o servico argos subir" >&2
+        fi
+    done
     exec sysctl -qw net.ipv4.ip_forward=1
 fi
 sysctl -qw net.ipv4.ip_forward=0
