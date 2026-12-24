@@ -24,9 +24,9 @@ field() { api "$1" GET "$2" | python3 -c "import json, sys; d = json.load(sys.st
 is() { [ "$(field "$1" "$2" "$3")" = "$4" ] || { api "$1" GET "$2"; return 1; }; }
 version_is() { is "$1" update "d['current'] + ' ' + d['state']" "$2 idle"; }
 failed_with() { api "$1" GET update | tee /dev/stderr | grep -q "$2"; }
-same() { [ "$1" = "$2" ] || { diff <(echo "$1") <(echo "$2"); return 1; }; }
+same() { [ -n "$1" ] && [ "$1" = "$2" ] || { diff <(echo "$1") <(echo "$2"); return 1; }; }
 # what an update must never touch; the revision files and the oldest log lines stand for the rest
-kept() { fw "$1" "cd /; sha256sum etc/argos/config.json etc/argos/node.json etc/argos/tls.key var/lib/argos/revisions/*
+kept() { fw "$1" "set -e; cd /; sha256sum etc/argos/config.json etc/argos/node.json etc/argos/tls.key var/lib/argos/revisions/*
     python3 -c 'import sqlite3; print(sqlite3.connect(\"file:/var/lib/argos/argos.db?mode=ro\", uri=True).execute(\"select id, ts, message from events order by id limit 20\").fetchall())'"; }
 offer() { fw 1 "echo '{\"tag_name\": \"v$1\", \"body\": \"notas\", \"assets\": [{\"name\": \"argos-$1.tar.gz\"}, {\"name\": \"argos-$1.tar.gz.sig\"}]}' >/root/www/latest.json"; }
 update_to() { offer "$1"; api 1 POST update/check >/dev/null; api 1 POST update/install; }
@@ -62,6 +62,7 @@ cp "$T/push/www/v0.1.0/argos-0.1.0.tar.gz" "$SRC/install.sh" "$T/push/"
 
 cat >"$T/push/api.py" <<PY
 import http.client, json, ssl, sys
+sys.excepthook = lambda kind, e, _: sys.exit(f"{kind.__name__}: {e}")     # no traceback: the panel restarts during a test
 c = http.client.HTTPSConnection("127.0.0.1", 8443, timeout=60, context=ssl._create_unverified_context())
 h = {"X-Argos": "1", "Content-Type": "application/json"}
 c.request("POST", "/api/login", json.dumps({"username": "admin", "password": "$PASSWORD"}), h)
@@ -90,6 +91,8 @@ import json, pathlib, sys
 p = pathlib.Path(sys.argv[1]); d = json.loads(p.read_text().replace("HA,", "false,")); d["ha"] = None; p.write_text(json.dumps(d))
 PY
 install_argos() { # vm node answers
+    # Two halves of the internet instead of a default route, which ARGOS takes over.
+    lab ssh "$L" "$1" "ip route add 0.0.0.0/1 via 10.0.2.2 dev mgmt0; ip route add 128.0.0.0/1 via 10.0.2.2 dev mgmt0; echo nameserver 10.0.2.3 >/etc/resolv.conf"
     lab push "$L" "$1" "$T/push/" /root/push/
     lab ssh "$L" "$1" "cp -r /root/push/www /root/push/*.py /root/; systemd-run -q sh -c 'bash /root/push/install.sh --source /root/push/argos-0.1.0.tar.gz --answers $3 >/root/inst.log 2>&1; echo \$? >/root/inst.rc'"
     within 180 fw "$2" "test -e /root/inst.rc" && fw "$2" "cat /root/inst.log; exit \$(cat /root/inst.rc)"
@@ -99,8 +102,8 @@ install_argos() { # vm node answers
 lab up "$L" fw1 client || exit 2
 lab push "$L" client "$ARGOS_LAB_DIR/id_lab" /root/id_lab
 check "instala a 0.1.0" install_argos fw1 1 /root/push/a.json
-fw 1 "systemd-run -q --unit=lab-www -p WorkingDirectory=/root/www python3 -m http.server 9900 --bind 127.0.0.1; systemd-run -q --unit=lab-watch python3 /root/watch.py
-    ip route add 0.0.0.0/1 via 10.0.2.2 dev mgmt0; ip route add 128.0.0.0/1 via 10.0.2.2 dev mgmt0"
+[ "$FAILS" = 0 ] || { echo "sem instalação não há o que testar"; exit 1; }
+fw 1 "systemd-run -q --unit=lab-www -p WorkingDirectory=/root/www python3 -m http.server 9900 --bind 127.0.0.1; systemd-run -q --unit=lab-watch python3 /root/watch.py"
 
 if fw 1 "curl -fsS -o /dev/null --max-time 20 http://deb.debian.org/debian/dists/bookworm/InRelease"; then
     job() { local id; id=$(api 1 POST "packages/$1/$2" | python3 -c 'import json, sys; print(json.load(sys.stdin)["id"])') || return 1
@@ -131,13 +134,16 @@ check "o filtro nunca saiu do ar" fw 1 "cat /root/watch; read n bad </root/watch
 
 # ---------- the pair ----------
 lab down "$L" >/dev/null
-lab up "$L" fw1 fw2 client || exit 2
+lab up "$L" fw1 fw2 client || exit 2                 # fw1 and client are new machines again
 lab push "$L" client "$ARGOS_LAB_DIR/id_lab" /root/id_lab
+stage=$FAILS
 check "dupla: instala o primeiro" install_argos fw1 1 /root/push/pair.json
+[ "$FAILS" = "$stage" ] || exit 1
 within 60 is 1 status 'd["ha_role"]' master
 code=$(field 1 ha/token 'd["token"]')
 echo "{\"node\": \"b\", \"sync\": {\"device\": \"sync0\", \"address\": \"172.31.0.2/30\"}, \"pair\": {\"address\": \"172.31.0.1\", \"token\": \"$code\"}}" >"$T/push/b.json"
 check "dupla: instala o segundo" install_argos fw2 2 /root/push/b.json
+[ "$FAILS" = "$stage" ] || exit 1
 fw 1 "systemd-run -q --unit=lab-www -p WorkingDirectory=/root/www python3 -m http.server 9900 --bind 127.0.0.1"
 fw 2 "rm -rf /root/www"
 in_sync() { is 1 status 'd["ha_role"], d["peer"]["in_sync"]' "('master', True)"; }
