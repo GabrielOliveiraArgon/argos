@@ -41,6 +41,7 @@ Complements ARCHITECTURE.md and wins where they differ. Only the integrator edit
 ## Known limits (the panel or the README says them)
 - A new block only counts for new connections; pausing or blocking a device also cuts the open ones.
 - Counters and per-source limits go back to zero when the rules are reloaded.
+- A rule that ties a computer to an IPv4 gateway does not tie its IPv6, which follows the default route.
 - No FTP helper. Passive FTP from inside works like any other connection; active FTP and an FTP server behind a port forward need their own rules.
 
 ## Automatic IPv6 (network and wan; after the current commit is approved)
