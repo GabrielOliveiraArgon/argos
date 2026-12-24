@@ -302,7 +302,7 @@ def phase_gap(text, limit):
 
 
 def phase_role(n, want):
-    check(f"firewall {n} fica {want}", until(60, lambda: fw(int(n), "cat /run/argos/ha.state").strip() == want), fw(int(n), "cat /run/argos/ha.state"))
+    check(f"firewall {n} fica {want}", until(60, lambda: fw(int(n), "cat /run/argos/ha.state").strip().lower() == want), fw(int(n), "cat /run/argos/ha.state"))
 
 
 def phase_link(want):
