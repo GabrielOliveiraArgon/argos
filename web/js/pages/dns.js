@@ -185,7 +185,8 @@ function server(body, ctx) {
   const keys = ["enabled", "upstream_mode", "upstreams", "dnssec", "force_dns", "block_encrypted_dns", "block_mode", "log_queries", "anonymize_clients", "list_update_hours", "extra_clients", "serve_dot", "serve_doh"];
   ctx.draw(() => mount(body, settings("Servidor DNS", null, [
     { k: "enabled", label: "Responder às consultas da rede", type: "switch" },
-    { k: "upstream_mode", label: "Como descobrir os endereços", type: "seg", opts: [["forward_tls", "Servidores com criptografia"], ["forward", "Servidores comuns"], ["recursive", "Direto na raiz"]] },
+    { k: "upstream_mode", label: "Como descobrir os endereços", type: "seg", opts: [["forward_tls", "Servidores com criptografia (padrão)"], ["forward", "Servidores comuns"], ["recursive", "Direto na raiz"]] },
+    { k: "recursive_note", type: "note", if: (v) => v.upstream_mode === "recursive", label: note("warn", "Este modo consulta a internet diretamente e precisa da porta 53 TCP liberada pelo provedor. Se ela estiver bloqueada, os sites param de abrir. Na dúvida, use o modo padrão.") },
     { k: "upstreams", label: "Servidores", type: "list", rows: 3, if: (v) => v.upstream_mode !== "recursive", ph: "1.1.1.1@853#cloudflare-dns.com", help: "Com criptografia: ip@853#nome. Comuns: apenas o IP.", check: (a) => { const b = a.find((u) => V.ip(u.split(/[@#]/)[0])); return b ? `“${b}” precisa começar com um IP.` : null; } },
     { k: "force_dns", label: "Impedir o uso de outro DNS", type: "switch", help: "Computadores configurados com outro servidor são respondidos pelo ARGOS mesmo assim." },
     { k: "block_encrypted_dns", label: "Bloquear DNS criptografado de terceiros", type: "switch", help: "Navegadores usam isso para escapar do filtro." },

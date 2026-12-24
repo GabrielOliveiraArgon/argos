@@ -1,4 +1,5 @@
 // S03
+import { v6 } from "./links.js";
 import { h, mount, head, btn, iconBtn, table, tag, tabs, search, toggle, sheet, empty, icon, ask, toast, note } from "../ui.js";
 import { api } from "../api.js";
 import { S, edit, canEdit, newId, saveItem, dropItem, ifName, ifOpts, gwName } from "../state.js";
@@ -41,6 +42,7 @@ function ruleForm(rule, dir) {
     { k: "source.ports", label: "Portas de origem", type: "list", rows: 2, check: V.port, if: hp, off: [], more: true, help: "Raramente necessário." },
     { k: "family", label: "Versão do IP", type: "seg", opts: [["any", "Ambas"], ["ipv4", "IPv4"], ["ipv6", "IPv6"]], more: true },
     ...(fwd ? [{ k: "gateway", label: "Usar sempre o link", type: "select", opts: [[null, "Automático"], ...S.draft.gateways.map((g) => [g.id, gwName(g.id)])], more: true, help: "Se o link escolhido cair, o tráfego segue pelo que estiver no ar." }] : []),
+    ...(fwd && S.draft.interfaces.some((i) => i.ipv6 === "auto") ? [{ k: "gateway6", type: "note", more: true, if: (o) => o.action === "allow" && S.draft.gateways.some((g) => g.id === o.gateway && !v6(g)), label: note("warn", "O IPv6 deste computador continua saindo pelo link padrão. Crie também uma regra para o gateway IPv6.") }] : []),
     ...(S.draft.qos.classes.length ? [{ k: "qos_class", label: "Prioridade de banda", type: "select", opts: [[null, "Padrão"], ...S.draft.qos.classes.map((c) => [c.id, c.description || c.id])], more: true }] : []),
     { k: "sched", label: "Valer só em certos horários", type: "switch", more: true },
     { k: "schedule.days", label: "Dias", type: "checks", opts: DAYS.map((d, i) => [i, d]), if: (x) => x.sched, req: true, more: true },
