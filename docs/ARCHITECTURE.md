@@ -30,7 +30,7 @@ loads the last ruleset before the network comes up, without waiting for the daem
 | network + wan | argos/modules/network.py, wan.py, tests/test_wan.py, lab/test_wan.sh |
 | dns + dhcp | argos/modules/dns.py, dhcp.py, argos/lists.py, argos/data/*, tests/test_dns.py, tests/test_dhcp.py, lab/test_dns.sh |
 | ha | argos/modules/ha.py, argos/sync.py, tests/test_ha.py, lab/test_ha.sh |
-| core + api | argos/__main__.py, engine.py, store.py, auth.py, api.py, metrics.py, logs.py, tests/test_core.py, tests/test_api.py |
+| core + api | argos/wizard.py, argos/__main__.py, engine.py, store.py, auth.py, api.py, metrics.py, logs.py, tests/test_core.py, tests/test_api.py |
 | ui | web/**, tests/ui/** |
 | installer | install.sh, packaging/**, README.md, lab/test_install.sh |
 | integrator | model.py, contracts.py, docs/ARCHITECTURE.md, lab/lab.py |
@@ -76,7 +76,8 @@ gw_latency_ms/gw_loss_pct (label gateway id), dns_qps, dns_blocked_pct, fw_drops
 
 ## API (JSON, session cookie, header X-Argos: 1 on every write as CSRF guard)
     GET  /api/session                          {setup_needed, user|null, role, version}
-    POST /api/setup                            {username,password} only while there are no users; needs the token printed by the installer {token}
+    POST /api/setup                            {token, username, password, answers} only while there are no users; token printed by the installer
+    POST /api/setup/preview {token, answers}   {ok, errors, config}
     POST /api/login {username,password,totp?}  POST /api/logout
     GET  /api/config                           {revision, config, pending: null|{revision, expires_at}, writable, writable_reason}
     POST /api/config/validate {config}         {ok, errors:[{path,message}]}
@@ -103,6 +104,27 @@ gw_latency_ms/gw_loss_pct (label gateway id), dns_qps, dns_blocked_pct, fw_drops
     POST /api/ha/role {action: release|resume} planned switchover
     POST /ha/sync, GET /ha/state               peer to peer, HMAC-SHA256 with ha.secret + timestamp + nonce
 Errors: {"error": {"code", "message"}} with message in pt-BR. Viewer role: GET only.
+
+## First-run wizard (what changes from site to site)
+`argos/wizard.py`: `build(answers) -> Config`, pure, one source for both front ends: the terminal
+(`argos setup`, run by install.sh, prompts in pt-BR with detected defaults, also
+`argos setup --answers FILE` for unattended installs) and the web wizard. Answers (JSON):
+
+    {"site_name": "1o Oficio de Exemplo", "node": "a",
+     "lan":  {"device": "eth2", "address": "192.168.0.2/24"},
+     "wans": [{"device": "eth0", "mode": "dhcp|static|keep", "address": "x/yy", "gateway": "x", "name": "Link 1", "monitor": "1.1.1.1"}, ...],
+     "sync": {"device": "eth3", "address": "172.31.255.1/30"} | null,
+     "dhcp": {"enabled": true, "start": "192.168.0.100", "end": "192.168.0.200"},
+     "ha":   {"enabled": true, "lan_vip": "192.168.0.1/24", "peer_lan": "192.168.0.3/24", "peer_sync": "172.31.255.2/30",
+              "wans": [{"vip": "x/yy"|null, "peer_address": "x/yy"|null}, ...]} | null}
+
+Defaults are derived so most answers are Enter: with LAN 192.168.0.1/24 as the network's gateway and HA on,
+.1 is the virtual IP, .2 and .3 the nodes. The usual hardware is four ports: WAN1, WAN2, LAN and SYNC;
+one WAN or no HA must work too. The wizard identifies ports by name, MAC, driver and link state, and can
+blink a port (`ethtool -p`) when ethtool exists. Secure defaults: LAN may go out, nothing comes in, DNS filter on.
+The second node answers only: node b, its LAN and SYNC device, address of node a, pairing code. Everything else
+is copied from node a. WAN mode dhcp: Interface.mode "dhcp"; the gateway address "dhcp" means "from the lease".
+No site data ever enters the public repository.
 
 ## High availability
 Two nodes with the same document. keepalived runs every virtual IP in one sync group, so all

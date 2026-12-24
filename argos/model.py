@@ -71,7 +71,8 @@ class Interface(Item):
     device: str = Field(..., regex=IFNAME)           # eth0, or eth0.20 for a VLAN
     role: Literal["lan", "wan", "sync", "opt"]
     # unmanaged: keep whatever Debian configured. static: ARGOS owns the addresses.
-    mode: Literal["unmanaged", "static"] = "unmanaged"
+    # dhcp: ARGOS runs the DHCP client on it (WAN links).
+    mode: Literal["unmanaged", "static", "dhcp"] = "unmanaged"
     addresses: Dict[NodeId, List[str]] = {}          # node -> ["192.168.0.2/24"], static only
     vlan_parent: Optional[str] = Field(None, regex=IFNAME)
     vlan_id: Optional[int] = Field(None, ge=1, le=4094)
@@ -90,7 +91,7 @@ class Interface(Item):
 
 class Gateway(Item):
     interface: str = Field(..., regex=ID)
-    address: str                                     # next hop
+    address: str                                     # next hop, or "dhcp": taken from the interface's lease
     monitor: str                                     # address to ping through this link
     interval_s: float = Field(1.0, ge=0.5, le=60)
     loss_down_pct: int = Field(40, ge=5, le=100)     # over the last 10 probes
@@ -99,8 +100,8 @@ class Gateway(Item):
     weight: int = Field(1, ge=1, le=100)             # share between gateways of the same tier
 
     @validator("address", "monitor")
-    def _ip(cls, v):
-        return str(ipaddress.ip_address(v))
+    def _ip(cls, v, field):
+        return v if v == "dhcp" and field.name == "address" else str(ipaddress.ip_address(v))
 
 
 class StaticRoute(Item):
@@ -368,6 +369,7 @@ class User(M):
 
 
 class System(M):
+    site_name: str = Field("", max_length=80)        # the notary office, shown in the UI; never emitted to files
     timezone: str = Field("America/Sao_Paulo", regex=r"^[A-Za-z0-9_+-]+(/[A-Za-z0-9_+-]+)*\Z")
     web_port: int = Field(8443, ge=1, le=65535)
     web_interfaces: List[str] = []                   # interface ids allowed to open the UI; empty = lan and sync
