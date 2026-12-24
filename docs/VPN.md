@@ -1,6 +1,6 @@
 # VPN: situação em 24/12/2026
 
-O código está completo, mas **nunca rodou em máquina virtual nem em Debian 12**. Não use em produção antes do teste descrito abaixo.
+O código está completo, mas **nunca rodou em máquina virtual nem em Debian 13**. Não use em produção antes do teste descrito abaixo.
 
 ## O que está pronto
 
@@ -29,7 +29,7 @@ Os campos da configuração estão em `argos/model.py` (classe `Vpn`).
 
 - WireGuard com tráfego.
 - IPsec inteiro.
-- Os serviços sob o systemd e o AppArmor do Debian 12.
+- Os serviços sob o systemd e o AppArmor do Debian 13.
 - Troca entre os dois firewalls, planejada e por queda de energia.
 - Leitura do QR code.
 - O aviso de cliente sem tráfego com a espera real de um minuto (só tem teste unitário).
@@ -54,7 +54,6 @@ Ele espera a vez na fila, cria as máquinas `argoslab-vpn-*`, mostra `PASS` ou `
 
 ## Pendências fora deste módulo
 
-- O pacote `wireguard` precisa instalar também o `qrencode`; sem ele não há QR code.
 - O importador do pfSense precisa preencher `legacy_lzo` a partir do campo de compressão.
 
 ## VPN do monitoramento
