@@ -100,7 +100,9 @@ class _Ruleset:
         self.device = {i.id: i.l3_device for i in cfg.all_interfaces()}
         self.wan = self.by_role("wan")
         self.inside = self.by_role("lan", "opt")
-        self.near = self.inside + self.by_role("vpn")
+        # Not the links where ARGOS is the client: nothing enters from them without a rule.
+        links = {f"vpn_{t.id}" for t in cfg.vpn.openvpn_links}
+        self.near = self.inside + [i.l3_device for i in cfg.by_role("vpn") if i.id not in links]
         self.aliases = {a.id: a for a in self.fw.aliases if a.enabled}
         self.marks = {g.id: 0x100 + n for n, g in enumerate(cfg.gateways, 1) if g.enabled}
         self.classes = {c.id: n << 20 for n, c in enumerate(cfg.qos.classes, 1) if c.enabled}
@@ -282,19 +284,14 @@ class _Ruleset:
         return log + ["counter name r_default drop"]
 
     def forward(self) -> List[str]:
-        dns = self.cfg.dns
         # These links carry less than 1500 bytes and many sites drop the ICMP that would say so.
         thin = self.by_role("vpn") + [i.l3_device for i in self.cfg.by_role("wan") if i.mode == "pppoe"]
         out = [f"{way} {_names(thin)} tcp flags & (syn | rst) == syn tcp option maxseg size set rt mtu"
                for way in ("iifname", "oifname")] if thin else []
         out += ["ct state established,related accept", "ct state invalid drop"] + self.syn_guard()
-        if dns.enabled and dns.block_encrypted_dns and self.inside:
+        if self.dns_guard():
             self.counters.add("r_encrypted_dns")
-            end = f"counter name r_encrypted_dns {_log('encrypted_dns', 'reject')} reject with icmpx admin-prohibited"
-            source = f"iifname {_names(self.inside)} meta l4proto {{ tcp, udp }}"
-            out.append(f"{source} th dport 853 {end}")
-            out += [f"{source} th dport 443 {key} daddr {_set(_nets(_doh(), version))} {end}"
-                    for version, (_, key) in FAMILIES.items() if _nets(_doh(), version)]
+            out.append(f"iifname {_names(self.inside)} meta l4proto {{ tcp, udp }} th dport {{ 443, 853 }} jump dns_guard")
         out += self.user_rules("forward")
         for p in self.forwards:
             self.counters.add(f"pf_{p.id}")
@@ -303,6 +300,40 @@ class _Ruleset:
             out.append(f"ct status dnat {key} daddr {p.target} {self._proto(p)} "
                        f"th dport {_set(self._target_ports(p))} counter name pf_{p.id}{log} accept")
         return out + self.default_drop()
+
+    # ----- DNS by client group -----
+    def dns_groups(self, normal: str, deny: str) -> List[str]:
+        """One verdict per client, chosen like the dns module does: the most specific entry wins, "default" is the rest.
+        A group that does not filter, or is outside its schedule, is left alone."""
+        dns = self.cfg.dns
+        if not (dns.enabled and self.inside):
+            return []
+        policies = [p for p in dns.policies if p.enabled]
+        entries = sorted(((_net(c), p) for p in policies for c in p.clients), key=lambda e: -e[0].prefixlen)
+        found = [(f"{FAMILIES[n.version][1]} saddr {n} ", p) for n, p in entries]
+        found += [("", p) for p in policies if p.id == "default"]
+        out = []
+        for who, p in found:
+            verdict = "return" if not p.filtering else deny if p.default_action == "deny" else normal
+            if p.schedule and verdict != "return":
+                out += [f"{who}{t} {verdict}" for t in _schedule(p.schedule, self.cfg.system.timezone)]
+                verdict = "return"
+            out.append(who + verdict)
+        return out if any(not line.endswith("return") for line in out) else []
+
+    def dns_force(self) -> List[str]:
+        return self.dns_groups("redirect to :53" if self.cfg.dns.force_dns else "return", "redirect to :53")
+
+    def dns_guard(self) -> List[str]:
+        """Sees only ports 443 and 853."""
+        return self.dns_groups("goto dns_open" if self.cfg.dns.block_encrypted_dns else "return", "goto dns_strict")
+
+    @staticmethod
+    def encrypted_dns(strict: bool) -> List[str]:
+        end = f"counter name r_encrypted_dns {_log('encrypted_dns', 'reject')} reject with icmpx admin-prohibited"
+        # QUIC would hide the site's name from every other check.
+        return [f"th dport 853 {end}"] + ([f"udp dport 443 {end}"] if strict else []) + [
+            f"{key} daddr {_set(_nets(_doh(), v))} {end}" for v, (_, key) in FAMILIES.items() if _nets(_doh(), v)]
 
     # ----- NAT -----
     @staticmethod
@@ -363,8 +394,8 @@ class _Ruleset:
             key = FAMILIES[version][1]
             devices = sorted({self.device[n.interface], *self.near})
             out.append(f"iifname {_names(devices)} {key} daddr {n.external} dnat {key} to {n.internal}")
-        if cfg.dns.enabled and cfg.dns.force_dns and self.inside:
-            out.append(f"iifname {_names(self.inside)} meta l4proto {{ tcp, udp }} th dport 53 fib daddr type != local redirect to :53")
+        if self.dns_force():
+            out.append(f"iifname {_names(self.inside)} meta l4proto {{ tcp, udp }} th dport 53 fib daddr type != local jump dns_force")
         return out
 
     @staticmethod
@@ -477,6 +508,12 @@ class _Ruleset:
         body = [f"counter {c} {{ }}" for c in sorted(self.counters)] + self.alias_sets() + self.sets
         for name, hook, rules in chains:
             body += [f"chain {name} {{", f"\t{hook}", *(f"\t{r}" for r in rules), "}"]
+        for name, rules in (("dns_force", self.dns_force()), ("dns_guard", self.dns_guard())):
+            if rules:
+                body += [f"chain {name} {{", *(f"\t{r}" for r in rules), "}"]
+        if self.dns_guard():
+            for name, strict in (("dns_open", False), ("dns_strict", True)):
+                body += [f"chain {name} {{", *(f"\t{r}" for r in self.encrypted_dns(strict)), "}"]
         # Declare, delete, define: one transaction, whether or not the table existed.
         return "\n".join(["#!/usr/sbin/nft -f", "# Generated by ARGOS. Changes here are lost.",
                           "table inet argos { }", "delete table inet argos", "table inet argos {",

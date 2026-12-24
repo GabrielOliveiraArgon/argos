@@ -54,7 +54,7 @@ for p in sys.argv[1:]:
     threading.Thread(target=S(("::", int(p)), H).serve_forever).start()
 E
 cat >"$TMP/probe.py" <<'E'
-"""probe.py HOST PORT [who|mss|hold N|stream N|burst N] [--from ADDRESS]"""
+"""probe.py HOST PORT [who|mss|udp|hold N|stream N|burst N] [--from ADDRESS]"""
 import socket, sys, time
 a = sys.argv[1:]
 src = None
@@ -90,6 +90,8 @@ try:
             assert int(line[:6]) == want and len(line) == 1008, "corrupted"
             want += 1
         print(f"received {want} of {cmd[1]} longest pause {longest * 1000:.0f} ms")
+    elif cmd[0] == "udp":                                   # nobody answers: a refusal is an error at once, else a timeout
+        s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM); s.settimeout(1.5); s.connect((host, port)); s.send(b"x"); s.recv(9)
     else:
         s = connect(); s.sendall(cmd[0].encode() + b"\n"); print(s.makefile().readline().strip())
 except Exception as e:
@@ -300,6 +302,18 @@ try "known DNS over HTTPS refused" "FAILED* after 0.*" client 1.1.1.1 443
 try "other HTTPS works" "10.10.1.2 on 443" client 203.0.113.10 443
 
 gather
+echo "# DNS by client group: the client is restricted, the second host is exempt"
+is "groups load" "applied in*" "$(apply '{"top":{"dns":{"force_dns":false,"block_encrypted_dns":false,"policies":[{"id":"default","name":"Todos"},
+ {"id":"caixa","name":"Caixa","clients":["192.168.50.100"],"default_action":"deny","only_resolved":false},{"id":"livre","name":"Livre","clients":["192.168.50.101"],"filtering":false}]}}}')"
+try "restricted: DNS is forced" "192.0.2.53" on client 'dig +short +time=2 +tries=1 @203.0.113.10 argos.test'
+try "restricted: DNS over TLS refused" "FAILED* after 0.*" client 203.0.113.10 853
+try "restricted: QUIC refused" "FAILED* after 0.*" client 203.0.113.10 443 udp
+try "restricted: HTTPS over TCP works" "10.10.1.2 on 443" client 203.0.113.10 443
+try "exempt: DNS goes where it was sent" "*timed out*" on client 'ip netns exec srv dig +short +time=1 +tries=1 @203.0.113.10 argos.test'
+try "exempt: DNS over TLS works" "10.10.1.2 on 853" on client "ip netns exec srv $PROBE 203.0.113.10 853"
+try "exempt: QUIC passes" "FAILED TimeoutError*" on client "ip netns exec srv $PROBE 203.0.113.10 443 udp"
+gather
+
 echo "# limits"
 is "limits load" "applied in*" "$(apply '{"rules":[{"id":"few","action":"allow","protocol":"tcp","destination":{"ports":["9000"]},"max_conn_per_source":3}],
  "port_forwards":[{"id":"web","interface":"wan1","external_port":"3390","target":"192.168.50.100","target_port":8080}]}')"

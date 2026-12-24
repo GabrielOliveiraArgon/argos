@@ -192,18 +192,37 @@ def test_gateway_marks():
 
 
 def test_dns_redirect_and_encrypted_dns(monkeypatch):
-    c = chains()
-    assert lines(c["nat_in"], "th dport 53 fib daddr type != local redirect to :53")
-    assert lines(c["forward"], "th dport 853")
     monkeypatch.setattr(firewall, "_doh", lambda: ["1.1.1.1", "2620:fe::fe"])
     c = chains()
-    assert lines(c["forward"], "th dport 443 ip daddr { 1.1.1.1/32 }") and lines(c["forward"], "th dport 443 ip6 daddr { 2620:fe::fe/128 }")
+    assert lines(c["nat_in"], "th dport 53 fib daddr type != local jump dns_force") and c["dns_force"] == ["redirect to :53"]
+    assert lines(c["forward"], "th dport { 443, 853 } jump dns_guard") and c["dns_guard"] == ["goto dns_open"]
+    assert [x.split(" counter")[0] for x in c["dns_open"]] == ["th dport 853", "ip daddr { 1.1.1.1/32 }", "ip6 daddr { 2620:fe::fe/128 }"]
     monkeypatch.setattr(firewall, "_nft", Nft())
-    assert firewall.module.status() == {"loaded": True, "warnings": []}
+    assert module.status() == {"loaded": True, "warnings": []}
     monkeypatch.setattr(firewall, "_doh", lambda: [])       # list missing: no broken rule, and a warning
-    assert not lines(chains()["forward"], "th dport 443") and "HTTPS" in firewall.module.status()["warnings"][0]
+    assert len(chains()["dns_open"]) == 1 and "HTTPS" in module.status()["warnings"][0]
     c = chains(dns={"enabled": False})
-    assert not lines(c["nat_in"], "redirect") and not lines(c["forward"], "853") and not lines(c["input"], "dport 53")
+    assert "dns_force" not in c["text"] and "dns_guard" not in c["text"] and not lines(c["input"], "dport 53")
+    c = chains(dns={"force_dns": False, "block_encrypted_dns": False})
+    assert "dns_force" not in c["text"] and "dns_guard" not in c["text"]
+
+
+def test_dns_groups():
+    everyone = {"id": "default", "name": "Todos"}
+    groups = [everyone, {"id": "caixa", "name": "x", "clients": ["192.168.50.0/25"], "default_action": "deny"},
+              {"id": "livre", "name": "x", "clients": ["192.168.50.9", "fd00::9"], "filtering": False},
+              {"id": "off", "name": "x", "enabled": False, "clients": ["192.168.50.10"], "filtering": False}]
+    c = chains(dns={"policies": groups, "force_dns": False, "block_encrypted_dns": False})
+    # Most specific first; a restricted group is always forced; the rest follows the switches.
+    assert c["dns_force"] == ["ip6 saddr fd00::9/128 return", "ip saddr 192.168.50.9/32 return",
+                              "ip saddr 192.168.50.0/25 redirect to :53", "return"]
+    assert "ip saddr 192.168.50.0/25 goto dns_strict" in c["dns_guard"] and c["dns_guard"][-1] == "return"
+    assert lines(c["dns_strict"], "udp dport 443") and not lines(c["dns_open"], "udp dport 443")
+    # Outside its schedule a group is left alone.
+    groups[1]["schedule"] = {"days": [0], "start": "08:00", "end": "09:00"}
+    c = chains(dns={"policies": groups})
+    [on], [off] = lines(c["dns_guard"], "meta hour"), [x for x in c["dns_guard"] if x == "ip saddr 192.168.50.0/25 return"]
+    assert on.endswith("goto dns_strict") and c["dns_guard"].index(on) + 1 == c["dns_guard"].index(off)
 
 
 def test_scoped_ipv6_text_never_reaches_the_ruleset():
@@ -215,6 +234,16 @@ def test_scoped_ipv6_text_never_reaches_the_ruleset():
                {"outbound_mode": "manual", "outbound": [{"id": "o", "interface": "wan1", "to": evil}]}):
         with pytest.raises(ValueError):                     # refused by the model or by the renderer
             chains(fw)
+
+
+def test_link_where_argos_is_the_client_gets_no_service(monkeypatch):
+    from argos.model import Interface
+    monkeypatch.setattr(Config, "all_interfaces", lambda self: self.interfaces + [
+        Interface(id="vpn_mon", device="oc_mon", role="vpn"), Interface(id="vpn_wg", device="wg_wg", role="vpn")])
+    pem = "-----BEGIN CERTIFICATE-----\nAA==\n-----END CERTIFICATE-----\n"
+    c = chains(vpn={"openvpn_links": [{"id": "mon", "server": "vpn.example.com", "ca_cert": pem, "cert": pem, "key": pem}]})
+    ours = [x for x in lines(c["input"], "oc_mon") if "dport 123" not in x]     # 123 comes from service_inputs()
+    assert not ours and lines(c["input"], '"wg_wg"')
 
 
 def test_description_is_never_emitted():
