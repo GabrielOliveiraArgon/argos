@@ -13,14 +13,8 @@ check() { if [ "$2" = 0 ]; then echo "PASS $1"; else echo "FAIL $1"; failed=1; f
 finish() { [ -n "${KEEP:-}" ] || lab down "$LAB"; exit $failed; }
 trap 'failed=1; finish' INT TERM
 lab up "$LAB" fw1 client isp || { failed=1; finish; }
-# Not in the base image: ppp and ifupdown here, a PPPoE server on the provider's side, and
-# Debian's normal kernel (the cloud one has no PPPoE). Needs internet, about three minutes.
-prepare() { lab ssh "$LAB" "$1" "dpkg -s ${*:2} >/dev/null 2>&1 && modprobe pppoe 2>/dev/null && exit 0
-  ip route replace default via 10.0.2.2 dev mgmt0; rm -f /etc/resolv.conf; echo nameserver 10.0.2.3 > /etc/resolv.conf
-  export DEBIAN_FRONTEND=noninteractive; { apt-get update -q && apt-get install -yq --no-install-recommends linux-image-amd64 ${*:2}; } >/root/apt.log 2>&1 || { tail -5 /root/apt.log; exit 1; }
-  rm -f /boot/vmlinuz-*cloud* /boot/initrd.img-*cloud*; update-grub >/dev/null 2>&1; ip route del default via 10.0.2.2 dev mgmt0; systemd-run -q --on-active=1 reboot"; }
-prepare fw1 ppp ifupdown & prepare isp ppp pppoe & wait; sleep 12
-lab up "$LAB" fw1 client isp >/dev/null
+# Only downloaded in the base image: once installed, cloud-init would configure the network through it.
+fw 'DEBIAN_FRONTEND=noninteractive apt-get install -yq --no-download ifupdown >/root/apt.log 2>&1 || { tail -5 /root/apt.log; exit 1; }'
 fw 'modprobe pppoe && command -v pppd ifup >/dev/null' && lab ssh "$LAB" isp 'modprobe pppoe && command -v pppoe-server >/dev/null'; check "ppp, pppoe and ifupdown available in the VMs" $?
 fw "mkdir -p /opt/argos-test"
 for l in wan0 wan1; do lab link "$LAB" fw1 $l on; done
@@ -67,90 +61,7 @@ while True:
     time.sleep(0.2)
 E2
 
-fw 'cat > /root/drv.py' <<'E2'
-"""conf VARIANT writes /root/conf.json; run applies it whenever it changes and runs the links."""
-import asyncio, json, subprocess, sys, time
-from pathlib import Path
-sys.path.insert(0, "/opt/argos-test")
-from argos.contracts import Context
-from argos.model import Config
-from argos.modules import network, wan
-MODS = [network.module, wan.module]
-CONF, DONE, STATE, EVENTS = Path("/root/conf.json"), Path("/run/done"), Path("/run/state.json"), Path("/run/events.log")
-
-def conf(kind):
-    st = lambda i, *a: {"id": i, "device": i, "role": i[:3] if i[:3] in ("lan", "wan") else "sync", "mode": "static", "addresses": {"a": list(a)}}
-    ifs = [st("lan0", "192.168.50.2/24", "192.168.50.1/24"), st("wan0", "10.10.1.2/24"), st("wan1", "10.10.2.2/24")]
-    if kind == "second":                             # bridge, bond, PPPoE, IPv6 announcements
-        ifs[0].update(device="br0", kind="bridge", members=["lan0"], ipv6_ra=True)
-        ifs[0]["addresses"]["a"].append("2001:db8:50::1/64")
-        ifs[2] = {"id": "wan1", "device": "wan1", "role": "wan", "mode": "pppoe", "pppoe_user": "cartorio@lab", "pppoe_password": "se#nha'1"}
-        ifs.append({**st("sync0", "172.31.0.1/30"), "device": "bond0", "kind": "bond", "members": ["sync0"]})
-    if kind == "ifupdown":
-        ifs = ifs[:2] + [st("sync0", "172.31.0.1/30", "172.31.0.9/30")]
-    if kind == "dhcp":
-        ifs[2] = {"id": "wan1", "device": "wan1", "role": "wan", "mode": "dhcp"}
-    if kind in ("failover", "balance"):
-        ifs.append({"id": "vlan20", "device": "lan0.20", "role": "opt", "mode": "static", "vlan_parent": "lan0", "vlan_id": 20,
-                    "addresses": {"a": ["192.168.20.1/24"]}})
-    gws = [{"id": "g0", "description": "Link 1", "interface": "wan0", "address": "10.10.1.1", "monitor": "1.1.1.1", "tier": 1},
-           {"id": "g1", "description": "Link 2", "interface": "wan1", "address": "dhcp" if kind in ("dhcp", "second") else "10.10.2.1",
-            "monitor": "1.0.0.1", "tier": 1 if kind == "balance" else 2}]
-    if kind == "ifupdown":
-        gws = gws[:1]
-    routes = [{"id": "r1", "network": "10.99.0.0/16", "via": "192.168.50.100"}]
-    CONF.write_text(json.dumps({"system": {"site_name": str(time.time())}, "interfaces": ifs, "gateways": gws, "static_routes": routes}))
-
-class Store:
-    def event(self, level, source, message, data=None):
-        with EVENTS.open("a") as f:
-            print(f"{time.time():.2f} {level} {message}", file=f)
-
-def apply(cfg):
-    for m in MODS:
-        files = m.render(cfg, "a")
-        for f in files:
-            Path(f.path).parent.mkdir(parents=True, exist_ok=True)
-            Path(f.path).write_text(f.content)
-        errors = m.check({f.path: Path(f.path) for f in files})
-        if errors:
-            raise RuntimeError(errors)
-        m.apply(cfg, "a", [f.path for f in files])
-
-async def run():
-    cfg, seen = None, None
-    ctx = Context("a", lambda: cfg, Store())
-    tasks = []
-    while True:
-        text = CONF.read_text()
-        if text != seen:
-            seen, cfg = text, Config.parse_raw(text)
-            try:
-                await asyncio.to_thread(apply, cfg)
-                DONE.write_text("ok")
-            except Exception as e:
-                DONE.write_text(f"erro: {e}")
-            tasks = tasks or [asyncio.create_task(m.run(ctx)) for m in MODS]
-        ctx.state["ha_role"] = Path("/run/role").read_text().strip() if Path("/run/role").exists() else "standalone"
-        STATE.write_text(json.dumps(ctx.state.get("gateways", {})))
-        await asyncio.sleep(0.1)
-
-if sys.argv[1] == "conf":
-    conf(sys.argv[2])
-elif sys.argv[1] == "unload":                        # a first installation that fails: apply, then undo
-    def look():
-        out = subprocess.run("ip -br -4 a | sed 's/ metric [0-9]*//g' | awk '{$1=$1;print}'; ip rule; ip route show default; ls /etc/systemd/network", shell=True, capture_output=True, text=True)
-        return out.stdout
-    before = look()
-    apply(Config.parse_raw(CONF.read_text()))
-    during = look()
-    for m in MODS[::-1] * 2:
-        m.unload()
-    time.sleep(3)
-    print("ok" if look() == before != during else f"BEFORE\n{before}\nDURING\n{during}\nAFTER\n{look()}")
-else:
-    asyncio.run(run())
-E2
+lab push "$LAB" fw1 lab/wan_driver.py /root/drv.py
 
 fw 'cat > /root/marks.nft; sysctl -qw net.ipv4.ip_forward=1; nft delete table inet argos 2>/dev/null; nft -f /root/marks.nft' <<'E2'
 table inet argos {
@@ -264,7 +175,16 @@ sys.path.insert(0, "/opt/argos-test")
 from argos.modules import network, wan
 wan.module.unload(); network.module.unload()
 E2
-fw 'printf "auto sync0\nallow-hotplug sync0\niface sync0 inet static\n  address 172.31.0.1/30\nauto wan0\niface wan0 inet static\n  address 10.10.1.2/24\n  gateway 10.10.1.1\n" > /etc/network/interfaces; rm -f /run/systemd/network/10-netplan-{sync0,wan0}.network; networkctl reload; ip addr flush dev sync0; ip addr flush dev wan0; ifup sync0 wan0; sleep 1'
+# Only ifupdown may own these cards: netplan writes its files again at every daemon-reload.
+fw 'python3 -' <<'E2'
+import glob, yaml
+for f in glob.glob("/etc/netplan/*.yaml"):
+    d = yaml.safe_load(open(f))
+    for card in "sync0", "wan0":
+        d["network"]["ethernets"].pop(card, None)
+    yaml.safe_dump(d, open(f, "w"))
+E2
+fw 'printf "auto sync0\nallow-hotplug sync0\niface sync0 inet static\n  address 172.31.0.1/30\nauto wan0\niface wan0 inet static\n  address 10.10.1.2/24\n  gateway 10.10.1.1\n" > /etc/network/interfaces; systemctl daemon-reload; networkctl reload; ip addr flush dev sync0; ip addr flush dev wan0; ifup sync0 wan0; sleep 1; ip route show default | grep -q "via 10.10.1.1 dev wan0"'; check "ifupdown owns the cards" $?
 r=$(fw 'python3 /root/drv.py conf ifupdown; python3 /root/drv.py unload'); [ "$r" = ok ]; check "unload gives cards, addresses and default route back" $?; [ "$r" = ok ] || echo "$r"
 fw 'ifquery --state sync0 >/dev/null'; check "ifupdown has its card back" $?
 driver; r=$(apply ifupdown); [ "$r" = ok ]; check "apply again ($r)" $?

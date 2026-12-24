@@ -8,6 +8,7 @@ Kernel layout (gateway n is its 1-based index in cfg.gateways):
   main table     default route through the gateways in use
 """
 import asyncio
+import ipaddress
 import json
 import secrets
 import socket
@@ -18,10 +19,12 @@ from collections import deque
 from pathlib import Path
 
 from ..contracts import RENDERED, File
-from .network import cmd
+from ..ipv6 import RA_METRIC
+from ..tool import cmd
 
 OUT = RENDERED / "wan.json"
 SYS = Path("/sys/class/net")
+ROUTES6 = Path("/proc/net/ipv6_route")
 LEASES = Path("/run/systemd/netif/leases")
 PROTO = "241"                       # marks our routes in the kernel
 WINDOW = 10                         # probes behind loss and latency, fixed by the model
@@ -49,6 +52,15 @@ def echo_reply(v6, packet):
     if len(packet) < 8 or packet[0] != (129 if v6 else 0):
         return None
     return struct.unpack("!HH", packet[4:8])
+
+
+def announced_router(table, dev):
+    """Next hop of the default route networkd learned on this device (/proc/net/ipv6_route)."""
+    for line in table.splitlines():
+        f = line.split()
+        if f[0] == "0" * 32 and f[1] == "00" and f[9] == dev and int(f[5], 16) == RA_METRIC and int(f[4], 16):
+            return str(ipaddress.IPv6Address(bytes.fromhex(f[4])))
+    return None
 
 
 class Link:
@@ -80,7 +92,9 @@ class Link:
         self.carrier = read(SYS / self.dev / "carrier").strip() == "1"
         if not int(read(SYS / self.dev / "flags") or "0", 16) & 1:
             self.hop = None
-        elif self.address != "dhcp":
+        elif self.address == "ra" and not self.ppp:
+            self.hop = announced_router(read(ROUTES6), self.dev)
+        elif self.address not in ("dhcp", "ra"):
             self.hop = self.address
         elif self.ppp:                       # pppd brings the device up only with a session
             self.hop = DIRECT
@@ -122,6 +136,7 @@ class Link:
         bad = [p for p in d if self._bad(p)]
         problem = ("sessão PPPoE desconectada" if self.ppp and not self.carrier else
                    "cabo desconectado" if not self.carrier else
+                   "o provedor não anunciou roteador IPv6" if self.address == "ra" and not self.hop else
                    "sem próximo salto (concessão DHCP)" if not self.hop else None)
         if self.fresh:
             pass
@@ -176,7 +191,7 @@ class Wan:
                 errors.append("São aceitos no máximo 99 links.")
             for g in gws:
                 v6 = ":" in g["monitor"]
-                if (":" in g["address"]) != v6:
+                if (":" in g["address"] or g["address"] == "ra") != v6:
                     errors.append(f"Link {g['id']}: o gateway e o endereço monitorado são de versões de IP diferentes.")
                 if g["enabled"]:
                     if (g["device"], v6) in seen:
@@ -250,7 +265,9 @@ class Wan:
                     for hop, dev, weight in sorted(hops, key=str):
                         args += ["nexthop"] * (len(hops) > 1) + (["via", hop] if hop else []) + ["dev", dev]
                         args += ["weight", weight] * (len(hops) > 1) + ["onlink"] * bool(hop)
-                    cmd(*ip, "route", "replace", "default", "table", t, "proto", PROTO, *args)
+                    # IPv6 merges routes of equal metric into one: ours must not share the usual 1024.
+                    metric = ("metric", 512) if v6 else ()
+                    cmd(*ip, "route", "replace", "default", "table", t, "proto", PROTO, *metric, *args)
             existing = {}
             for line in cmd(*ip, "rule", check=False).splitlines():
                 pref, _, text = line.partition(":")

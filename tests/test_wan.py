@@ -192,7 +192,7 @@ def test_router_advertisement():
     ifs[0].update(ipv6_ra=True, addresses={"a": ["10.0.0.2/24", "2001:db8:1::2/64"], "b": ["2001:db8:1::3/48"]})
     cfg = config(interfaces=ifs)
     (nets, dns), = network.announced(cfg, "a").values()
-    assert [str(n) for n in nets] == ["2001:db8:1::/64"] and str(dns) == "2001:db8:1::2"
+    assert [str(n) for n, _, _ in nets] == ["2001:db8:1::/64"] and str(dns) == "2001:db8:1::2"
     assert network.announced(cfg, "b") == {}              # clients cannot build addresses from a /48
     p = network.ra_packet(nets, dns, 1800)
     assert p[0] == 134 and len(p) == 16 + 32 + 24 and p[16:19] == b"\x03\x04\x40"
@@ -204,7 +204,7 @@ def test_announcements_repeat_quickly_then_slow_down(monkeypatch):
     monkeypatch.setattr(a, "_solicited", lambda dev: False)
     monkeypatch.setattr(a, "_send", lambda dev, what, life: sent.append(now))
     for now in range(100, 300):
-        a.step({"lan": ("prefix", None)}, now)
+        a.step({"lan": ([("prefix", 1, 1)], None)}, now)
     assert sent == [100, 105, 110, 115, 120, 125, 185, 245]
 
 
@@ -274,3 +274,16 @@ def test_apply_is_idempotent_and_unload_restores(monkeypatch):
     assert kernel.rules == {} and kernel.routes == before
     m.unload()
     assert kernel.rules == {} and kernel.routes == before
+
+
+def test_ipv6_over_pppoe_uses_the_session_as_next_hop(tmp_path, monkeypatch):
+    monkeypatch.setattr(wan, "SYS", tmp_path)
+    for dev in "ppp_w1", "eth1":
+        (tmp_path / dev).mkdir()
+        (tmp_path / dev / "carrier").write_text("1\n")
+        (tmp_path / dev / "flags").write_text("0x1091\n")
+    gw = SimpleNamespace(id="g", address="ra", monitor="2001:4860:4860::8888", description="", interval_s=1,
+                         loss_down_pct=20, latency_down_ms=500, tier=1, weight=1)
+    ppp, cable = wan.Link(1, gw, "ppp_w1"), wan.Link(2, gw, "eth1")
+    ppp.look(), cable.look()
+    assert (ppp.hop, ppp.via, cable.hop) == (wan.DIRECT, None, None)     # no router announced on the cable
