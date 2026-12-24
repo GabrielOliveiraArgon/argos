@@ -64,6 +64,9 @@ def releases(tmp_path_factory):
     return SimpleNamespace(build=build, signers=signers, key=key, repo=repo)
 
 
+REAL_PLACED = up.PLACED
+
+
 class Store:
     def __init__(self):
         self.log = []
@@ -575,3 +578,19 @@ def test_peer_route_needs_the_pair_key(launched, monkeypatch):
     assert r.json() == {"version": OLD, "busy": False, "error": None, "refused": None}
     assert r.headers["X-Argos-Mac"] == sync._mac("s" * 32, "response", "2", 200, sync._sha(r.content))
     assert call("s" * 32, "2").status_code == 401    # replay
+
+
+def test_undo_restores_only_the_apparmor_additions_of_argos(box, monkeypatch):
+    monkeypatch.setattr(up, "PLACED", REAL_PLACED)
+    local = box.fs / "etc/apparmor.d/local"
+    local.mkdir(parents=True)
+    old = "/srv/x r,\n# BEGIN ARGOS\nold r,\n# END ARGOS\n"
+    for name in ("usr.sbin.unbound", "usr.sbin.chronyd"):
+        (local / name).write_text(old)
+    (local / "usr.sbin.cupsd").write_text("before\n")
+    up.snapshot()
+    for path in local.iterdir():
+        path.write_text("after\n")
+    up.undo(OLD)
+    assert {p.name: p.read_text() for p in local.iterdir()} == {
+        "usr.sbin.unbound": old, "usr.sbin.chronyd": old, "usr.sbin.cupsd": "after\n"}

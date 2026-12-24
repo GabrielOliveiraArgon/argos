@@ -66,9 +66,11 @@ CHECK_S, RETRY_S = 6 * 3600, 600
 HANDOVER_S, PEER_WAIT_S = 60, 900
 STARTED = time.time()
 BOTH_NODES = ("argos-firewall", "argos-unbound", "argos-keepalived", "argos-conntrackd", "argos-ulogd")
-# What install.sh places outside /opt/argos. unbound's AppArmor profile is read again at the next boot.
+# What install.sh places outside /opt/argos. AppArmor reads its additions again at the next boot; that directory also
+# holds other programs' additions, so only the files with an ARGOS block count.
 PLACED = ("etc/systemd/system/argos*.service", "etc/systemd/journald@argos-dns.conf", "etc/tmpfiles.d/argos.conf",
-          "usr/local/bin/argos", "etc/apparmor.d/local/usr.sbin.unbound")
+          "usr/local/bin/argos", "etc/apparmor.d/local/usr.sbin.*")
+BLOCK = b"# BEGIN ARGOS"
 
 
 class UpdateError(Exception):
@@ -323,7 +325,7 @@ def active_units() -> List[str]:
 def snapshot() -> Dict[str, Any]:
     shutil.rmtree(DIR / "before", ignore_errors=True)
     for path in [p for pattern in PLACED for p in FS.glob(pattern)] + [ETC / "config.json"]:
-        if path.name != UNIT and path.is_file():
+        if path.name != UNIT and path.is_file() and (path.parent.name != "local" or BLOCK in path.read_bytes()):
             to = DIR / "before" / path.relative_to(FS)
             to.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
             shutil.copy2(path, to)
