@@ -53,8 +53,8 @@ class Web:
         import uvicorn
 
         class Server(uvicorn.Server):
-            def install_signal_handlers(self):       # the daemon handles signals
-                pass
+            def capture_signals(self):               # the daemon handles signals
+                return contextlib.nullcontext()
 
         for port, (server, task) in list(self.servers.items()):
             if port not in ports or task.done():

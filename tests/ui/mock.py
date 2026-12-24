@@ -820,4 +820,4 @@ async def stream(request: Request):
 app.mount("/", StaticFiles(directory=ROOT / "web", html=True))
 
 if __name__ == "__main__":
-    uvicorn.run(app, host="127.0.0.1", port=int(sys.argv[1]) if len(sys.argv) > 1 else 8099, log_level="warning")
+    uvicorn.run(app, host="127.0.0.1", port=int(sys.argv[1]) if len(sys.argv) > 1 else 8099, log_level="warning", timeout_graceful_shutdown=1)

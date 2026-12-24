@@ -479,3 +479,28 @@ def test_directory_login(tmp_path, monkeypatch):
     assert refused("maria", "certa", "10.0.0.9") == "throttled"
     box[0] = config()                                 # directory turned off: its sessions end
     assert a.user(t) is None
+
+
+def test_stop_signal_reaches_the_daemon_and_not_the_web_server(tmp_path):
+    import asyncio
+    import os
+    import signal
+    from types import SimpleNamespace
+
+    from argos.__main__ import Web, ensure_tls
+
+    async def go():
+        stop, loop = asyncio.Event(), asyncio.get_running_loop()
+        loop.add_signal_handler(signal.SIGTERM, stop.set)
+        web = Web(None, ensure_tls(tmp_path), SimpleNamespace(event=lambda *a: None))
+        await web.follow({0})
+        server, task = web.servers[0]
+        while not server.started:
+            await asyncio.sleep(0.01)
+        os.kill(os.getpid(), signal.SIGTERM)
+        await asyncio.wait_for(stop.wait(), 3)
+        assert not server.should_exit and not task.done()
+        await web.close()
+        assert task.done()
+        loop.remove_signal_handler(signal.SIGTERM)
+    asyncio.run(go())
