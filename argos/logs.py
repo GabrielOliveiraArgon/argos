@@ -41,9 +41,6 @@ file="{PIPE}"
 sync=1
 """
 PREFIX = re.compile(r"argos:([a-z0-9_]{1,40}):(allow|drop|reject)\s*\Z")
-# Picks the fields we keep; splitting all 35 of each line costs twice as much.
-FIELDS = re.compile(r"(?:^|,)(oob\.(?:prefix|seq\.local|in|out)|ip\.(?:protocol|totlen|[sd]addr\.str)|ip6\.(?:nexthdr|payloadlen)"
-                    r"|(?:tcp|udp)\.[sd]port)=([^,]*)")
 PROTO = {"1": "icmp", "2": "igmp", "6": "tcp", "17": "udp", "47": "gre", "50": "esp", "58": "icmpv6", "112": "vrrp"}
 SEVERITY = {"critical": 2, "error": 3, "warn": 4, "info": 6}
 GAP_EVENT_S = 60
@@ -55,7 +52,7 @@ def _int(v):
 
 def parse(line: str, ts: float):
     """One GPRINT line ("key=value,key=value...") -> (sequence number, row), or None if it is not ours."""
-    f = dict(FIELDS.findall(line))
+    f = dict(kv.split("=", 1) for kv in line.split(",") if "=" in kv)
     m = PREFIX.match(f.get("oob.prefix", ""))
     if not m or "ip.saddr.str" not in f:
         return None

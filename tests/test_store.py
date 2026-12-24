@@ -178,3 +178,36 @@ def test_private_file_and_damaged_database(tmp_path):
     s.close()
     assert stat.S_IMODE(os.stat(p).st_mode) == 0o600
     assert (tmp_path / "argos.db.corrupt").exists()
+
+
+def test_dns_rankings(st):
+    st.add_dns([dns(), dns(status="cached"), dns(status="blocked", name="ads.example", qtype="AAAA"), dns(status="error", name="x.example")])
+    assert st.top("allowed") == [{"key": "exemplo.com.br", "count": 2}]
+    assert st.top("clients_blocked") == [{"key": "192.168.50.100", "count": 1}]
+    assert st.top("qtypes") == [{"key": "A", "count": 3}, {"key": "AAAA", "count": 1}]
+    assert {r["key"]: r["count"] for r in st.top("statuses")} == {"allowed": 1, "cached": 1, "blocked": 1, "error": 1}
+
+
+def test_devices(st, monkeypatch):
+    now = 1_800_000_000.0
+    monkeypatch.setattr(S.time, "time", lambda: now)
+
+    def n(i, active=True):
+        return {"mac": f"aa:00:00:00:00:{i:02x}", "address": f"192.168.50.{i}", "interface": "lan", "active": active}
+    assert st.saw([n(1), n(2)]) == []                                            # learning
+    now += S.LEARN_S + 1
+    assert st.saw([n(1), n(2, False)]) == []
+    assert st.saw([n(3)]) == [n(3)] and st.saw([n(3)]) == []
+    assert [(d["mac"][-1], d["last_seen"]) for d in st.devices()] == [("1", now), ("3", now), ("2", now - S.LEARN_S - 1)]
+    st.close()
+    again = Store(st.path)
+    assert len(again.devices()) == 3 and again.saw([n(3)]) == []
+    now += 89 * 86400
+    again.saw([n(1)])
+    now += 2 * 86400
+    again._roll_due = again._prune_due = 0
+    again.flush()
+    assert [d["mac"][-1] for d in again.devices()] == ["1"] and again._read("SELECT count(*) FROM devices") == [(1,)]
+    monkeypatch.setattr(S, "MAX_DEVICES", 1)
+    assert again.saw([n(9)]) == []
+    again.close()

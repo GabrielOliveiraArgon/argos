@@ -1,17 +1,19 @@
 """Samples the machine every 2 s for the panel and stores one reading every 10 s for the charts."""
 import asyncio
+import ipaddress
 import json
 import os
 import subprocess
 import sys
 import time
 from pathlib import Path
-from typing import Any, Dict, Optional
+from typing import Any, Dict, List, Optional
 
 from .contracts import VAR, Context
 
 LIVE_S = 2
 STORE_EVERY = 5              # live samples per stored one
+MANY_NEW = 5                 # more new devices than this at once become one event
 PROC, SYS = Path("/proc"), Path("/sys")
 
 
@@ -26,6 +28,39 @@ def _addresses() -> Dict[str, list]:
     out = subprocess.run(["ip", "-j", "addr"], capture_output=True, timeout=5, check=True).stdout
     return {i["ifname"]: [f"{a['local']}/{a['prefixlen']}" for a in i.get("addr_info", [])
                           if a.get("scope") == "global" and "local" in a] for i in json.loads(out)}
+
+
+def neighbours(ctx: Context) -> List[Dict[str, Any]]:
+    """The ARP and IPv6 neighbour table: address, mac, interface id, state, active."""
+    out = subprocess.run(["ip", "-j", "neigh"], capture_output=True, timeout=5, check=True).stdout
+    ids = {i.l3_device: i.id for i in ctx.get_config().all_interfaces()}
+    rows = []
+    for n in json.loads(out or b"[]"):
+        if "lladdr" in n and n.get("dev") in ids:
+            state = (n.get("state") or [""])[0]
+            rows.append({"address": n["dst"], "mac": n["lladdr"], "interface": ids[n["dev"]], "state": state.lower(),
+                         "active": state in ("REACHABLE", "DELAY", "PROBE")})
+    return sorted(rows, key=lambda r: (r["interface"], ipaddress.ip_address(r["address"]).packed))
+
+
+def watch_devices(ctx: Context) -> None:
+    """Report devices never seen before on the inside networks."""
+    inside = {i.id for i in ctx.get_config().by_role("lan", "opt")}
+    found: Dict[str, dict] = {}
+    for n in neighbours(ctx):
+        # Virtual addresses (VRRP) are ours; an IPv4 address says more about a device than an IPv6 one.
+        if n["interface"] in inside and not n["mac"].startswith("00:00:5e:00:01:") and not n["address"].startswith("fe80:"):
+            if n["mac"] not in found or ":" in found[n["mac"]]["address"]:
+                found[n["mac"]] = n
+    new = ctx.store.saw(found.values())
+    if len(new) > MANY_NEW:                           # a node that has just taken over sees everybody at once
+        ctx.store.event("warn", "rede", f"{len(new)} dispositivos novos na rede",
+                        {"devices": [{k: n[k] for k in ("mac", "address", "interface")} for n in new[:100]]})
+        return
+    for n in new:
+        random_mac = " (endereço MAC aleatório)" if int(n["mac"][:2], 16) & 2 else ""
+        ctx.store.event("warn", "rede", f"Dispositivo novo na rede {n['interface']}: {n['address']}, MAC {n['mac']}{random_mac}",
+                        {k: n[k] for k in ("mac", "address", "interface")})
 
 
 def sample(ctx: Context) -> Dict[str, Any]:
@@ -108,6 +143,7 @@ async def run(ctx: Context) -> None:
                 if saved:
                     save(ctx, figures(saved, now))
                 saved = now
+                await asyncio.to_thread(watch_devices, ctx)
             n += 1
         except Exception as e:                        # one bad reading must not end the charts
             print(f"argos metrics: {e!r}", file=sys.stderr)

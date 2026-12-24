@@ -1,4 +1,5 @@
 import asyncio
+import json
 import os
 import socket
 import stat
@@ -101,4 +102,35 @@ def test_metrics(tmp_path):
     assert store.series("if_rx_bps", "lan")[0][1] == 4000
     s = metrics.snapshot(ctx)
     assert s["dns"] == {"queries_24h": 4, "blocked_24h": 1} and s["fw"] == {"drops_24h": 0}
+    store.close()
+
+
+def test_new_devices(tmp_path, monkeypatch):
+    cfg = Config(interfaces=[{"id": "lan", "device": "eth2", "role": "lan"}, {"id": "wan1", "device": "eth0", "role": "wan"}])
+    store = Store(tmp_path / "argos.db")
+    ctx = Context(node="a", get_config=lambda: cfg, store=store)
+    table = []
+
+    def neigh(dst, mac, dev="eth2", state="REACHABLE"):
+        table.append({"dst": dst, "dev": dev, "lladdr": mac, "state": [state]})
+    monkeypatch.setattr(metrics.subprocess, "run", lambda *a, **k: type("R", (), {"stdout": json.dumps(table).encode()}))
+    neigh("192.168.50.10", "00:11:22:33:44:01")
+    table.append({"dst": "192.168.50.11", "dev": "eth2", "state": ["FAILED"]})
+    metrics.watch_devices(ctx)
+    for d in store._devices.values():
+        d[3] -= 7200                                                             # the learning hour is over
+    neigh("fe80::1", "00:11:22:33:44:02"); neigh("2001:db8::2", "00:11:22:33:44:02"); neigh("192.168.50.12", "00:11:22:33:44:02")
+    neigh("192.168.50.13", "02:11:22:33:44:03", state="STALE")
+    neigh("192.168.50.1", "00:00:5e:00:01:0a"); neigh("203.0.113.1", "00:11:22:33:44:99", "eth0")
+    metrics.watch_devices(ctx); metrics.watch_devices(ctx)
+    store.flush()
+    assert [e["message"] for e in reversed(store.events())] == [
+        "Dispositivo novo na rede lan: 192.168.50.12, MAC 00:11:22:33:44:02",
+        "Dispositivo novo na rede lan: 192.168.50.13, MAC 02:11:22:33:44:03 (endereço MAC aleatório)"]
+    assert [r["address"] for r in metrics.neighbours(ctx) if r["interface"] == "wan1"] == ["203.0.113.1"]
+    for i in range(20, 40):
+        neigh(f"192.168.50.{i}", f"00:11:22:33:55:{i}")
+    metrics.watch_devices(ctx)
+    store.flush()
+    assert store.events()[0]["message"] == "20 dispositivos novos na rede" and len(store.events()) == 3
     store.close()

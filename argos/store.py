@@ -18,7 +18,7 @@ from typing import Any, Callable, Dict, Iterable, List, Optional, Tuple
 from .contracts import VAR
 
 LEVELS = ("info", "warn", "error", "critical")
-TOPS = ("domains", "blocked", "clients", "fw_sources", "fw_ports")
+TOPS = ("domains", "allowed", "blocked", "clients", "clients_blocked", "qtypes", "statuses", "fw_sources", "fw_ports")
 FLUSH_S = 1.0            # at most this much is lost in a power cut
 MAX_QUEUE = 200_000      # rows kept in memory, per table, while the disk does not answer
 MAX_ROWS = 5_000_000     # per log table, whatever the retention in days says
@@ -26,6 +26,8 @@ ROW_BYTES = 150          # used to shrink MAX_ROWS on small disks
 CHUNK = 5000             # rows removed at a time, so that cleaning never blocks writing for long
 LIVE_PER_S = 100         # items per second and kind handed to subscribers; the database gets them all
 HOUR_KEYS = 1000         # keys kept per hour and ranking
+MAX_DEVICES = 10_000     # forged MAC addresses must not fill the disk
+LEARN_S = 3600           # after the first device ever seen, nothing is reported as new for this long
 RAW_S = 86400            # age at which metrics are rolled up
 ROLL_S = 300
 
@@ -48,6 +50,7 @@ CREATE TABLE IF NOT EXISTS fw(id INTEGER PRIMARY KEY, ts REAL, rule TEXT, action
 CREATE TABLE IF NOT EXISTS metric(name TEXT, label TEXT, ts REAL, value REAL, PRIMARY KEY(name, label, ts)) WITHOUT ROWID;
 CREATE TABLE IF NOT EXISTS metric_5m(name TEXT, label TEXT, ts REAL, value REAL, PRIMARY KEY(name, label, ts)) WITHOUT ROWID;
 CREATE TABLE IF NOT EXISTS hourly(hour INTEGER, kind TEXT, key TEXT, n INTEGER, PRIMARY KEY(hour, kind, key)) WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS devices(mac TEXT PRIMARY KEY, address TEXT, interface TEXT, first_seen REAL, last_seen REAL) WITHOUT ROWID;
 """
 
 
@@ -87,6 +90,8 @@ class Store:
         for kind, key, n in self._db.execute("SELECT kind, key, n FROM hourly WHERE hour=?", (self._hour,)):
             self._hourly.setdefault(kind, Counter())[key] = n
         self._ended: List[Tuple[int, Dict[str, Counter]]] = []
+        self._devices = {r[0]: list(r) for r in self._db.execute("SELECT * FROM devices")}
+        self._dirty = set()                           # MAC addresses to write
         self._hourly_due = self._prune_due = self._roll_due = 0.0
         self._thread = threading.Thread(target=self._writer, name="store", daemon=True)
         self._thread.start()
@@ -114,6 +119,32 @@ class Store:
     def metric(self, name: str, value: float, label: str = "", ts: Optional[float] = None) -> None:
         with self._lock:
             self._push("metric", [(name, label, ts or time.time(), float(value))])
+
+    def saw(self, neighbours: Iterable[dict]) -> List[dict]:
+        """Record devices on the network: mac, address, interface, active (it answered just now).
+        Returns the ones never seen before, or nothing during the first hour of learning."""
+        now, new = time.time(), []
+        with self._lock:
+            learning = now - min((d[3] for d in self._devices.values()), default=now) < LEARN_S
+            for n in neighbours:
+                d = self._devices.get(n["mac"])
+                if d is None:
+                    if len(self._devices) >= MAX_DEVICES:
+                        continue
+                    self._devices[n["mac"]] = [n["mac"], n["address"], n["interface"], now, now]
+                    new.append(n)
+                elif n["active"]:
+                    d[1], d[2], d[4] = n["address"], n["interface"], now
+                else:
+                    continue
+                self._dirty.add(n["mac"])
+        return [] if learning else new
+
+    def devices(self) -> List[dict]:
+        """Every device seen within the metrics retention, most recent first."""
+        with self._lock:
+            rows = sorted(self._devices.values(), key=lambda d: -d[4])
+            return [dict(zip(("mac", "address", "interface", "first_seen", "last_seen"), d)) for d in rows]
 
     def subscribe(self, callback: Callable[[str, dict], None]) -> Callable[[], None]:
         """callback(kind, item) runs in the thread that added the item and must return at once.
@@ -175,6 +206,10 @@ class Store:
         if table == "dns":
             new["total"] = ["dns"] * len(rows)
             new["domains"] = [r[3] for r in rows]
+            new["allowed"] = [r[3] for r in rows if r[5] in ("allowed", "cached")]
+            new["clients_blocked"] = [r[2] for r in rows if r[5] == "blocked"]
+            new["qtypes"] = [r[4] for r in rows]
+            new["statuses"] = [r[5] for r in rows]
             new["clients"] = [r[2] for r in rows]
             new["blocked"] = [r[3] for r in rows if r[5] == "blocked"]
             new["total"] += ["blocked"] * len(new["blocked"])
@@ -208,9 +243,11 @@ class Store:
             with self._lock:
                 buf, self._buf = self._buf, {t: [] for t in COLS}
                 ended, self._ended = self._ended, []
-                hourly = list(ended)
+                hourly, devices = list(ended), []
                 if now >= self._hourly_due or self._closed:
                     hourly.append((self._hour, {k: Counter(c) for k, c in self._hourly.items()}))
+                    devices = [tuple(self._devices[m]) for m in self._dirty if m in self._devices]
+                    self._dirty = set()
                 lost, self._lost = self._lost, 0
                 if lost:
                     self._ids["events"] += 1
@@ -225,11 +262,13 @@ class Store:
                     self._db.executemany("INSERT OR REPLACE INTO hourly VALUES(?,?,?,?)",
                                          [(hour, kind, key, n) for kind, c in kinds.items()
                                           for key, n in c.most_common(HOUR_KEYS)])
+                self._db.executemany("INSERT OR REPLACE INTO devices VALUES(?,?,?,?,?)", devices)
                 self._db.execute("COMMIT")
             except sqlite3.Error:
                 if self._db.in_transaction:
                     self._db.execute("ROLLBACK")
                 with self._lock:
+                    self._dirty.update(d[0] for d in devices)
                     self._lost += lost
                     self._ended = ended + self._ended
                     for table, rows in buf.items():
@@ -254,13 +293,17 @@ class Store:
         self._prune_due = 0.0 if more else now + 60
         if now < self._roll_due:
             return
+        gone = now - self._metric_days * 86400
+        with self._lock:
+            self._devices = {m: d for m, d in self._devices.items() if d[4] >= gone}
         cut = (now - RAW_S) // ROLL_S * ROLL_S
         self._db.execute("BEGIN IMMEDIATE")
         try:
             self._db.execute(f"INSERT OR REPLACE INTO metric_5m SELECT name, label, CAST(ts/{ROLL_S} AS INT)*{ROLL_S} AS b, "
                              "avg(value) FROM metric WHERE ts < ? GROUP BY name, label, b", (cut,))
             self._db.execute("DELETE FROM metric WHERE ts < ?", (cut,))
-            self._db.execute("DELETE FROM metric_5m WHERE ts < ?", (now - self._metric_days * 86400,))
+            self._db.execute("DELETE FROM metric_5m WHERE ts < ?", (gone,))
+            self._db.execute("DELETE FROM devices WHERE last_seen < ?", (gone,))
             self._db.execute("DELETE FROM hourly WHERE hour < ?", (logs // 3600,))
             self._db.execute("COMMIT")
         except sqlite3.Error:
@@ -342,7 +385,7 @@ class Store:
         return total
 
     def top(self, kind: str, hours: int = 24, limit: int = 10) -> List[dict]:
-        """domains, blocked and clients come from the DNS log; fw_sources and fw_ports ("tcp/445")
+        """All but the fw_ ones come from the DNS log; fw_sources and fw_ports ("tcp/445")
         count dropped and rejected packets only. Whole hours, the current one included."""
         if kind not in TOPS:
             raise ValueError(f"unknown ranking: {kind!r}")
