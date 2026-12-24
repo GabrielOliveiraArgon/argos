@@ -6,6 +6,7 @@ VirtualBox internal networks named the same way, so nothing here can reach the h
 LAN or another VM. mgmt0 (VirtualBox NAT) is for SSH only. Needs pycdlib (pip).
 
   lab.py base                      build the base image once (needs internet)
+  lab.py turn NAME COMMAND...      wait for the lab queue, run COMMAND, always take the lab down
   lab.py up   NAME fw1 [fw2 client isp]
   lab.py ssh  NAME fw1 [command...]
   lab.py push NAME fw1 SRC DST     copy a file or directory into the VM
@@ -17,7 +18,7 @@ LAN or another VM. mgmt0 (VirtualBox NAT) is for SSH only. Needs pycdlib (pip).
 ARGOS_LAB_MEM sets the memory of new VMs (default 512 MB).
 ARGOS_LAB_DIR (required) holds the images; keep it outside the repository.
 """
-import fcntl, hashlib, json, os, pathlib, shutil, subprocess, sys, time
+import fcntl, hashlib, json, os, pathlib, shutil, signal, subprocess, sys, time
 
 LAB = pathlib.Path(os.environ.get("ARGOS_LAB_DIR") or sys.exit("set ARGOS_LAB_DIR"))
 CLOUD = LAB / "debian-12-genericcloud-amd64.qcow2"
@@ -191,7 +192,45 @@ def free_mb():
     return next(int(l.split()[1]) for l in open("/proc/meminfo") if l.startswith("MemAvailable")) // 1024
 
 
+def turn(name, *cmd, wait=3600, limit=1200):
+    """One lab at a time on this machine. The turn ends when COMMAND ends, or after 20 minutes."""
+    lab_index(name)
+    lock = open(LAB / "turn.lock", "a+")
+    end = time.time() + wait
+    while True:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            others = [x for x in subprocess.run(["VBoxManage", "list", "runningvms"], capture_output=True, text=True).stdout.split('"')
+                      if x.startswith("argoslab-") and not x.startswith(f"argoslab-{name}-")]
+            if not others:
+                break
+            fcntl.flock(lock, fcntl.LOCK_UN)         # a lab started without a turn: wait, never stop it
+        except BlockingIOError:
+            pass
+        if time.time() > end:
+            sys.exit("no turn within the waiting time")
+        time.sleep(3)
+    lock.truncate(0)
+    lock.write(f"{name} {time.strftime('%H:%M:%S')}\n")
+    lock.flush()
+    p = subprocess.Popen(cmd, env={**os.environ, "ARGOS_LAB_TURN": name}, start_new_session=True)
+    try:
+        code = p.wait(limit)
+    except subprocess.TimeoutExpired:
+        code = 124
+        print("turn over: 20 minutes", file=sys.stderr)
+    finally:
+        try:
+            os.killpg(p.pid, signal.SIGTERM)
+        except ProcessLookupError:
+            pass
+        down(name)
+    sys.exit(code)
+
+
 def up(name, *vms):
+    if os.environ.get("ARGOS_LAB_TURN") != name:
+        sys.exit(f"memory is shared: use  lab.py turn {name} COMMAND...  and call `up` inside COMMAND")
     lab_index(name)
     lock = open(LAB / "up.lock", "w")
     fcntl.flock(lock, fcntl.LOCK_EX)                 # one lab starts at a time
@@ -234,6 +273,12 @@ def kill(name, vm):
     vbox("controlvm", vmname(name, vm), "poweroff", stderr=subprocess.DEVNULL)
 
 
+def down(name):
+    for vm in VMS:
+        destroy(vmname(name, vm))
+    shutil.rmtree(LAB / name, ignore_errors=True)
+
+
 def link(name, vm, seg, state):
     vbox("controlvm", vmname(name, vm), f"setlinkstate{SEGS.index(seg) + 2}", state, stderr=subprocess.DEVNULL)
 
@@ -244,6 +289,8 @@ def main(a):
     c, rest = a[0], a[1:]
     if c == "base":
         base()
+    elif c == "turn":
+        turn(*rest)
     elif c == "up":
         up(*rest)
     elif c == "ssh":
@@ -256,9 +303,7 @@ def main(a):
     elif c == "link":
         link(*rest)
     elif c == "down":
-        for vm in VMS:
-            destroy(vmname(rest[0], vm))
-        shutil.rmtree(LAB / rest[0], ignore_errors=True)
+        down(rest[0])
     elif c == "ls":
         run("VBoxManage", "list", "runningvms")
     else:
