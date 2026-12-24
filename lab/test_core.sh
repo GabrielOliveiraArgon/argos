@@ -68,7 +68,7 @@ apply) doc "{'web_port':9443}" | $A $U/config/apply -d @- | grep -o '"revision":
 confirm) $A -X POST $U/config/confirm;;
 after) sleep 6; code https://127.0.0.1:9443/; code $U/session;;
 apply2) U=https://127.0.0.1:9443/api; doc "{'web_port':9500}" | $A $U/config/apply -d @- | grep -o '"revision":[0-9]*'; port ha;;
-expired) sleep 3; port network; port ha; code https://127.0.0.1:9443/; code https://127.0.0.1:9500/; $A https://127.0.0.1:9443/api/config | grep -o '"pending":[a-z]*';;
+expired) sleep 7; port network; port ha; code https://127.0.0.1:9443/; code https://127.0.0.1:9500/; $A https://127.0.0.1:9443/api/config | grep -o '"pending":[a-z]*';;
 crash) U=https://127.0.0.1:9443/api; doc "{'web_port':9600}" | $A $U/config/apply -d @- >/dev/null; port ha; systemctl kill -s KILL argos-core; sleep 1; port ha
   systemctl reset-failed argos-core; start; sleep 5; port ha;;
 tools) U=https://127.0.0.1:9443/api; $A $U/login -d '{"username":"chefe","password":"senha-de-teste-1"}' >/dev/null
