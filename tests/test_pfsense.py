@@ -157,6 +157,58 @@ def test_one_firewall_keeps_the_address_the_office_uses():
     assert said(notes, "informe o endereço do outro firewall em LAN", "adapted")
 
 
+# ---------- cards that this computer does not have ----------
+def big(pems):
+    more = ("<opt1><enable/><if>em2</if><descr>B</descr><ipaddr>dhcp</ipaddr></opt1>"
+            "<opt2><enable/><if>em3.20</if><descr>Visitas</descr><ipaddr>198.51.100.129</ipaddr><subnet>25</subnet></opt2>"
+            "<opt3><enable/><if>lagg0</if><descr>Grupo</descr><ipaddr>203.0.113.1</ipaddr><subnet>24</subnet></opt3>" + SYNC)
+    wan = WAN.replace("</wan>", "<ipaddrv6>dhcp6</ipaddrv6></wan>")
+    lan = LAN.replace("</lan>", "<ipaddrv6>track6</ipaddrv6><track6-interface>wan</track6-interface></lan>")
+    ddns = "".join(f"<dyndns><enable/><type>noip</type><host>{h}.example.org</host><username>u</username><password>x</password>"
+                   f"<interface>{i}</interface></dyndns>" for h, i in (("um", "wan"), ("dois", "opt1")))
+    gws = "".join(f"<gateway_item><interface>{i}</interface><gateway>{a}</gateway><name>{n}</name></gateway_item>"
+                  for i, a, n in (("wan", "dynamic", "GA"), ("opt1", "dynamic", "GB"), ("opt2", "198.51.100.200", "GV")))
+    to = "<source><any/></source><destination><network>{}</network></destination>"
+    body = (CARP + "<vlans><vlan><if>em3</if><tag>20</tag><vlanif>em3.20</vlanif></vlan></vlans><laggs><lagg><laggif>lagg0</laggif><members>em4,em5</members></lagg></laggs>"
+            f"<gateways>{gws}</gateways><dyndnses>{ddns}</dyndnses><dhcpdv6><lan><ramode>assist</ramode></lan></dhcpdv6>"
+            "<staticroutes><route><network>10.9.0.0/16</network><gateway>GV</gateway></route></staticroutes>"
+            "<ifgroups><ifgroupentry><ifname>Todas</ifname><members>lan opt2 opt3</members></ifgroupentry></ifgroups>"
+            "<dhcpd><opt2><enable/><range><from>198.51.100.140</from><to>198.51.100.150</to></range></opt2></dhcpd>"
+            f"<nat>{nat()}{nat(port='90', target='198.51.100.180')}{nat(port='91', interface='opt1')}<outbound><mode>hybrid</mode><rule><interface>opt1</interface>"
+            "<source><network>192.0.2.0/24</network></source><destination><any/></destination><descr>saida</descr></rule></outbound>"
+            "<onetoone><interface>wan</interface><external>203.0.113.200</external><source><address>198.51.100.181</address></source><destination><any/></destination></onetoone></nat>"
+            + client(pems).replace("<interface>wan<", "<interface>opt1<")
+            + rules(linked(), rule(interface="opt2", name="visitas"), rule("<gateway>GB</gateway>", name="pelo b"), rule(kind="block", name="para visitas", ends=to.format("opt2")),
+                    rule(kind="block", interface="Todas", name="grupo"), rule("<floating>yes</floating><quick>yes</quick>", kind="block", interface="lan,opt2", name="varias")))
+    return backup(body, more, wan=wan, lan=lan)
+
+
+def test_unused_card_takes_what_depends_on_it(pems):
+    cfg, notes = run(big(pems), devices={"em3": "", "em5": ""})
+    assert not cfg.dhcp and not cfg.static_routes and not cfg.firewall.one_to_one and {i.id for i in cfg.interfaces} == {"wan", "lan", "opt1", "opt3", "opt9"}
+    assert cfg.iface("opt3").members == ["em4"] and [p.external_port for p in cfg.firewall.port_forwards] == ["8080", "91"]
+    blocks = {r.id: r.interfaces for r in cfg.firewall.rules if r.action == "drop"}
+    assert blocks["grupo"] == ["lan", "opt3"] and blocks["varias"] == ["lan"] and set(blocks) == {"grupo", "varias", "varias_2"}
+    assert said(notes, "visitas [", "skipped") and said(notes, "Visitas: a placa dela não será usada", "skipped")
+    cfg, notes = run(big(pems), devices={"em2": "", "em9": ""})
+    assert not cfg.vpn.openvpn_links and [d.hostname for d in cfg.services.ddns] == ["um.example.org"] and [g.id for g in cfg.gateways] == ["ga"]
+    assert not cfg.ha.enabled and said(notes, "a placa de SYNC não será usada", "adapted") and said(notes, "vpn_monitoramento: a placa de B", "skipped")
+    assert "pelo_b" not in {r.id for r in cfg.firewall.rules} and [p.external_port for p in cfg.firewall.port_forwards] == ["8080", "90"]
+
+
+def test_any_choice_of_cards_leaves_no_broken_reference(pems):
+    xml, cards = big(pems), ["em0", "em2", "em3", "em4", "em5", "em9"]
+    for n in range(1 << len(cards)):
+        off = {c: "" for i, c in enumerate(cards) if n >> i & 1}
+        if {"em0", "em2"} <= set(off):
+            with pytest.raises(Refused, match="link de internet"):
+                convert(xml, off)
+        else:
+            assert "em1" not in off and run(xml, devices=off)
+    with pytest.raises(Refused, match="placa para LAN"):
+        convert(xml, {"em1": ""})
+
+
 # ---------- aliases and rules ----------
 def alias(name, kind, address):
     return f"<alias><name>{name}</name><type>{kind}</type><address>{address}</address></alias>"
@@ -371,5 +423,10 @@ def test_route(ready):  # noqa: F811
     ready.engine.confirm()
     cfg = ready.engine.current()[1]
     assert cfg.iface("wan").pppoe_password == SECRET and [u.username for u in cfg.system.users] == ["admin", "ver"]
+    more = backup(ppp, "<opt1><enable/><if>em7</if><descr>C</descr></opt1>", wan=WAN.replace("dhcp", "pppoe").replace("em0", "pppoe0")).decode()
+    r = ready.admin.post(url, json={**send, "file": more, "devices": {**send["devices"], "em7": ""}}).json()
+    assert r["errors"] == [] and r["ports"][-1] == {"name": "em7", "interfaces": ["C"], "device": ""}
+    r = ready.admin.post(url, json={**send, "devices": {"em0": "eth0", "em1": ""}})
+    assert r.status_code == 422 and "LAN" in r.json()["error"]["message"]
     bad = ready.admin.post(url, json={"file": "<!DOCTYPE a><pfsense/>"})
     assert bad.status_code == 422 and "DOCTYPE" in bad.json()["error"]["message"]
