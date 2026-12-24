@@ -214,6 +214,12 @@ class Network:
         for v in netdevs:
             if v not in carried:
                 errors.append(f"VLAN {v}: a interface pai precisa ter modo definido no ARGOS (estático, DHCP ou PPPoE).")
+        if any(Path(real).parent == PPP for real in staged):
+            if subprocess.run(["modprobe", "-n", "-q", "pppoe"]).returncode:
+                errors.append("PPPoE: o kernel deste servidor não tem suporte. Instale o pacote linux-image-amd64, "
+                              "remova o linux-image-cloud-amd64 e reinicie.")
+            if not Path("/usr/sbin/pppd").exists():
+                errors.append("PPPoE: instale o pacote ppp.")
         for real, path in staged.items():
             if real == str(ROUTES):
                 for net, via in json.loads(Path(path).read_text()):

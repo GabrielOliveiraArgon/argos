@@ -1,5 +1,6 @@
 import json
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -163,6 +164,15 @@ def test_pppoe_files():
     assert "s#nha" not in "".join(x.content for n, x in f.items() if n != "w0.conf")
     assert "nic-eth0" in f["w0.conf"].content and "ifname ppp_w0" in f["w0.conf"].content
     assert json.loads(files(wan.module, cfg)["wan.json"].content)[0]["device"] == "ppp_w0"
+
+
+@pytest.mark.parametrize("missing", [0, 1])
+def test_pppoe_needs_kernel_support(tmp_path, monkeypatch, missing):
+    ifs = config().dict()["interfaces"]
+    ifs[1].update(mode="pppoe", pppoe_user="u")
+    monkeypatch.setattr(network.subprocess, "run", lambda *a, **k: SimpleNamespace(returncode=missing))
+    errors = " ".join(network.module.check(staged(tmp_path, network.module, config(interfaces=ifs))))
+    assert ("linux-image-amd64" in errors) == bool(missing)
 
 
 def test_bridge_and_bond_files(tmp_path):
