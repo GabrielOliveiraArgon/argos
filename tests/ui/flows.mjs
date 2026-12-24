@@ -75,6 +75,20 @@ await run("flows", Number(process.argv[2] || 8105), async (p, t) => {
     await p.fill("Sair com o IP", "10.99.0.1"); await p.click("Salvar", "dialog"); await p.see("aguardando"); await apply(); const r = (await t.config()).firewall.outbound; must(r.some((x) => x.interface === "vpn_matriz" && x.to === "10.99.0.1"), JSON.stringify(r));
     await t.post("/api/config/apply", { base_revision: (await (await fetch(t.base + "/api/config")).json()).revision, config: before }); await t.post("/api/config/confirm");
   });
+  await t.test("a change that would cut off this computer: going back is the default, and it can go on", async () => {
+    const rev = async () => { const r = await (await fetch(t.base + "/api/config")).json(); return [r.revision, !!r.pending]; };
+    const back = async (label, how) => { await p.see("Este computador perderia o acesso"); await p.see("ficaria bloqueado"); must(await p.eval((l) => document.activeElement.textContent.trim() === l && document.activeElement.classList.contains("primary"), label), "going back is not in focus"); if (how) await p.key(how); else await p.click(label, "dialog"); await p.until(() => !document.body.innerText.includes("Este computador perderia o acesso")); };
+    const go = async () => { await p.see("Este computador perderia o acesso"); await p.click("Continuar mesmo assim", "dialog"); };
+    const keep = async () => { await p.see("em teste"); await p.click("Está funcionando, manter"); await p.until(() => !document.querySelector(".changebar")); };
+    const [start] = await rev(); await t.post("/mock", { lockout: true });
+    await t.open("sistema"); await p.fill("Nome do cartório", "Outro nome"); await p.click("Guardar alteração"); await p.click("Revisar e aplicar"); await p.click("Aplicar agora", "dialog"); await back("Voltar sem aplicar", "Enter");
+    must((await rev())[0] === start && await p.eval(() => document.body.innerText.includes("Revisar alterações")), "applied, or the review closed"); await p.click("Aplicar agora", "dialog"); await go(); await p.see("em teste");
+    await p.click("Desfazer agora"); await back("Voltar sem desfazer"); must((await rev())[1], "undone"); await p.click("Desfazer agora"); await go(); await p.until(() => !document.querySelector(".changebar")); must((await rev()).join() === `${start},false`, "not undone");
+    await t.open("sistema/revisoes"); await p.eval(() => [...document.querySelectorAll("main button")].filter((b) => b.textContent.includes("Comparar")).at(-1).click()); await p.click("Voltar a esta revisão", "dialog"); await back("Voltar sem aplicar", "Escape"); must((await rev())[0] === start, "restored"); await p.click("Voltar a esta revisão", "dialog"); await go(); await keep();
+    await t.open("sistema/backup"); await p.eval(() => { const d = new DataTransfer(); d.items.add(new File(["ARGOS1" + [..."senha-do-backup"].reverse().join("")], "a.backup")); document.getElementById("bkfile").files = d.files; const f = document.getElementById("bkfile").form.querySelector("input[type=password]"); f.value = "senha-do-backup"; f.dispatchEvent(new Event("input", { bubbles: true })); });
+    const n = (await rev())[0]; await p.click("Restaurar", "main"); await p.click("Restaurar", "dialog"); await back("Voltar sem aplicar"); must((await rev())[0] === n, "backup restored"); await p.click("Restaurar", "main"); await p.click("Restaurar", "dialog"); await go(); await keep(); must((await rev())[0] === n + 1, "backup not restored");
+    await t.post("/mock", { lockout: false });
+  });
   await t.test("an alias in use cannot vanish, and the server's reason is shown", async () => {
     await t.open("grupos"); await p.click("Remover Impressoras"); await p.click("Remover", "dialog"); await p.see("não é válida"); await p.see("impressoras"); must(!(await p.eval(() => !!document.querySelector(".changebar"))), "draft changed");
   });

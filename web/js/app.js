@@ -55,7 +55,7 @@ async function review() {
   const list = changes(), f = form([{ k: "comment", label: "Comentário (opcional)", ph: "Ex.: bloqueio pedido pela recepção", len: 200, help: "Aparece no histórico de revisões." }], {});
   const err = h("div"), ok = btn("Aplicar agora", async () => {
     ok.disabled = true; ok.setAttribute("aria-busy", "true");
-    try { await apply(f.read().comment); d.close(); }
+    try { if (await apply(f.read().comment)) d.close(); }
     catch (e) {
       mount(err, note("bad", h("strong", e.message), e.errors?.length > 0 && h("ul", e.errors.map((x) => h("li", x.message))),
         e.code === "stale" || e.status === 409 ? h("p", "Carregue a versão atual e refaça a sua alteração. ", btn("Carregar versão atual", async () => { await loadConfig(); d.close(); }, { kind: "sm" })) : null));
@@ -68,7 +68,7 @@ async function review() {
 function drawPending() {
   const p = S.pending, count = h("span.count"), msg = h("small", "Teste a rede. Sem confirmação, tudo volta ao que era.");
   mount(bar, h("section.changebar", { role: "alertdialog", "aria-label": "Confirmar alteração" }, h("div.row", count, h("p", `Revisão ${p.revision} em teste`, msg)),
-    S.session.role === "admin" && h("div.row", btn("Desfazer agora", (e) => busy(e.currentTarget, async () => { await rollback(); toast("Alteração desfeita."); })), btn("Está funcionando, manter", (e) => busy(e.currentTarget, async () => { await confirm(); toast(`Revisão ${p.revision} confirmada.`); }), { kind: "primary", k: "confirm" }))));
+    S.session.role === "admin" && h("div.row", btn("Desfazer agora", (e) => busy(e.currentTarget, async () => { if (await rollback()) toast("Alteração desfeita."); })), btn("Está funcionando, manter", (e) => busy(e.currentTarget, async () => { await confirm(); toast(`Revisão ${p.revision} confirmada.`); }), { kind: "primary", k: "confirm" }))));
   let asking = false;
   const tick = async () => {
     const left = Math.ceil(p.expires_at - now());

@@ -169,6 +169,8 @@ async def guard(request: Request, call_next):
                 return err(403, "Pedido recusado.", "csrf")
             if not free and name != "logout" and S["user"]["role"] != "admin":
                 return err(403, "Seu usuário só pode consultar.", "forbidden")
+        if MODE.get("lockout") and request.method == "POST" and request.query_params.get("allow_lockout") != "true" and (name in ("config/apply", "config/rollback") or name.endswith("/restore")):
+            return err(409, "O aparelho que você está usando ficaria bloqueado.", "self_lockout")
     r = await call_next(request)
     r.headers["Content-Security-Policy"] = CSP
     r.headers["Cache-Control"] = "no-store"

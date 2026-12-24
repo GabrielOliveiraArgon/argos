@@ -1,7 +1,7 @@
 // S12
 import { h, mount, head, table, tag, tabs, sheet, empty, panel, load, btn, iconBtn, note, kv, ask, busy, toast, form, dialog, icon } from "../ui.js";
 import { api } from "../api.js";
-import { S, edit, canEdit, changes, loadConfig, ifOpts } from "../state.js";
+import { S, edit, send, canEdit, changes, loadConfig, ifOpts } from "../state.js";
 import { addBtn, tryEdit } from "../crud.js";
 import { V, dateTime } from "../format.js";
 import { settings } from "./dns.js";
@@ -15,9 +15,10 @@ export default function (root, ctx) {
 
 function general(body, ctx) {
   const zones = Intl.supportedValuesOf("timeZone").filter((z) => z.startsWith("America/")); const tz = S.draft.system.timezone; if (!zones.includes(tz)) zones.unshift(tz);
-  const keys = ["site_name", "office_class", "timezone", "web_port", "web_interfaces", "ssh_port", "log_retention_days", "metrics_retention_days", "syslog_remote"];
+  const keys = ["site_name", "office_class", "timezone", "web_port", "web_interfaces", "ssh_port", "log_retention_days", "metrics_retention_days", "audit_retention_days", "syslog_remote"];
   ctx.draw(() => mount(body, settings("Geral", null, [{ k: "site_name", label: "Nome do cartório", len: 80 }, { k: "office_class", label: "Classe do cartório no CNJ", type: "select", opts: [[null, "Não informar"], [1, "Classe 1"], [2, "Classe 2"], [3, "Classe 3"]], help: "Só muda as recomendações que o painel mostra." }, { k: "timezone", label: "Fuso horário", type: "select", opts: zones.map((z) => [z, z.replace("America/", "").replace("Sao_Paulo", "São Paulo (Brasília)").replace(/_/g, " ").replace(/\//g, ", ")]) },
     { k: "web_interfaces", label: "Abrir o painel a partir de", type: "checks", opts: ifOpts(), help: "Nenhuma marcada: rede interna e SYNC. Evite liberar pela internet, prefira a VPN." }, { k: "log_retention_days", label: "Guardar registros por (dias)", type: "number", min: 1, max: 3650, req: true }, { k: "metrics_retention_days", label: "Guardar métricas por (dias)", type: "number", min: 1, max: 3650, req: true },
+    { k: "audit_retention_days", label: "Guardar a auditoria por (dias)", type: "number", min: 30, max: 3650, req: true, help: "Quem alterou a configuração, quem entrou no painel e quem abriu relatórios." },
     { k: "web_port", label: "Porta do painel", type: "number", min: 1, max: 65535, req: true, more: true }, { k: "ssh_port", label: "Porta do SSH", type: "number", min: 1, max: 65535, req: true, more: true, help: "Precisa ser a mesma configurada no Debian." },
     { k: "syslog_remote", label: "Enviar registros para outro servidor", nul: true, ph: "192.168.0.10:514", more: true, check: (v) => { const [ip, p, x] = v.split(":"); return x === undefined && !V.ip4(ip) && p && !V.port(p) ? null : "Use IP e porta, como 192.168.0.10:514."; } }], () => S.draft.system, (c, v) => { for (const k of keys) c.system[k] = v[k]; })));
 }
@@ -82,7 +83,7 @@ function backup(body) {
   const file = h("input.input", { type: "file", id: "bkfile", accept: ".backup" }), back = form([phrase("passphrase")], {}), go = h("button.btn", { type: "submit" }, icon("undo"), "Restaurar");
   back.el.style.display = ""; back.el.classList.add("stack"); back.el.prepend(h("div.field", h("label", { for: "bkfile" }, "Arquivo de backup"), file)); back.el.append(h("div", go));
   back.el.addEventListener("submit", async (e) => { e.preventDefault(); const f = file.files[0]; if (!f) { file.focus(); return toast("Escolha o arquivo de backup.", "warn"); } const v = back.read(); if (!v || !(await ask("Restaurar backup", `Toda a configuração atual será trocada pela do arquivo ${f.name}. Você terá 60 segundos para confirmar.`, "Restaurar"))) return;
-    await busy(go, async () => { await api("backup/restore", { file: await f.text(), passphrase: v.passphrase }); await loadConfig(); }); });
+    await busy(go, async () => { if (await send("backup/restore", { file: await f.text(), passphrase: v.passphrase })) await loadConfig(); }); });
   mount(body, h("div.cols", panel("Fazer backup", out.el, { sub: "Um arquivo cifrado com toda a configuração, inclusive usuários, senhas e chaves." }), panel("Restaurar", back.el, { sub: "Os usuários e as senhas do painel também passam a ser os do arquivo." })));
 }
 
@@ -91,7 +92,7 @@ function revisions(body, ctx) {
   const box = h("div"); mount(body, panel(null, box, { flush: true, sub: null, foot: "Cada alteração confirmada vira uma revisão. Voltar a uma delas também pede confirmação em 60 segundos." }));
   const view = async (r, b) => busy(b, async () => { const { config } = await api(`revisions/${r.revision}`), list = changes(S.base, config);
     const d = dialog("sheet", `Revisão ${r.revision}`, [kv([["Quando", dateTime(r.ts)], ["Quem", r.user], ["Comentário", r.comment || "–"]]), h("h3", "O que muda se você voltar a ela"), list.length ? table([{ label: "Ação", cell: (c) => tag(c.verb, "info", "edit") }, { label: "Item", full: true, cell: (c) => [h("strong", c.what), c.name && h("span.sub.break", c.name)] }], list) : h("p.muted", "Nada. É igual à configuração atual.")],
-      [btn("Fechar", () => d.close()), canEdit() && list.length > 0 && btn("Voltar a esta revisão", (e) => busy(e.currentTarget, async () => { await api(`revisions/${r.revision}/restore`, {}); d.close(); await loadConfig(); }), { kind: "primary", ic: "undo" })]); });
+      [btn("Fechar", () => d.close()), canEdit() && list.length > 0 && btn("Voltar a esta revisão", (e) => busy(e.currentTarget, async () => { if (!(await send(`revisions/${r.revision}/restore`, {}))) return; d.close(); await loadConfig(); }), { kind: "primary", ic: "undo" })]); });
   const get = () => load(box, () => api("revisions"), (rows) => table([{ label: "Revisão", cell: (r) => [h("strong", r.revision), r.revision === S.revision && [" ", tag("Em uso", "good")]] }, { label: "Quando", cell: (r) => dateTime(r.ts) }, { label: "Quem", cell: (r) => r.user }, { label: "Comentário", full: true, cell: (r) => r.comment || "–" }, { label: "", cls: "act", cell: (r) => btn("Comparar", (e) => view(r, e.currentTarget), { kind: "ghost sm" }) }], rows, { empty: empty("Nenhuma revisão ainda") }), ctx.signal);
   let last; ctx.draw(() => { const k = `${S.revision}${!!S.pending}`; if (k !== last) { last = k; get(); } });
 }

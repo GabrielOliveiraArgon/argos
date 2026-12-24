@@ -1,5 +1,6 @@
 // The configuration as a draft: every edit is validated by the server, then waits in the change bar.
 import { api, ApiError } from "./api.js";
+import { h, btn, dialog } from "./ui.js";
 
 export const S = { session: null, base: null, draft: null, revision: 0, pending: null, writable: false, reason: "", status: null, statusError: null, skew: 0, live: false };
 const bus = new EventTarget();
@@ -37,13 +38,28 @@ export function edit(change) {
 /** Resolves when every edit already started is in the draft (or refused). */
 export const settled = () => queue;
 export function discard() { S.draft = structuredClone(S.base); emit("draft"); }
+/** Send a change of the whole configuration. When it would cut off this very computer the person decides; null means they went back. */
+export async function send(path, body, back = "Voltar sem aplicar") {
+  try { return await api(path, body); }
+  catch (e) {
+    if (e.code !== "self_lockout") throw e;
+    const yes = await new Promise((done) => {
+      let go = false;
+      const d = dialog("box", "Este computador perderia o acesso", [h("p", e.message), h("p.muted", "Nada mudou ainda.")], [btn("Continuar mesmo assim", () => { go = true; d.close(); }, { kind: "danger" }), btn(back, () => d.close(), { kind: "primary", k: "back" })]);
+      d.querySelector('[data-k="back"]').focus();
+      d.addEventListener("close", () => done(go));
+    });
+    return yes ? api(path + "?allow_lockout=true", body) : null;
+  }
+}
+/** False when the person went back. */
 export async function apply(comment) {
-  const r = await api("config/apply", { base_revision: S.revision, config: S.draft, comment });
+  const r = await send("config/apply", { base_revision: S.revision, config: S.draft, comment }); if (!r) return false;
   await loadConfig();
-  S.pending ||= { revision: r.revision, expires_at: r.confirm_by }; emit("draft");
+  S.pending ||= { revision: r.revision, expires_at: r.confirm_by }; emit("draft"); return true;
 }
 export async function confirm() { await api("config/confirm", {}); await loadConfig(); }
-export async function rollback() { await api("config/rollback", {}); await loadConfig(); }
+export async function rollback() { if (!(await send("config/rollback", {}, "Voltar sem desfazer"))) return false; await loadConfig(); return true; }
 
 export const newId = (p) => p + "_" + [...crypto.getRandomValues(new Uint8Array(4))].map((b) => b.toString(16).padStart(2, "0")).join("");
 export const saveItem = (list, item) => { const i = list.findIndex((x) => x.id === item.id); i < 0 ? list.push(item) : (list[i] = item); };
