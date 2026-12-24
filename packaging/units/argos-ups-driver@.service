@@ -6,6 +6,8 @@ StartLimitIntervalSec=0
 [Service]
 Type=forking
 Environment=NUT_CONFPATH=/etc/argos/rendered/nut
+# /run/nut is only made at boot: the package may have arrived after it.
+ExecStartPre=-/usr/bin/systemd-tmpfiles --create /usr/lib/tmpfiles.d/nut-common-tmpfiles.conf
 ExecStart=/lib/nut/%i -a ups
 # Tries again while the cable is not plugged in.
 Restart=always

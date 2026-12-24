@@ -6,6 +6,8 @@ StartLimitIntervalSec=0
 
 [Service]
 Environment=NUT_CONFPATH=/etc/argos/rendered/nut
+# /run/nut is only made at boot: the package may have arrived after it.
+ExecStartPre=-/usr/bin/systemd-tmpfiles --create /usr/lib/tmpfiles.d/nut-common-tmpfiles.conf
 # /sbin/upsd is a script of Debian that obeys /etc/nut/nut.conf and may leave without starting anything.
 ExecStart=/lib/nut/upsd -F
 Restart=always
