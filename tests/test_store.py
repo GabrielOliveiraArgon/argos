@@ -106,7 +106,8 @@ def test_retention_by_age_and_by_count(st):
     assert st._read("SELECT count(*) FROM fw") == [(30,)]
 
 
-def test_flood_stays_within_the_row_limit(st):
+def test_flood_stays_within_the_row_limit(st, monkeypatch):
+    monkeypatch.setattr(S, "PRUNE_S", 0)                                         # the slowest disk there is
     st._max_rows = 20_000
     st.flush()                                                                   # the next cleaning is a minute away
     for _ in range(8):

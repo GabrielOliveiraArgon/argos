@@ -24,7 +24,7 @@ MAX_QUEUE = 200_000      # rows kept in memory, per table, while the disk does n
 MAX_ROWS = 5_000_000     # per log table, whatever the retention in days says
 ROW_BYTES = 150          # used to shrink MAX_ROWS on small disks
 CHUNK = 5000             # rows removed at a time, so that cleaning never blocks writing for long
-PRUNE_S = 0.5            # and for this long per batch; the rest goes with the next one
+PRUNE_S = 0.5            # an old backlog is worked off for this long per batch
 LIVE_PER_S = 100         # items per second and kind handed to subscribers; the database gets them all
 HOUR_KEYS = 1000         # keys kept per hour and ranking
 MAX_DEVICES = 10_000     # forged MAC addresses must not fill the disk
@@ -289,7 +289,9 @@ class Store:
             return
         logs = now - self._log_days * 86400
         stop, more = time.monotonic() + PRUNE_S, set(FILTER)
-        while more and time.monotonic() < stop:
+        rounds = self._unpruned // CHUNK + 1          # remove at least what came in, however slow the disk is
+        while more and (rounds > 0 or time.monotonic() < stop):
+            rounds -= 1
             for t in sorted(more):
                 # Lowest ids are the oldest rows, so no index on ts is needed.
                 c = self._db.execute(f"DELETE FROM {t} WHERE id IN (SELECT id FROM {t} ORDER BY id LIMIT {CHUNK}) "
