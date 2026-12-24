@@ -226,3 +226,24 @@ def test_openvpn_client_addresses():
     for bad in (["10.98.0.9", "10.98.0.9"], ["10.98.0.1"], ["10.98.0.255"], ["10.97.0.9"], ["x"]):
         with pytest.raises(ValueError):
             make(*bad)
+
+
+def test_backup_passphrase():
+    assert Services().auto_backup_passphrase is None and Services(auto_backup_passphrase="x" * 12)
+    for bad in ("short", "x" * 12 + "\n"):
+        with pytest.raises(ValueError):
+            Services(auto_backup_passphrase=bad)
+
+
+def test_automatic_ipv6():
+    wan = dict(id="wan1", device="wan0", role="wan", mode="dhcp", ipv6="auto")
+    lan = dict(id="lan", device="lan0", role="lan", ipv6_from="wan1")
+    gw = dict(id="g6", interface="wan1", address="ra", monitor="2606:4700:4700::1111")
+    def make(*ifs, gateways=()):
+        return Config(interfaces=list(ifs), gateways=list(gateways))
+    assert make(wan, lan, gateways=[gw]).interfaces[1].ipv6_subnet == 0
+    plain = dict(wan, ipv6="none")
+    for ifs, gws in (([plain, lan], []), ([plain], [gw]), ([wan], [dict(gw, monitor="1.1.1.1")]), ([wan, dict(lan, role="sync")], []),
+                     ([wan, dict(lan, ipv6="auto", ipv6_from=None)], []), ([wan, lan, dict(lan, id="opt", device="opt0", role="opt")], [])):
+        with pytest.raises(ValueError):
+            make(*ifs, gateways=gws)

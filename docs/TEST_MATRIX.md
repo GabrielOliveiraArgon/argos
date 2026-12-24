@@ -21,3 +21,6 @@
 | 18 | hostile input: API without session, viewer writing, CSRF, injection, WAN port scan | all refused |
 | 19 | disk full, clock wrong, DNS upstream down | degraded with a clear warning, traffic flows |
 | 20 | uninstall | Debian's network returns |
+| 21 | an update that fails its health check and changes an AppArmor profile | files and loaded profiles go back, DNS answers |
+| 22 | the real feeds module fills the lists used by a normal and a negated rule, then updates them live | both rules follow the list |
+| 23 | outbound NAT on vpn_<id> through a real tunnel; a real PPPoE link | the far side sees the right address; traffic flows and fails over |
