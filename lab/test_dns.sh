@@ -40,6 +40,8 @@ server:
   log-queries: yes
   use-syslog: no
   logfile: "/srv/q.log"
+  unblock-lan-zones: yes
+  local-zone: "test." nodefault
   local-zone: "." redirect
   local-data: ". 60 IN A 203.0.113.80"
   local-data: ". 60 IN AAAA 2001:db8::80"
@@ -61,6 +63,8 @@ server:
   access-control: 0.0.0.0/0 allow
   chroot: ""
   pidfile: ""
+  unblock-lan-zones: yes
+  local-zone: "test." nodefault
   local-zone: "." redirect
   local-data: ". 60 IN A 10.9.9.9"
   local-data: ". 60 IN PTR pc.rede.interna."
@@ -241,7 +245,7 @@ DAY=$(lab ssh "$N" fw1 "TZ=America/Sao_Paulo python3 -c 'import datetime;print(d
 FZ='"forward_zones":[{"id":"z1","domain":"rede.interna","servers":["10.10.2.1"]},{"id":"z2","domain":"60.168.192.in-addr.arpa","servers":["10.10.2.1"]}]'
 base ",\"serve_dot\":true,\"serve_doh\":true,\"anonymize_clients\":true,\"extra_clients\":[\"198.51.100.0/24\"],$FZ" |
   sed 's/"id":"r1",/"id":"r1","wildcard":true,/; s/"id":"balcao",/"id":"balcao","schedule":{"days":['$(((DAY + 3) % 7))']},/' | put
-apply; daemon; wait_for 's["dns"]["domains_blocked"]==3 and not s["dns"]["updating"]'
+apply; daemon; wait_for 's["dns"]["domains_blocked"]==2 and not s["dns"]["updating"]'
 asks <<EOF
 wildcard record | $D | qualquer.servidor.lan | A | NOERROR 192.168.50.7
 domain with its own server | $D | pc.rede.interna | A | NOERROR 10.9.9.9
