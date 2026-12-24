@@ -1,5 +1,7 @@
 # ARGOS architecture
 
+Details settled while building are in INTERFACES.md; where the two differ, INTERFACES.md wins.
+
 A firewall, DNS filter and high-availability gateway for Debian 12, driven by a web
 interface on one port (8443 by default). Clean-room: features of pfSense, AdGuard Home
 and Pi-hole, none of their code, text, lists of theirs, icons or look.
@@ -34,7 +36,16 @@ loads the last ruleset before the network comes up, without waiting for the daem
 | logs + metrics | argos/store.py, metrics.py, logs.py, tests/test_store.py, tests/test_logs.py, lab/test_logs.sh |
 | ui | web/**, tests/ui/** |
 | installer | argos/wizard.py, argos/setup_cli.py, tests/test_wizard.py, install.sh, packaging/**, README.md, lab/test_install.sh |
-| integrator | model.py, contracts.py, docs/ARCHITECTURE.md, lab/lab.py |
+| feeds | argos/modules/feeds.py, tests/test_feeds.py, lab/test_feeds.sh |
+| vpn | argos/modules/vpn.py, tests/test_vpn.py, lab/test_vpn.sh, packaging/units/ of its tools |
+| qos | argos/modules/qos.py, tests/test_qos.py, lab/test_qos.sh |
+| packages + updates | argos/packages.py, updater.py, migrate.py, data/packages.json, packaging/release.sh, packaging/update/**, tests/test_packages.py, test_updater.py, lab/test_update.sh |
+| services | argos/modules/services.py, argos/notify.py, tests/test_services.py, lab/test_services.sh, units |
+| ids | argos/modules/ids.py, tests/test_ids.py, lab/test_ids.sh, units |
+| portal | argos/modules/portal.py, argos/portal_app.py, web_portal/**, tests/test_portal.py, lab/test_portal.sh, units |
+| extras | argos/modules/extras.py, tests/test_extras.py, lab/test_extras.sh, units |
+| ui2 | web/pages/{vpn,qos,ids,portal,services,routing,packages,updates}.js and tests/ui for them |
+| integrator | tests/test_model.py, docs/INTERFACES.md, docs/TEST_MATRIX.md, model.py, contracts.py, docs/ARCHITECTURE.md, lab/lab.py |
 
 Each module file exposes `module = <instance>` implementing `contracts.Module`.
 
