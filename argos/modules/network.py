@@ -62,8 +62,9 @@ def _pppoe(iface):
 
 
 # Address and router from the provider's announcements. The routes stay out of the main table, which
-# belongs to the wan module, and argos.ipv6 does the DHCPv6 part.
-RA = ["[IPv6AcceptRA]", "DHCPv6Client=no", "UseDNS=no", "UseDomains=no", f"RouteTable={RA_TABLE}", f"RouteMetric={RA_METRIC}"]
+# belongs to the wan module, and argos.ipv6 asks for the prefix.
+RA = ["[DHCPv6]", "UseDelegatedPrefix=no", "UseDNS=no", "UseNTP=no", "UseDomains=no", "UseHostname=no", "",
+      "[IPv6AcceptRA]", "UseDNS=no", "UseDomains=no", f"RouteTable={RA_TABLE}", f"RouteMetric={RA_METRIC}"]
 
 
 def _network(iface, node, vlans):

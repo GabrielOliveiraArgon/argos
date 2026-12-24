@@ -2,7 +2,7 @@
 
 The client is ours, not networkd's: only the node in charge may ask, and telling networkd to start or
 stop asking reconfigures the whole WAN in the middle of a failover. It also says which WAN a prefix is from.
-Router announcements on the WAN stay with networkd, in table RA_TABLE, where the wan module finds the next hop.
+The WAN's own address and router stay with networkd; the route goes to table RA_TABLE, where the wan module finds it.
 """
 import hashlib
 import ipaddress
@@ -22,7 +22,7 @@ STATE = VAR / "shared" / "ipv6.json"
 PROTO = "242"                       # marks our unreachable routes
 OLD_S = 7200                        # RFC 9096: longest time a withdrawn prefix is still announced
 SOLICIT, ADVERTISE, REQUEST, RENEW, REBIND, REPLY = 1, 2, 3, 5, 6, 7
-CLIENT_ID, SERVER_ID, IA_NA, IAADDR, ORO, ELAPSED, STATUS, IA_PD, IAPREFIX, SOL_MAX_RT = 1, 2, 3, 5, 6, 8, 13, 25, 26, 82
+CLIENT_ID, SERVER_ID, ELAPSED, STATUS, IA_PD, IAPREFIX = 1, 2, 8, 13, 25, 26
 
 
 def duid(cfg):
@@ -54,36 +54,28 @@ def _refused(opts):
 
 
 def read_lease(opts, iaid):
-    """What a server offers: {prefix, address, t1, t2, preferred, valid} or None. Unusable values are refused."""
-    out = {"prefix": None, "address": None}
+    """What a server offers: {prefix, t1, t2, preferred, valid} or None. Unusable values are refused."""
     if _refused(opts):
         return None
     for code, data in opts:
-        if code not in (IA_NA, IA_PD) or len(data) < 12 or data[:4] != iaid:
+        if code != IA_PD or len(data) < 12 or data[:4] != iaid:
             continue
         inner = options(data[12:])
         if _refused(inner):
             continue
         t1, t2 = struct.unpack("!II", data[4:12])
         for c, d in inner:
-            if code == IA_PD and c == IAPREFIX and len(d) >= 25:
-                preferred, valid, size = struct.unpack("!IIB", d[:9])
-                if _refused(options(d[25:])) or not 0 < preferred <= valid or not 16 <= size <= 64:
-                    continue
-                net = ipaddress.ip_network((d[9:25], size), strict=False)
-                if net.subnet_of(ipaddress.ip_network("2000::/3")):     # public unicast only
-                    out.update(prefix=str(net), preferred=preferred, valid=valid, t1=t1, t2=t2)
-            elif code == IA_NA and c == IAADDR and len(d) >= 24:
-                preferred, valid = struct.unpack("!II", d[16:24])
-                if 0 < preferred <= valid:
-                    out["address"] = str(ipaddress.IPv6Address(d[:16]))
-                    for k, v in (("preferred", preferred), ("valid", valid), ("t1", t1), ("t2", t2)):
-                        out.setdefault(k, v)
-    if not (out["prefix"] or out["address"]):
-        return None
-    out["t1"] = max(out["t1"] or out["preferred"] // 2, 10)
-    out["t2"] = max(out["t2"] or out["preferred"] * 4 // 5, out["t1"])
-    return out
+            if c != IAPREFIX or len(d) < 25:
+                continue
+            preferred, valid, size = struct.unpack("!IIB", d[:9])
+            if _refused(options(d[25:])) or not 0 < preferred <= valid or not 16 <= size <= 64:
+                continue
+            net = ipaddress.ip_network((d[9:25], size), strict=False)
+            if net.subnet_of(ipaddress.ip_network("2000::/3")):     # public unicast only
+                t1 = max(t1 or preferred // 2, 10)
+                return {"prefix": str(net), "preferred": preferred, "valid": valid,
+                        "t1": t1, "t2": max(t2 or preferred * 4 // 5, t1)}
+    return None
 
 
 class Client:
@@ -102,14 +94,11 @@ class Client:
 
     def _message(self, now):
         have = self.offer if self.kind == REQUEST else self.lease
-        prefix, address = (have or {}).get("prefix") or self.hint, (have or {}).get("address")
+        prefix = have["prefix"] if have else self.hint
         out = bytes([self.kind]) + self.txid + option(CLIENT_ID, self.duid)
         if self.kind in (REQUEST, RENEW):
             out += option(SERVER_ID, self.server)
         out += option(ELAPSED, struct.pack("!H", min(int((now - self.first) * 100), 0xffff)))
-        out += option(ORO, struct.pack("!H", SOL_MAX_RT))
-        inner = option(IAADDR, ipaddress.IPv6Address(address).packed + bytes(8)) if address else b""
-        out += option(IA_NA, self.iaid + bytes(8) + inner)
         inner = b""
         if prefix:
             net = ipaddress.ip_network(prefix)
@@ -152,6 +141,8 @@ class Client:
         ids = dict(opts)
         if ids.get(CLIENT_ID) != self.duid or not ids.get(SERVER_ID):
             return False
+        if self.kind in (REQUEST, RENEW) and ids[SERVER_ID] != self.server:
+            return False
         lease = read_lease(opts, self.iaid)
         if self.kind == SOLICIT:
             if packet[0] == ADVERTISE and lease:
@@ -160,7 +151,7 @@ class Client:
         elif packet[0] == REPLY:
             if lease:
                 self.lease, self.got_at, self.server, self.kind = lease, now, ids[SERVER_ID], None
-                self.hint = lease["prefix"] or self.hint
+                self.hint = lease["prefix"]
                 return True
             had, self.lease = self.lease, None           # the server no longer knows us: start over
             self._begin(SOLICIT, now)
@@ -171,19 +162,19 @@ class Client:
         out = []
         try:
             if self.sock is None:
-                s = socket.socket(socket.AF_INET6, socket.SOCK_DGRAM | socket.SOCK_NONBLOCK)
+                # Raw, so it also sees the replies while networkd holds port 546 for the WAN's own address.
+                s = socket.socket(socket.AF_INET6, socket.SOCK_RAW | socket.SOCK_NONBLOCK, socket.IPPROTO_UDP)
                 try:
                     s.setsockopt(socket.SOL_SOCKET, socket.SO_BINDTODEVICE, self.dev.encode())
-                    s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-                    s.bind(("::", 546))
+                    s.setsockopt(socket.IPPROTO_IPV6, socket.IPV6_CHECKSUM, 6)
                 except OSError:
                     s.close()
                     raise
                 self.sock = s
             while True:
-                data, peer = self.sock.recvfrom(4096)
-                if peer[0].startswith("fe80:"):
-                    out.append(data)
+                data, peer = self.sock.recvfrom(65535)
+                if len(data) > 8 and data[:4] == struct.pack("!HH", 547, 546) and peer[0].startswith("fe80:"):
+                    out.append(data[8:])
         except BlockingIOError:
             pass
         except OSError:                      # no such device now
@@ -193,7 +184,7 @@ class Client:
     def _send(self, data):
         try:
             if self.sock:
-                self.sock.sendto(data, ("ff02::1:2", 547, 0, socket.if_nametoindex(self.dev)))
+                self.sock.sendto(struct.pack("!HHHH", 546, 547, len(data) + 8, 0) + data, ("ff02::1:2", 0, 0, socket.if_nametoindex(self.dev)))
         except OSError:                      # link down or no link-local address: the next try will do
             self.close()
 
@@ -220,7 +211,6 @@ class Auto:
         self.clients, self.warnings = {}, []
         self.state, self.serving = {}, False     # wan id -> {prefix, preferred, valid (unix times), old: {prefix: until}}
         self.check_at = 0.0
-        self.outside = {}                        # wan device -> our DHCPv6 address there
 
     def _wans(self, cfg):
         return {i.id: i for i in cfg.interfaces if i.enabled and i.role == "wan" and i.ipv6 == "auto"}
@@ -242,7 +232,6 @@ class Auto:
                 c = self.clients[id_]
                 if c.step(now):
                     save, fresh = True, True
-                    self._outside(c)
                     self._take(s, c.lease, clock)
                 if s["prefix"] and clock >= s["valid"]:
                     save, fresh = True, True
@@ -268,22 +257,12 @@ class Auto:
 
     @staticmethod
     def _take(s, lease, clock):
-        prefix = lease and lease["prefix"]
+        prefix = lease["prefix"] if lease else None
         if s["prefix"] and s["prefix"] != prefix:
             s["old"][s["prefix"]] = clock + OLD_S
         s["old"].pop(prefix, None)
         s.update(prefix=prefix, preferred=clock + lease["preferred"] if prefix else 0,
                  valid=clock + lease["valid"] if prefix else 0)
-
-    def _outside(self, c):
-        """The WAN's own address, when the provider gives one by DHCPv6."""
-        new, old = c.lease and c.lease["address"], self.outside.get(c.dev)
-        if old and old != new:
-            cmd("ip", "-6", "addr", "del", f"{old}/128", "dev", c.dev, check=False)
-        if new:
-            cmd("ip", "-6", "addr", "replace", f"{new}/128", "dev", c.dev,
-                "valid_lft", c.lease["valid"], "preferred_lft", c.lease["preferred"], check=False)
-        self.outside[c.dev] = new
 
     def sync(self, cfg, fixed):
         """Bring inside addresses, unreachable routes and the firewall's sets to the wanted state.
@@ -302,11 +281,6 @@ class Auto:
                     else:
                         warnings.append(f"O link {id_} recebeu o prefixo IPv6 {prefix}, pequeno demais para a rede {i.id} "
                                         f"(parte {i.ipv6_subnet}). Ela ficou sem IPv6.")
-        else:
-            for dev, address in self.outside.items():
-                if address:
-                    cmd("ip", "-6", "addr", "del", f"{address}/128", "dev", dev, check=False)
-            self.outside = {}
         self.warnings = warnings
         for i in cfg.interfaces:
             if not i.enabled or i.mode == "unmanaged" or i.role not in ("lan", "opt"):

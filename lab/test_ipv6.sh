@@ -41,7 +41,7 @@ on isp 'cat > /root/server.py; sysctl -qw net.ipv6.conf.all.forwarding=1
   for a in 2606:4700:4700::1111 2606:4700:4700::1001 2620:fe::9; do ip addr replace $a/128 dev lo; done
   ip addr replace 2804:14c:1::1/64 dev wan0 nodad; ip addr replace 2804:14c:2::1/64 dev wan1 nodad
   echo "{\"wan\": \"2804:14c:1::/64\", \"prefix\": \"'$P1'/56\", \"address\": null, \"life\": 60}" > /root/p0.json
-  echo "{\"wan\": \"2804:14c:2::/64\", \"prefix\": \"2804:14c:cc00::/56\", \"address\": null, \"life\": 600}" > /root/p1.json
+  echo "{\"wan\": \"2804:14c:2::/64\", \"prefix\": \"2804:14c:cc00::/56\", \"address\": \"2804:14c:2::1000\", \"life\": 600}" > /root/p1.json
   systemd-run -q --unit=server python3 /root/server.py
   for n in 0 1; do systemd-run -q --unit=p$n -p Environment=PYTHONPATH=/opt/argos-test python3 /root/provider6.py wan$n /root/p$n.json; done' <<'E2'
 import socket, socketserver
@@ -78,7 +78,8 @@ under() { awk -v a="$1" -v b="$2" 'BEGIN{exit !(a!="" && a+0<b)}'; }
 echo "== prefix and inside network"
 for v in fw1 fw2; do until_ok 20 $v 'grep -qx ok /run/done'; check "$v: apply" $?; done
 until_ok 20 fw2 'ip -6 addr show dev wan0 | grep -q 2804:14c:1:'; check "standby takes its own address from the announcement" $?
-on isp 'journalctl -u p0 -o cat | grep -q type='; [ $? = 1 ]; check "standby does not ask for a prefix" $?
+until_ok 20 fw1 'ip -6 addr show dev wan1 | grep -q "2804:14c:2::[0-9a-f]*/128"'; check "address by DHCPv6 where the provider gives one" $?
+on isp 'journalctl -u p0 -u p1 -o cat | grep -q pd=True'; [ $? = 1 ]; check "standby does not ask for a prefix" $?
 on fw1 'echo master > /run/role'
 until_ok 20 fw1 "ip -6 addr show dev lan0 | grep -q '${P1}1/64'"; check "active node holds the inside address" $?
 on fw1 "ip -6 route show type unreachable | grep -q '^unreachable $P1/56' && nft list set inet argos pd6_wan0 | grep -q '$P1/56'"; check "unused part of the prefix is unreachable, firewall knows the prefix" $?
@@ -105,7 +106,7 @@ share fw1 fw2; watch /root/g2
 on fw1 'echo backup > /run/role' & on fw2 'echo master > /run/role'; wait; sleep 12
 g=$(gap /root/g2); w=$(seen); under "$g" 8 && [[ "$w" == ${P2%::}:* ]]; check "planned switch keeps the prefix, outage ${g}s (limit 8) ($w)" $?
 on fw1 "! ip -6 addr show dev lan0 | grep -q '${P2}1/64' && ! ip -6 route show type unreachable | grep -q $P2"; check "node that left holds nothing" $?
-n=$(on isp 'journalctl -u p0 -o cat | grep -o "client=[0-9a-f]*" | sort -u | wc -l'); f=$(on isp 'journalctl -u p0 -o cat | grep -o "from=[0-9a-f:]*" | sort -u | wc -l'); [ "$n $f" = "1 2" ]; check "provider saw one client identity from two nodes ($n, $f)" $?
+n=$(on isp 'journalctl -u p0 -o cat | grep pd=True | grep -o "client=[0-9a-f]*" | sort -u | wc -l'); f=$(on isp 'journalctl -u p0 -o cat | grep pd=True | grep -o "from=[0-9a-f:]*" | sort -u | wc -l'); [ "$n $f" = "1 2" ]; check "provider saw one client identity from two nodes ($n, $f)" $?
 share fw2 fw1; watch /root/g3; lab kill "$LAB" fw2; on fw1 'echo master > /run/role'; sleep 25
 g=$(gap /root/g3); w=$(seen); under "$g" 20 && [[ "$w" == ${P2%::}:* ]]; check "power loss of the active node, outage ${g}s (limit 20) ($w)" $?
 

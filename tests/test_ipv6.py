@@ -1,5 +1,6 @@
 import ipaddress
 import json
+import random
 import sys
 import time
 from pathlib import Path
@@ -46,11 +47,11 @@ def auto(monkeypatch, tmp_path):
 
 
 def test_client_gets_renews_and_rebinds(monkeypatch):
-    p = Provider(monkeypatch, {"prefix": P1, "address": "2804:14c::9", "life": 100})
+    p = Provider(monkeypatch, {"prefix": P1, "life": 100})
     c = ipv6.Client("eth0", b"id", b"\0\0\0\1")
     changes = [t for t in range(0, 40) if c.step(t)]
     assert p.seen == [ipv6.SOLICIT, ipv6.REQUEST] and changes == [2]
-    assert c.lease["prefix"] == P1 and c.lease["address"] == "2804:14c::9"
+    assert c.lease["prefix"] == P1
     assert [t for t in range(40, 60) if c.step(t)] and p.seen[2:] == [ipv6.RENEW]
     p.deaf = True
     for t in range(60, 190):
@@ -68,7 +69,9 @@ def test_client_ignores_what_is_not_for_it():
     assert not c._handle(good[:1] + b"zzz" + good[4:], 0)  # another transaction
     c.duid = b"other"
     assert not c._handle(good, 0)
-    c.duid = b"id"
+    c.duid, c.server = b"id", b"another server"
+    assert not c._handle(good, 0)
+    c.server = b"\0\3\0\1server"
     for cut in range(4, len(good)):
         try:
             c._handle(good[:cut], 0)
@@ -76,6 +79,31 @@ def test_client_ignores_what_is_not_for_it():
             pass
         c.kind, c.txid = ipv6.REQUEST, good[1:4]
     assert c._handle(good, 0) and c.lease["prefix"] == P1
+
+
+def test_hostile_replies_change_nothing(monkeypatch):
+    """Damaged, huge and random packets, with the right transaction, never raise out of step() nor give a lease."""
+    rnd = random.Random(6)
+    c = ipv6.Client("eth0", b"id", b"\0\0\0\1")
+    box = []
+    monkeypatch.setattr(c, "_send", lambda data: None)
+    monkeypatch.setattr(c, "_receive", lambda: [box.pop()] if box else [])
+    for n in range(3000):
+        c.kind, c.txid, c.server = ipv6.REQUEST, b"abc", b"\0\3\0\1server"
+        asked = bytes([ipv6.REQUEST]) + b"abc" + ipv6.option(1, b"id") + ipv6.option(25, b"\0\0\0\1" + bytes(8))
+        good = bytearray(answer(asked, {"prefix": P1}))
+        kind = n % 3
+        if kind == 0:
+            good[rnd.randrange(4, len(good))] ^= 1 << rnd.randrange(8)
+        elif kind == 1:
+            good = good[:4] + rnd.randbytes(rnd.randrange(200))
+        else:
+            good = good[:rnd.randrange(len(good))] + bytes(rnd.choice([0, 60000]))
+        box.append(bytes(good))
+        c.step(n)
+        if c.lease:                                        # one flipped bit, or zeros at the end, may still be a valid reply
+            assert kind != 1 and ipaddress.ip_network(c.lease["prefix"]).subnet_of(ipaddress.ip_network("2000::/3"))
+            c.lease = None
 
 
 @pytest.mark.parametrize("prefix", ["fe80::/56", "::/16", "ff00::/56", "fd00:1::/56", "2800::/12"])
@@ -142,7 +170,7 @@ def test_damaged_state_file_is_ignored(auto):
 def test_files():
     f = {Path(x.path).name: x.content for x in network.module.render(config(), "a")}
     text = f["05-argos-eth0.network"]
-    assert "IPv6AcceptRA=yes" in text and "DHCPv6Client=no" in text and "RouteTable=99" in text
+    assert "IPv6AcceptRA=yes" in text and "UseDelegatedPrefix=no" in text and "RouteTable=99" in text
     assert "IPv6AcceptRA=no" in f["05-argos-eth2.network"]
     cfg = config()
     cfg.interfaces[0].mode = "unmanaged"
