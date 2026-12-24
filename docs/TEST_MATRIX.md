@@ -24,3 +24,4 @@
 | 21 | an update that fails its health check and changes an AppArmor profile | files and loaded profiles go back, DNS answers |
 | 22 | the real feeds module fills the lists used by a normal and a negated rule, then updates them live | both rules follow the list |
 | 23 | outbound NAT on vpn_<id> through a real tunnel; a real PPPoE link | the far side sees the right address; traffic flows and fails over |
+| 24 | rows older than `sites_days`, `log_retention_days` and `audit_retention_days`, with a flood of other rows | the client leaves the DNS log, old rows go, audit stays |

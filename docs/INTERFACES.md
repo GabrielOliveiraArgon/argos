@@ -41,10 +41,14 @@ Complements ARCHITECTURE.md and wins where they differ. Only the integrator edit
 ## Known limits (the panel or the README says them)
 - A new block only counts for new connections; pausing or blocking a device also cuts the open ones.
 - Counters and per-source limits go back to zero when the rules are reloaded.
+- A rule that ties a computer to an IPv4 gateway does not tie its IPv6, which follows the default route.
 - No FTP helper. Passive FTP from inside works like any other connection; active FTP and an FTP server behind a port forward need their own rules.
 
 ## Automatic IPv6 (network and wan; after the current commit is approved)
-- `interface.ipv6 == "auto"` on a WAN: networkd takes the address by RA or DHCPv6 and asks for a prefix (IA_PD). `ipv6_from`/`ipv6_subnet` on a LAN
+- `interface.ipv6 == "auto"` on a WAN: networkd takes the address by RA or DHCPv6. The prefix (IA_PD) is asked by
+  `argos/ipv6.py`, a small client of our own: networkd would reconfigure the whole WAN on a role change and does not tell which WAN a prefix came
+  from. It never asks for an address, takes answers only to its own transaction and server, and treats them as hostile input (tests with broken
+  and oversized packets). It renews, rebinds and gives up at the times the provider sets. `ipv6_from`/`ipv6_subnet` on a LAN
   or OPT: it gets <prefix>:<subnet>::1/64 and announces it (`ipv6_ra` not needed). Everywhere else IPv6AcceptRA stays "no". Default: off.
 - A gateway with address "ra" is the IPv6 next hop of that WAN. Its default route lives in table 100+n and the main one, both owned by wan, never
   installed by networkd in the main table. Monitoring and failover are the same as in IPv4.
