@@ -149,7 +149,7 @@ is "and after a restart of the rules" 100001 "$(count)"
 lab link "$LAB" fw1 wan0 on
 
 # ---------- countries, from the real source ----------
-on fw1 'ip route add default via 10.0.2.2 dev mgmt0; echo nameserver 10.0.2.3 >/etc/resolv.conf'
+on fw1 'ip route add default via 10.0.2.2 dev mgmt0; rm -f /etc/resolv.conf; echo nameserver 10.0.2.3 >/etc/resolv.conf'
 r=$(drive country BR)
 is "Brazil from the official registry" "entries [1-9][0-9][0-9][0-9]* error None*" "$r" "$r"
 is "registro.br is in it, 8.8.8.8 is not" "yes no" "$(has 200.160.2.3) $(has 8.8.8.8)"

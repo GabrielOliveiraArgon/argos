@@ -74,7 +74,7 @@ PY
 lab push "$LABNAME" fw1 "$TMP/push/" /root/push/
 lab push "$LABNAME" client "$ARGOS_LAB_DIR/id_lab" /root/id_lab
 
-internet="ip route add default via 10.0.2.2 dev mgmt0 2>/dev/null; echo nameserver 10.0.2.3 >/etc/resolv.conf"
+internet="ip route add default via 10.0.2.2 dev mgmt0 2>/dev/null; rm -f /etc/resolv.conf; echo nameserver 10.0.2.3 >/etc/resolv.conf"
 # Packages missing, so that the apt part runs for real.
 lab ssh "$LABNAME" fw1 "$internet
     apt-get purge -yq traceroute ethtool >/dev/null 2>&1; ! dpkg -s ethtool >/dev/null 2>&1" || echo "note: could not remove the packages"

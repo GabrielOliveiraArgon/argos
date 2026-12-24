@@ -58,7 +58,7 @@ isp 'for a in 1.1.1.1 8.8.8.8 9.9.9.9 203.0.113.80 203.0.113.81; do ip addr add 
 # ---------- install ----------
 for n in fw1 fw2; do
     lab push "$L" $n "$T/push/" /root/push/
-    lab ssh "$L" $n "ip route add default via 10.0.2.2 dev mgmt0; echo nameserver 10.0.2.3 >/etc/resolv.conf
+    lab ssh "$L" $n "ip route add default via 10.0.2.2 dev mgmt0; rm -f /etc/resolv.conf; echo nameserver 10.0.2.3 >/etc/resolv.conf
         apt-get update -q >/root/apt.log 2>&1; DEBIAN_FRONTEND=noninteractive apt-get install -yq --no-install-recommends wireguard-tools qrencode >>/root/apt.log 2>&1; command -v wg >/dev/null"; ok $? "$n: pacotes da VPN baixados"
 done
 wait_install() { fw "$1" 'for i in $(seq 200); do test -e /root/inst.rc && break; sleep 1; done; tail -12 /root/inst.log; exit $(cat /root/inst.rc)'; }
@@ -95,9 +95,13 @@ phase devices; phase more; phase state
 lab ssh "$L" client 'systemd-run -q --unit=stream python3 /root/all_client.py stream'; sleep 3
 phase gap começo 2
 lab link "$L" fw1 wan0 off; phase link 10.10.2; lab link "$L" fw1 wan0 on; phase link 10.10.1; phase gap "link principal desligado e de volta" 90
+phase ghost
+# What is in the kernel before the daemon starts, written at the next boot.
+fw 1 "printf '[Unit]\nAfter=argos-firewall.service\nBefore=argos.service\n[Service]\nType=oneshot\nExecStart=/bin/sh -c \"nft list ruleset >/root/boot.nft\"\n[Install]\nWantedBy=multi-user.target\n' >/etc/systemd/system/lab-boot.service; systemctl enable -q lab-boot; rm -f /root/boot.nft; sync"
 lab kill "$L" fw1; phase role 2 master; phase gap "firewall 1 desligado na força" 8
 phase link 10.10.1
 lab up "$L" fw1 >/dev/null; sleep 20; phase role 2 master; phase role 1 backup; phase gap "firewall 1 de volta" 5
+fw 1 'grep -q "table inet argos {" /root/boot.nft && grep -q 02:00:00:00:00:99 /root/boot.nft'; ok $? "ao ligar, as regras e o aparelho bloqueado entram antes do serviço"
 lab link "$L" fw1 sync0 off; sleep 15
 both=$(for n in 1 2; do fw $n "cat /run/argos/ha.state"; done | grep -c master); [ "$both" = 1 ]; ok $? "cabo SYNC cortado: só um ativo ($both)"
 phase gap "cabo SYNC cortado" 5; lab link "$L" fw1 sync0 on; sleep 5

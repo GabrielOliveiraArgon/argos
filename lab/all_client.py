@@ -286,6 +286,13 @@ def phase_stream():
             open("/tmp/gap.new", "w").write(f"{longest:.2f} {want}"); os.replace("/tmp/gap.new", "/tmp/gap")
 
 
+def phase_ghost():
+    """A blocked device that is not on the network: the reboot check looks for its MAC in the rules."""
+    a = Api(); a.login()
+    apply(a, "aparelho bloqueado antes de reiniciar", lambda c: c["devices"]["known"].append(
+        {"id": "fantasma", "name": "Fantasma", "macs": ["02:00:00:00:00:99"], "blocked": True}))
+
+
 def phase_gap(text, limit):
     time.sleep(2)
     a = open("/tmp/gap").read(); time.sleep(2); b = open("/tmp/gap").read()
