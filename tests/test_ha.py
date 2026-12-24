@@ -251,6 +251,47 @@ def test_replication_pauses_between_versions(pair, monkeypatch):
     assert not a.ctx.state["peer"]["updating"] and a.ctx.state["peer"]["in_sync"] and b.eng.current()[0] == 3
 
 
+def test_live_state_is_copied_by_its_owner(pair):
+    a, b = pair
+    b.eng.apply(a.eng.current()[1], "p", "", revision=1, confirm=False)
+    dirs = [n.eng.var / "shared" for n in pair]
+    for d in dirs:
+        d.mkdir()
+    (dirs[0] / "pauses.json").write_text('{"tv": 1}')
+    (dirs[0] / "usage-a.json").write_text("[1]")
+    (dirs[0] / "usage-b.json").write_text("[9]")                   # not this node's to send
+    (dirs[1] / "usage-b.json").write_text("[2]")
+    a.ctx.state["ha_role"] = "backup"
+    a.peer.tick()
+    assert not (dirs[1] / "pauses.json").exists() and (dirs[1] / "usage-a.json").read_text() == "[1]"
+    a.ctx.state["ha_role"] = "master"
+    a.peer.tick()
+    assert (dirs[1] / "pauses.json").read_text() == '{"tv": 1}' and (dirs[1] / "usage-b.json").read_text() == "[2]"
+    assert (dirs[1] / "pauses.json").stat().st_mode & 0o777 == 0o600
+
+    (dirs[1] / "pauses.json").unlink()
+    a.peer.tick()
+    assert not (dirs[1] / "pauses.json").exists()                  # unchanged: not sent again
+    a.peer._sent.clear()                                           # what losing the peer does
+    a.peer.tick()
+    assert (dirs[1] / "pauses.json").exists()
+
+    b.ctx.state["ha_role"] = "master"                              # two actives for a moment: nobody overwrites
+    (dirs[0] / "pauses.json").write_text('{"tv": 22}')
+    a.peer.tick()
+    assert (dirs[1] / "pauses.json").read_text() == '{"tv": 1}'
+    b.ctx.state["ha_role"] = "backup"
+    a.peer.tick()
+    assert (dirs[1] / "pauses.json").read_text() == '{"tv": 22}'
+
+    (dirs[0] / "pauses.json").write_text("not json")
+    a.peer.tick()
+    a.peer.tick()
+    assert (dirs[1] / "pauses.json").read_text() == '{"tv": 22}' and len([e for e in a.events if "recusou o arquivo" in e[2]]) == 1
+    for name in ("../x.json", "x.json\n", "/etc/passwd", "X.json", "a-c.json"):
+        assert b.peer.store_shared({"name": name, "text": "1"})[0] == 422
+
+
 def test_refusal_backs_off_and_pending_retries(pair):
     a, b = pair
     b.eng.apply(a.eng.current()[1], "p", "", revision=1, confirm=False)

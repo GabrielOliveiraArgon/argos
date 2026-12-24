@@ -10,6 +10,7 @@ import hashlib
 import hmac
 import http.client
 import json
+import re
 import secrets
 import ssl
 import threading
@@ -31,6 +32,8 @@ CLOCK_SKEW_S = 120
 CODE_TTL_S = 600
 MAX_BODY = 32 * 1024 * 1024
 RETRY_REFUSED_S = 30
+SHARED_NAME = re.compile(r"[a-z0-9_]{1,40}(-([ab]))?\.json")     # live state, see "Shared live state" in INTERFACES.md
+MAX_SHARED = 1024 * 1024
 
 TEXT = {
     "bad_code": "Código de pareamento errado, vencido ou já usado. Gere outro no firewall principal.",
@@ -164,6 +167,8 @@ class Peer:
         self._refused: Tuple[Any, float] = (None, 0.0)
         self._said: Optional[str] = None
         self._marker = engine.var / "ha-synced.json"
+        self._shared = engine.var / "shared"
+        self._sent: Dict[str, Tuple[int, int]] = {}  # name -> stamp of what the peer has; empty: send everything
         engine.on_confirmed(lambda *_: self.wake.set())
 
     # ---------- shared by both directions ----------
@@ -196,10 +201,12 @@ class Peer:
             try:
                 with Link(*target) as link:
                     self._talk(link, rev, cfg, sha)
+                    self._share(link)
                 self._good = target
                 return
             except SyncError as e:
                 err = err or e
+        self._sent.clear()
         old = self.ctx.state.get("peer") or {}
         self._publish({"name": there.name, "revision": old.get("revision", 0)}, False, False, err)
 
@@ -237,6 +244,44 @@ class Peer:
         if code == "refused":
             self._refused = ((rev, sha), time.monotonic() + RETRY_REFUSED_S)
         return SyncError(code if code in TEXT else "refused", str(answer.get("detail", ""))[:300])
+
+    def _may_write(self, name: str, node: str, active: bool) -> bool:
+        """<name>-<node>.json belongs to that node, any other file to the active one."""
+        m = SHARED_NAME.fullmatch(name)
+        return bool(m) and (m[2] == node if m[2] else active)
+
+    def _share(self, link: Link) -> None:
+        """Copy to the peer the live state this node owns, when it changed."""
+        active = self.ctx.state.get("ha_role") == "master"
+        for path in sorted(self._shared.glob("*.json")):
+            info = path.stat()
+            stamp = (info.st_mtime_ns, info.st_size)
+            if self._sent.get(path.name) == stamp or not self._may_write(path.name, self.engine.node, active):
+                continue
+            status = 422
+            if info.st_size <= MAX_SHARED:
+                status, _ = link.call("POST", "/ha/shared", {"name": path.name, "text": path.read_text()}, timeout=5)
+            if status == 409:                        # roles are changing hands: next time
+                continue
+            self._sent[path.name] = stamp
+            if status != 200:
+                self.ctx.store.event("error", "ha", f"O outro firewall recusou o arquivo {path.name}.")
+
+    def store_shared(self, doc: Dict[str, Any]) -> Tuple[int, Dict[str, Any]]:
+        from .engine import write_atomic
+        name, text = str(doc.get("name")), doc.get("text")
+        if not SHARED_NAME.fullmatch(name) or not isinstance(text, str) or len(text) > MAX_SHARED:
+            return 422, {"code": "refused"}
+        if not self._may_write(name, other(self.engine.node), self.ctx.state.get("ha_role") != "master"):
+            return 409, {"code": "pending"}
+        try:
+            json.loads(text)
+        except ValueError:
+            return 422, {"code": "refused"}
+        to, data = self._shared / name, text.encode()
+        if not to.exists() or to.read_bytes() != data:
+            write_atomic(to, data, 0o600)
+        return 200, {}
 
     def _publish(self, peer: Dict[str, Any], reachable: bool, in_sync: bool, err: Optional[SyncError]) -> None:
         old = self.ctx.state.get("peer") or {}
@@ -342,6 +387,10 @@ def router(engine: Any, ctx: Any) -> APIRouter:
     @r.post("/ha/sync")
     async def receive(request: Request):
         return await signed(request, secret(), "bad_mac", lambda body: me.receive(json.loads(body)))
+
+    @r.post("/ha/shared")
+    async def shared(request: Request):
+        return await signed(request, secret(), "bad_mac", lambda body: me.store_shared(json.loads(body)))
 
     @r.get("/ha/pair")
     async def pair_server(request: Request):

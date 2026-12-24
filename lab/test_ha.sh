@@ -175,6 +175,9 @@ vips fw1 yes && vips fw2 no; ok $? "both virtual IPs on fw1 only"
 save fw1 "from fw1" >/dev/null
 within 10 "a change on fw1 reaches fw2" at_revision fw2 2
 
+on fw1 "mkdir -p /var/lib/argos/shared && echo '{\"tv\": 1}' >/var/lib/argos/shared/pauses.json"
+within 5 "live state reaches fw2 within 5 s" on fw2 "grep -q tv /var/lib/argos/shared/pauses.json"
+
 on client "systemd-run -q --unit=stream python3 /root/client.py run"; sleep 3
 gap "steady state" 1
 
@@ -195,12 +198,13 @@ lab kill "$L" fw1
 within 15 "fw2 is master" role fw2 MASTER
 vips fw2 yes; ok $? "fw2 holds both virtual IPs"
 sleep 6; gap "master power loss" 10
-save fw2 "edited on fw2 alone" >/dev/null
+save fw2 "edited on fw2 alone" >/dev/null; on fw2 "echo '{\"radio\": 1}' >/var/lib/argos/shared/pauses.json"
 
 echo "== the failed node returns"
 lab up "$L" fw1
 within 40 "fw1 returns as backup" role fw1 BACKUP
 within 20 "fw1 pulls the revision saved meanwhile" at_revision fw1 4
+within 5 "and the live state changed meanwhile" on fw1 "grep -q radio /var/lib/argos/shared/pauses.json"
 role fw2 MASTER; ok $? "fw2 still in command while fw1 catches up"
 within 60 "fw1 takes the command back" role fw1 MASTER
 sleep 3; vips fw1 yes && vips fw2 no; ok $? "virtual IPs back on fw1 only"
