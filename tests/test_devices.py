@@ -381,10 +381,9 @@ def test_speed_class_follows_the_index_and_the_address(lab):
     off = {"id": "off", "macs": [STRANGER], "enabled": False}
     qos = {"packages": ["qos"]}
     m = lab.start(config([off, {"id": "pc", "macs": [PC]}, {"id": "vpn", "addresses": ["10.9.0.5"]}], qos))
-    text = lab.kernel.loaded[-1]
-    assert f"class_mac {{ {PC} : 1:1002 }}" in text and "10.9.0.5 : 1:1003" in text      # disabled ones count
-    assert STRANGER not in text and devices._classes(config([{"id": f"d{n}", "addresses": [f"10.9.0.{n}"]} for n in range(1, 11)], qos), {})["10.9.0.10"] == "1:100a"
-    lab.kernel.table = {"class_mac": [[PC, "1:1002"]], "class_4": [["10.9.0.5", "1:1003"]]}
+    assert "10.9.0.5 : 1:1003" in lab.kernel.loaded[-1]             # disabled ones count
+    assert devices._classes(config([{"id": f"d{n}", "addresses": [f"10.9.0.{n}"]} for n in range(1, 11)], qos), {})["10.9.0.10"] == "1:100a"
+    lab.kernel.table = {"class_4": [["10.9.0.5", "1:1003"]]}
     n = len(lab.kernel.loaded)
     m.tick()
     assert len(lab.kernel.loaded) == n                              # nothing changed, nothing loaded
@@ -532,7 +531,7 @@ def packets():
         counter other { }
         chain f {
             type filter hook forward priority filter + 20
-            meta priority 1:1002 iifname "lan0" counter name up
+            meta priority != 0 iifname "lan0" counter name up
             meta priority 1:1002 iifname "wan0" counter name down
             meta priority 1:1001 counter name other
         }
@@ -540,9 +539,11 @@ def packets():
 """)
     use(config([phone, pc], {"packages": ["qos"]}))
     m.tick()
+    m._bind("192.0.2.11", PC, time.time()), m._bind("fd00:1::11", PC, time.time())
+    m.tick()
     ping("c1", v4), ping("c1", v6)
     seen = {x["counter"]["name"]: x["counter"]["packets"] for x in json.loads(sh("nft -j list counters table inet seen").stdout)["nftables"] if "counter" in x}
-    expect("speed class both ways, IPv4 and IPv6", seen, {"up": 2, "down": 2, "other": 0})
+    expect("speed class on the way down, IPv4 and IPv6", seen, {"up": 0, "down": 2, "other": 0})
     use(config([pc, phone], approval="enforce", approval_interfaces=["lan"]))
 
     m.tick()

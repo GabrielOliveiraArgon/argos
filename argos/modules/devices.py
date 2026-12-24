@@ -54,7 +54,6 @@ SETS = """
 	map restrict_mac { type ether_addr : verdict; flags timeout; }
 	map restrict_4 { type ipv4_addr : verdict; flags timeout; }
 	map restrict_6 { type ipv6_addr : verdict; flags timeout; }
-	map class_mac { type ether_addr : classid; }
 	map class_4 { type ipv4_addr : classid; }
 	map class_6 { type ipv6_addr : classid; }
 	set known_mac { type ether_addr; }
@@ -124,8 +123,8 @@ def _loaded(table: Dict[str, list], now: float) -> Restrictions:
 
 
 def _classify(want: Dict[str, str]) -> List[str]:
-    """Commands that replace the three maps of speed classes by `want`."""
-    items: Dict[str, List[str]] = {"mac": [], "4": [], "6": []}
+    """Commands that replace the two maps of speed classes by `want`."""
+    items: Dict[str, List[str]] = {"4": [], "6": []}
     for key, class_ in sorted(want.items()):
         items[_suffix(key)].append(f"{key} : {class_}")
     return [f"flush map inet argos_devices class_{s}" for s in items] + [
@@ -180,10 +179,8 @@ def ruleset(cfg: Config, node: str) -> str:
         # A packet that already crossed a router lost one from the usual 64 or 128. Only here: forward sees it after our own.
         rules["observe"] = [f"iifname {_names(inside)} ct state new ip ttl {{ 63, 127 }} update @routers {{ ether saddr }}"]
     if near and wan and cfg.has("qos"):
-        # The qos module owns the classes. Forward, because routing overwrites the priority. The last match wins: the address.
-        up, down = (f"iifname {_names(a)} oifname {_names(b)} meta priority set" for a, b in ((near, wan), (wan, near)))
-        rules["account"] = [f"{up} ether saddr map @class_mac"]
-        rules["account"] += [f"{way} {f} {side} map @class_{v}" for f, v in families for way, side in ((up, "saddr"), (down, "daddr"))]
+        # Only the way down: qos knows an upload by its registered MAC. Forward, because routing overwrites the priority.
+        rules["account"] = [f"iifname {_names(wan)} oifname {_names(near)} meta priority set {f} daddr map @class_{v}" for f, v in families]
     # shortcut: someone who forges thousands of addresses fills these sets, and new ones go uncounted for 15 minutes;
     # upgrade to one set per interface if it is ever seen.
     for f, v in families if wan else ():
@@ -214,11 +211,11 @@ def _index(cfg: Config) -> Dict[str, Device]:
 
 
 def _classes(cfg: Config, bound: Dict[str, List[Any]]) -> Dict[str, str]:
-    """MAC or address -> speed class. bound: who has each address now, for the way down, where no packet shows a MAC of ours."""
+    """Address -> speed class of its device. bound: who has each address now."""
     if not cfg.has("qos"):
         return {}
     own = {key: f"1:{0x1000 + n:x}" for n, d in enumerate(cfg.devices.known, 1) if d.enabled for key in d.macs + d.addresses}
-    return {**{a: own[b[0]] for a, b in bound.items() if b[0] in own}, **own}
+    return {**{a: own[b[0]] for a, b in bound.items() if b[0] in own}, **{k: c for k, c in own.items() if _suffix(k) != "mac"}}
 
 
 def group_of(cfg: Config, address: str) -> str:
@@ -607,7 +604,7 @@ class DevicesModule:
         classes = _classes(cfg, self.bound)
         lines = _restrict(want, now) if text or not _same(want, have) else []
         # In the same transaction as the rules: removing a device changes the number of those after it.
-        if text or classes != {k: c for s in ("mac", "4", "6") for k, c in (table or {}).get(f"class_{s}", [])}:
+        if text or classes != {k: c for s in ("4", "6") for k, c in (table or {}).get(f"class_{s}", [])}:
             lines += _classify(classes)
         if not lines:
             return
@@ -792,7 +789,7 @@ class DevicesModule:
             if not self._active():
                 raise HTTPException(409, "faça isso no firewall principal")
             self.set_pause(id_, until)
-            ctx.store.event("info", "devices", f"{user} {'pausou' if until else 'retomou'} o aparelho {id_}",
+            ctx.store.event("info", "audit", f"{user} {'pausou' if until else 'retomou'} o aparelho {id_}",
                             {"device": id_, "user": user, "until": until})
             return {"id": id_, "paused_until": until}
 
