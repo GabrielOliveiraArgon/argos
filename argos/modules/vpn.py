@@ -951,6 +951,15 @@ class Vpn:
                 raise HTTPException(404, f"{what} não existe na configuração em vigor")
             return found
 
+        @api.get("/status")
+        def _status():
+            """status() and the public key of each WireGuard tunnel, which the other side needs, also while nothing runs here."""
+            now = self.status()
+            tunnels = dict(now["tunnels"])
+            for t in engine.running_config().vpn.wireguard:
+                tunnels[t.id] = {**tunnels.get(t.id, {"kind": "wireguard", "up": None, "peers": {}}), "public_key": public_key(t.private_key)}
+            return {**now, "tunnels": tunnels}
+
         @api.post("/wireguard/keys")
         def _keys():
             return wireguard_keys()
