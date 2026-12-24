@@ -1,5 +1,5 @@
 #!/bin/bash
-# Services on real Debian 12: fw1 runs the module, isp is the internet (DDNS provider, Telegram, time, Nagios and Prometheus
+# Services on real Debian 13: fw1 runs the module, isp is the internet (DDNS provider, Telegram, time, Nagios and Prometheus
 # servers, remote UPS) and client is the office's server.
 #
 #   ARGOS_LAB_DIR=... lab.py turn svc lab/test_services.sh svc [SOURCE]     SOURCE: the integrated tree, default this one
