@@ -23,7 +23,7 @@ from .network import cmd
 OUT = RENDERED / "wan.json"
 SYS = Path("/sys/class/net")
 LEASES = Path("/run/systemd/netif/leases")
-PROTO = "187"                       # marks our routes in the kernel
+PROTO = "241"                       # marks our routes in the kernel
 WINDOW = 10                         # probes behind loss and latency, fixed by the model
 TICK_S = 0.25
 RECHECK_S = 5                       # repair routes something else removed
@@ -148,8 +148,8 @@ class Wan:
         self.lock = threading.Lock()         # apply runs in the engine's thread
 
     def render(self, cfg, node):
-        gws = [dict(json.loads(g.json(exclude={"description"})), device=cfg.iface(g.interface).device)
-               for g in cfg.gateways]
+        gws = [dict(json.loads(g.json(exclude={"description"})), device=cfg.iface(g.interface).l3_device)
+               for g in cfg.gateways if cfg.iface(g.interface)]
         return [File(str(OUT), json.dumps(gws, indent=1) + "\n")]
 
     def check(self, staged):
@@ -179,13 +179,13 @@ class Wan:
         rules = cmd("ip", "rule") + cmd("ip", "-6", "rule", check=False)
         for n, g in enumerate(cfg.gateways, 1):
             i = cfg.iface(g.interface)
-            if not (g.enabled and i.enabled):
+            if not (g.enabled and i and i.enabled):
                 continue
-            l = old.get((n, g.id, i.device, g.address, g.monitor))
+            l = old.get((n, g.id, i.l3_device, g.address, g.monitor))
             if l:
                 l.tune(g)
             else:
-                l = Link(n, g, i.device)
+                l = Link(n, g, i.l3_device)
                 # After a restart of the daemon, do not send traffic back to a link known to be down.
                 if f"\n{1300 + n}:" in rules and f"\n{1100 + n}:" not in rules and not self.loaded:
                     l.up = False

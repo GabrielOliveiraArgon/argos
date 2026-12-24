@@ -14,11 +14,11 @@ finish() { [ -n "${KEEP:-}" ] || lab down "$LAB"; exit $failed; }
 trap 'failed=1; finish' INT TERM
 lab up "$LAB" fw1 client isp || { failed=1; finish; }
 fw "mkdir -p /opt/argos-test"
+for l in wan0 wan1; do lab link "$LAB" fw1 $l on; done
 lab push "$LAB" fw1 argos/ /opt/argos-test/argos/ || { failed=1; finish; }
 
-lab ssh "$LAB" isp 'cat > /root/server.py; ip addr add 9.9.9.0/24 dev lo; for i in $(seq 1 40); do ip addr add 9.9.9.$i/32 dev lo; done
-  ip addr add 1.1.1.1/32 dev lo; ip addr add 1.0.0.1/32 dev lo
-  pkill -f 'server[.]py'; nft delete table inet cut 2>/dev/null; setsid python3 /root/server.py >/dev/null 2>&1 </dev/null &' <<'E2'
+lab ssh "$LAB" isp 'cat > /root/server.py; for a in 1.1.1.1 1.0.0.1 $(seq -f 9.9.9.%g 1 40); do ip addr replace $a/32 dev lo; done
+  systemctl stop server 2>/dev/null; nft delete table inet cut 2>/dev/null; systemd-run -q --collect --unit=server python3 /root/server.py' <<'E2'
 import socketserver
 class H(socketserver.StreamRequestHandler):
     def handle(self):                      # say which address the client arrived from, then echo
@@ -81,7 +81,7 @@ def conf(kind):
            {"id": "g1", "description": "Link 2", "interface": "wan1", "address": "dhcp" if kind == "dhcp" else "10.10.2.1",
             "monitor": "1.0.0.1", "tier": 1 if kind == "balance" else 2}]
     routes = [{"id": "r1", "network": "10.99.0.0/16", "via": "192.168.50.100"}]
-    CONF.write_text(json.dumps({"interfaces": ifs, "gateways": gws, "static_routes": routes}))
+    CONF.write_text(json.dumps({"system": {"site_name": str(time.time())}, "interfaces": ifs, "gateways": gws, "static_routes": routes}))
 
 class Store:
     def event(self, level, source, message, data=None):
@@ -145,7 +145,7 @@ now() { fw 'date +%s.%N'; }
 # gap FILE: longest silence, in seconds, in a client log; also the last address seen
 gap() { client "awk 'NR>1 && \$1-p>m {m=\$1-p} {p=\$1; w=\$2} END {printf \"%.1f %s\\n\", m, w}' $1"; }
 under() { awk -v a="$1" -v b="$2" 'BEGIN{exit !(a!="" && a+0<b)}'; }
-watch() { client "pkill -f 'c[.]py watch'; setsid python3 /root/c.py watch $1 >/dev/null 2>&1 </dev/null &"; }
+watch() { client "systemctl stop watch 2>/dev/null; systemd-run -q --collect --unit=watch python3 /root/c.py watch $1"; sleep 1; }
 
 echo "== addresses, VLAN, routes"
 fw 'rm -f /run/events.log /run/state.json; for p in $(ip rule | grep -oP "^1[0-3]\d\d(?=:)"); do ip rule del pref $p; done'
@@ -157,19 +157,19 @@ fw 'ip addr add 10.10.1.50/24 dev wan0'
 r=$(apply dhcp); r2=$(apply failover); [ "$r$r2" = okok ]; check "reapply with another shape and back ($r, $r2)" $?
 fw 'ip a show wan0 | grep -q 10.10.1.50/24'; check "a virtual IP added by keepalived survives an apply" $?
 fw 'ip a show lan0.20 | grep -q 192.168.20.1/24'; check "VLAN removed and created again" $?
-fw 'ip addr del 10.10.1.50/24 dev wan0; systemctl restart systemd-networkd; sleep 3; ip rule | grep -c "lookup 10[12]" | grep -qx 4 && ip route show default | grep -q "dev wan0 proto 187"'; check "rules and routes survive a networkd restart" $?
+fw 'ip addr del 10.10.1.50/24 dev wan0; systemctl restart systemd-networkd; sleep 3; ip rule | grep -c "lookup 10[12]" | grep -qx 4 && ip route show default | grep -q "dev wan0 proto 241"'; check "rules and routes survive a networkd restart" $?
 driver; sleep 3
 
 echo "== cable cut"
 watch /root/w1; sleep 3; T0=$(now); lab link "$LAB" fw1 wan0 off
 r=$(wait_event 'Link 1 caiu' 20); check "down detected after ${r}s" $?; sleep 3
 read -r g w < <(gap /root/w1); under "$g" 3 && [ "$w" = 10.10.2.2 ]; check "new connections moved to wan1, outage ${g}s (limit 3)" $?
-client "setsid python3 /root/c.py hold /root/h1 >/dev/null 2>&1 </dev/null &"; sleep 1
-fw 'systemctl restart drv; sleep 3; ip route show default | grep -q "dev wan1 proto 187"'; check "a daemon restart keeps traffic away from the dead link" $?
+client "systemd-run -q --collect --unit=hold python3 /root/c.py hold /root/h1"; sleep 1
+fw 'systemctl restart drv; sleep 3; ip route show default | grep -q "dev wan1 proto 241"'; check "a daemon restart keeps traffic away from the dead link" $?
 watch /root/w2; T0=$(now); lab link "$LAB" fw1 wan0 on
 r=$(wait_event 'Link 1 voltou' 60); check "back after ${r}s of clean probes" $?; under 19 "$r"; check "return waited for stability" $?; sleep 3
 read -r g w < <(gap /root/w2); under "$g" 1.5 && [ "$w" = 10.10.1.2 ]; check "return without outage, longest gap ${g}s" $?
-read -r g w < <(gap /root/h1); client "pgrep -f 'c[.]py hold' >/dev/null && [ \$(awk -v n=\$(date +%s) 'END{print (n-\$1<3)}' /root/h1) = 1 ]"; check "connection opened on wan1 survived the return, gap ${g}s" $?
+read -r g w < <(gap /root/h1); client "systemctl is-active -q hold && [ \$(awk -v n=\$(date +%s) 'END{print (n-\$1<3)}' /root/h1) = 1 ]"; check "connection opened on wan1 survived the return, gap ${g}s" $?
 
 echo "== loss beyond the cable"
 watch /root/w3; sleep 2; T0=$(now)
@@ -184,7 +184,7 @@ echo "== both links down"
 T0=$(now); lab link "$LAB" fw1 wan0 off; lab link "$LAB" fw1 wan1 off
 r=$(wait_event 'Nenhum link' 20); check "reported as critical after ${r}s" $?
 T0=$(now); lab link "$LAB" fw1 wan1 on; r=$(wait_event 'Link 2 voltou' 20); check "first link to answer is used at once, ${r}s" $?
-sleep 1; fw 'ip route show default | grep -q "dev wan1 proto 187"'; check "default route through the only live link" $?
+sleep 1; fw 'ip route show default | grep -q "dev wan1 proto 241"'; check "default route through the only live link" $?
 lab link "$LAB" fw1 wan0 on; driver; sleep 1; fw 'systemctl stop drv; for p in 1101 1102 1301 1302; do ip rule del pref $p; done'; driver
 
 echo "== balancing"

@@ -18,7 +18,7 @@ NETWORKD = Path("/etc/systemd/network")
 DROPIN = Path("/etc/systemd/networkd.conf.d/argos.conf")
 IFUPDOWN = Path("/etc/default/networking")
 PREFIX = "05-argos-"                # sorts before netplan's 10-*, so ours wins
-PROTO = "186"                       # marks our static routes in the kernel
+PROTO = "240"                       # marks our static routes in the kernel
 # The gateway module owns rules and default routes: networkd must not clean them up.
 DROPIN_TEXT = "[Network]\nManageForeignRoutes=no\nManageForeignRoutingPolicyRules=no\n"
 
