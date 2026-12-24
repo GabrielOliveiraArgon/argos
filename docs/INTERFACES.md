@@ -51,12 +51,12 @@ Complements ARCHITECTURE.md and wins where they differ. Only the integrator edit
   `interfaces is None` means any; an empty list never appears, and the firewall must raise if it sees one.
 - Aliases of kind "country" and "url" match as addresses. For each enabled one the firewall always declares two sets in inet argos,
   `alias_<id>` (ipv4_addr) and `alias6_<id>` (ipv6_addr), both `flags interval; auto-merge`, and includes `/etc/argos/rendered/feeds/<id>.nft`.
-  The firewall also declares `ready_<id>` (type nf_proto): the families whose list has addresses.
+  The firewall also declares `ready_<id>` (type nf_proto): feeds puts ipv4 and ipv6 there once every URL of the alias has a copy.
   That file holds only `add element inet argos <set> { ... }` lines for these three sets, none for an empty family. Missing is fine;
   malformed stops the ruleset, so feeds validates first and writes atomically. feeds refreshes a live set in one nft transaction,
   without reloading the table. A failed download keeps the last good copy.
 - `feeds/<id>.nft` does not come from render() and is not in the manifest. At most 300,000 ranges per alias. A negated rule only matches while
-  `ready_<id>` holds its family, so an empty list never matches everything; it starts to work when feeds fills the sets, without a reload.
+  `ready_<id>` is filled, so a missing list never matches everything; it starts to work, without a reload, when feeds fills the sets. Until then, a warning.
 - 1:1 NAT only translates; the user's rules let traffic in, with the internal address as destination.
 - The firewall also clamps TCP MSS to the path on vpn and pppoe interfaces, and applies `one_to_one`.
 - nft tables besides `inet argos`: `inet argos_ids` (ids) and `inet argos_portal` (portal), each owned only by its module.
