@@ -1,0 +1,285 @@
+import json
+import socket
+import subprocess
+import threading
+import time
+from types import SimpleNamespace
+
+import pytest
+
+pytest.importorskip("argos.engine")
+import uvicorn                                       # noqa: E402
+from fastapi import FastAPI                          # noqa: E402
+
+from argos import sync                               # noqa: E402
+from argos.engine import Engine                      # noqa: E402
+from argos.model import Config                       # noqa: E402
+from argos.modules import ha                         # noqa: E402
+
+SECRET = "s" * 40
+
+
+def config(port=8443, **ha_fields):
+    return Config.parse_obj({
+        "interfaces": [
+            {"id": "wan1", "device": "wan0", "role": "wan", "mode": "static", "addresses": {"a": ["10.10.1.2/24"], "b": ["10.10.1.3/24"]}},
+            {"id": "lan", "device": "lan0", "role": "lan", "mode": "static", "addresses": {"a": ["192.168.50.2/24"], "b": ["192.168.50.3/24"]}},
+            {"id": "sync", "device": "sync0", "role": "sync", "mode": "static", "addresses": {"a": ["172.31.0.1/30"], "b": ["172.31.0.2/30"]}}],
+        "ha": {"enabled": True, "sync_interface": "sync", "secret": SECRET,
+               "nodes": {"a": {"name": "argos-a", "sync_address": "127.0.0.1", "priority": 150},
+                         "b": {"name": "argos-b", "sync_address": "127.0.0.1", "priority": 100}},
+               "virtual_ips": [{"id": "vlan", "interface": "lan", "address": "192.168.50.1/24", "vrid": 10},
+                               {"id": "vwan", "interface": "wan1", "address": "10.10.1.4/24", "vrid": 11}], **ha_fields},
+        "system": {"web_port": port}})
+
+
+def files(cfg, node="a"):
+    return {f.path.rsplit("/", 1)[1]: f for f in ha.module.render(cfg, node)}
+
+
+# ---------- renderers ----------
+def test_keepalived_moves_everything_together():
+    a, b = (files(config(), n)["keepalived.conf"].content for n in "ab")
+    assert "priority 150" in a and "priority 100" in b
+    assert a.replace("priority 150", "").replace("argos-a", "") == b.replace("priority 100", "").replace("argos-b", "")
+    # heard on LAN and SYNC only, never towards the provider; the WAN address still moves
+    assert [l.split()[1] for l in a.splitlines() if l.strip().startswith("interface")] == ["lan0", "sync0"]
+    assert "10.10.1.4/24 dev wan0" in a and "192.168.50.1/24 dev lan0" in a
+    # an unplugged sync cable is not a fault
+    lan, sync_link = a.split("vrrp_instance ")[1:]
+    assert "dont_track_primary" not in lan and "dont_track_primary" in sync_link
+
+
+def test_every_instance_has_its_own_constant_address():
+    """keepalived 2.2.7 refuses an instance without one. Adding a virtual IP must not change the adverts."""
+    def adverts(cfg):
+        text = files(cfg)["keepalived.conf"].content
+        return [b.split("virtual_ipaddress {")[1].split("}")[0].strip() for b in text.split("vrrp_instance ")[1:]]
+    c = config()
+    c.interfaces[0].mode, c.interfaces[0].addresses = "dhcp", {}
+    c.ha.virtual_ips = c.ha.virtual_ips[:1]
+    assert adverts(c) == adverts(config()) == ["169.254.97.1/32 dev lo", "169.254.97.2/32 dev lo"]
+
+
+def test_disabled_and_optional_parts():
+    assert files(config(enabled=False)) == {}
+    assert "conntrackd.conf" not in files(config(sync_states=False))
+    assert "nopreempt" in files(config(preempt=False))["keepalived.conf"].content
+    assert files(config())["ha-notify.sh"].mode == 0o750
+
+
+def test_conntrackd_addresses_are_per_node():
+    c = config()
+    c.ha.nodes["a"].sync_address, c.ha.nodes["b"].sync_address = "172.31.0.1", "172.31.0.2"
+    a, b = (files(c, n)["conntrackd.conf"].content for n in "ab")
+    assert "IPv4_address 172.31.0.1\n        IPv4_Destination_Address 172.31.0.2" in a
+    assert "IPv4_address 172.31.0.2\n        IPv4_Destination_Address 172.31.0.1" in b
+
+
+def test_yield_only_to_a_peer_that_can_serve():
+    c, down, up = config(), {"g": {"up": False}}, {"g": {"up": True}}
+    ok = {"reachable": True, "role": "backup", "wan_up": True}
+    y = ha.should_yield
+    assert y(c, False, down, ok) and y(c, True, up, ok)
+    assert not y(c, False, up, ok) and not y(c, False, {}, ok)
+    assert not y(c, False, down, {**ok, "wan_up": False})          # provider down for both: keep serving the LAN
+    for bad in ({}, {**ok, "reachable": False}, {**ok, "role": "fault"}, {**ok, "yielding": True}):
+        assert not y(c, True, down, bad)
+
+
+# ---------- two nodes over real TLS ----------
+class Recorder:
+    name = "ha"
+    fail = False
+
+    def render(self, cfg, node): return []
+    def check(self, staged): return ["não"] if self.fail else []
+    def apply(self, cfg, node, changed): pass
+
+
+def free_port():
+    with socket.socket() as s:
+        s.bind(("127.0.0.1", 0))
+        return s.getsockname()[1]
+
+
+@pytest.fixture
+def pair(tmp_path, monkeypatch):
+    crt, key = tmp_path / "tls.crt", tmp_path / "tls.key"
+    subprocess.run(["openssl", "req", "-x509", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:prime256v1", "-nodes", "-days", "2",
+                    "-subj", "/CN=argos", "-keyout", key, "-out", crt], check=True, capture_output=True)
+    monkeypatch.setattr(sync, "CERT", crt)
+    servers, nodes = [], {}
+
+    def node(name):
+        root = tmp_path / name
+        events = []
+        eng = Engine([Recorder()], root=root)
+        eng.set_node(name)
+        ctx = SimpleNamespace(node=name, state={}, get_config=eng.running_config,
+                              store=SimpleNamespace(event=lambda *a: events.append(a)))
+        app = FastAPI()
+        app.include_router(sync.router(eng, ctx))
+        port = free_port()
+        srv = uvicorn.Server(uvicorn.Config(app, port=port, ssl_certfile=str(crt), ssl_keyfile=str(key), log_level="error"))
+        threading.Thread(target=srv.run, daemon=True).start()
+        servers.append(srv)
+        n = SimpleNamespace(eng=eng, ctx=ctx, peer=sync.peer, port=port, events=events, app=app, crt=crt)
+        nodes[name] = n
+        return n
+    a, b = node("a"), node("b")
+    end = time.time() + 10
+    while not all(s.started for s in servers):
+        assert time.time() < end
+        time.sleep(0.02)
+    a.eng.apply(config(b.port), "t", "1", confirm=False)           # each one reaches the other's port
+    yield a, b
+    for s in servers:
+        s.should_exit = True
+
+
+def save(n, port, revision=None, **sys):
+    c = config(port)
+    c.system.site_name = sys.get("site", "")
+    return n.eng.apply(c, "t", "", revision=revision, confirm=False)
+
+
+def code(n):
+    n.peer.code = ("A" * 16, time.monotonic() + 60)
+    return "aaaa-aaaa-aaaa-aaaa"
+
+
+def test_pairing_code_is_single_use(pair):
+    a, _ = pair
+    with pytest.raises(sync.SyncError) as e:
+        sync.join("127.0.0.1", "wrong", a.port)
+    assert e.value.code == "bad_code"
+    rev, cfg, node = sync.join("127.0.0.1", code(a), a.port)
+    assert (rev, node, cfg.ha.secret) == (1, "b", SECRET)
+    with pytest.raises(sync.SyncError) as e:
+        sync.join("127.0.0.1", "aaaa-aaaa-aaaa-aaaa", a.port)
+    assert e.value.code == "bad_code"
+    with pytest.raises(sync.SyncError) as e:
+        sync.join("127.0.0.1", "x", free_port())
+    assert e.value.code == "unreachable"
+
+
+def test_push_conflict_and_edits_made_apart(pair):
+    a, b = pair
+    save(b, a.port, revision=1)
+    b.eng.apply(a.eng.current()[1], "pareamento", "", revision=1, confirm=False)
+    a.peer.tick()
+    assert a.ctx.state["peer"]["in_sync"] and a.ctx.state["peer"]["name"] == "argos-b"
+
+    save(a, b.port, site="novo")                                   # normal replication
+    a.peer.tick()
+    assert b.eng.current()[::2] == a.eng.current()[::2] and b.eng.current()[1].system.site_name == "novo"
+    assert not [e for e in b.events if "substituída" in e[2]]
+
+    save(a, b.port, site="A")                                      # same revision, different content
+    save(b, b.port, site="B")
+    a.peer.tick()
+    a.peer.tick()
+    p = a.ctx.state["peer"]
+    assert p["reachable"] and not p["in_sync"] and "mesma revisão" in p["error"]
+    assert b.eng.current()[1].system.site_name == "B"              # never merged silently
+    assert len([e for e in a.events if e[0] == "error"]) == 1      # said once
+
+    save(a, b.port, site="decidido")                               # a new save on the master settles it, loudly
+    a.peer.tick()
+    assert b.eng.current()[1].system.site_name == "decidido" and a.ctx.state["peer"]["in_sync"]
+    assert [e for e in b.events if "substituída" in e[2]]
+    assert b.eng.revision(3).system.site_name == "B"               # and nothing is lost
+
+
+def test_replication_pauses_between_versions(pair, monkeypatch):
+    a, b = pair
+    b.eng.apply(a.eng.current()[1], "p", "", revision=1, confirm=False)
+    save(a, b.port, site="novo")
+    real = b.peer.me
+    monkeypatch.setattr(b.peer, "me", lambda: {**real(), "version": "0.0.0-old"})
+    a.peer.tick()
+    a.peer.tick()
+    p = a.ctx.state["peer"]
+    assert p["reachable"] and p["updating"] and "Atualização em andamento" in p["error"] and b.eng.current()[0] == 1
+    assert [e[0] for e in a.events if "Atualização" in e[2]] == ["info"]
+    assert b.peer.receive({"version": "0.0.0-old"}) == (409, {"code": "updating"})
+    save(b, a.port, site="outro")                                  # same revision, another digest: still no false conflict
+    a.peer.tick()
+    assert a.ctx.state["peer"]["updating"]
+    monkeypatch.undo()
+    monkeypatch.setattr(sync, "CERT", a.crt)
+    save(a, b.port, site="final")
+    a.peer.tick()                                                  # same version again: resumes by itself
+    assert not a.ctx.state["peer"]["updating"] and a.ctx.state["peer"]["in_sync"] and b.eng.current()[0] == 3
+
+
+def test_refusal_backs_off_and_pending_retries(pair):
+    a, b = pair
+    b.eng.apply(a.eng.current()[1], "p", "", revision=1, confirm=False)
+    save(a, b.port, site="x")
+    b.eng.modules[0].fail = True
+    a.peer.tick()
+    assert "recusou" in a.ctx.state["peer"]["error"]
+    b.eng.modules[0].fail = False
+    a.peer.tick()
+    assert b.eng.current()[0] == 1                                 # still inside the back-off
+    a.peer._refused = (None, 0.0)
+    b.eng.apply(config(a.port), "t", "waiting", confirm=True)
+    a.peer.tick()
+    assert "andamento" in a.ctx.state["peer"]["error"]
+    b.eng.rollback()
+    a.peer.tick()
+    assert b.eng.current()[0] == 2
+
+
+def test_hmac_clock_replay_and_unreachable(pair, monkeypatch):
+    a, b = pair
+    b.eng.apply(a.eng.current()[1], "p", "", revision=1, confirm=False)
+    good = ("127.0.0.1", b.port, SECRET)
+    with sync.Link("127.0.0.1", b.port, "z" * 40) as l, pytest.raises(sync.SyncError) as e:
+        l.call("GET", "/ha/state")
+    assert e.value.code == "bad_mac"
+    with sync.Link(*good) as l, pytest.raises(sync.SyncError) as e:
+        l.fingerprint = "0" * 64                                   # what a machine in the middle would cause
+        l.call("GET", "/ha/state")
+    assert e.value.code == "bad_mac"
+    with monkeypatch.context() as m:
+        m.setattr(sync.secrets, "token_hex", lambda n: "same")
+        with sync.Link(*good) as l:
+            assert l.call("GET", "/ha/state")[0] == 200
+            with pytest.raises(sync.SyncError):
+                l.call("GET", "/ha/state")
+    real = time.time
+    with monkeypatch.context() as m, sync.Link(*good) as l:
+        calls = iter([real() - 1000])
+        m.setattr(sync.time, "time", lambda: next(calls, real()))
+        with pytest.raises(sync.SyncError) as e:
+            l.call("GET", "/ha/state")
+    assert e.value.code == "clock"
+    a.peer.tick()
+    assert a.ctx.state["peer"]["reachable"]
+    monkeypatch.setattr(sync.Link, "__enter__", lambda s: (_ for _ in ()).throw(sync.SyncError("unreachable")))
+    a.peer.tick()
+    assert not a.ctx.state["peer"]["reachable"] and not a.ctx.state["peer"]["in_sync"]
+
+
+def test_api_pair_and_planned_switch(pair, tmp_path, monkeypatch):
+    from starlette.testclient import TestClient
+    monkeypatch.setattr(sync, "RELEASED", tmp_path / "released")
+    a, b = pair
+    api_a, api_b = TestClient(a.app), TestClient(b.app)
+    token = api_a.get("/api/ha/token").json()["token"]
+    assert len(token) == 19
+    monkeypatch.setattr(b.eng, "current", lambda real=b.eng.current: real() if real()[0] else (0, config(a.port), "x"))
+    assert api_b.post("/api/ha/pair", json={"address": "127.0.0.1", "token": "no"}).status_code == 409
+    r = api_b.post("/api/ha/pair", json={"address": "127.0.0.1", "token": token.lower()})
+    assert r.json() == {"revision": 1, "node": "b"} and b.eng.current()[2] == a.eng.current()[2]
+
+    release = {"action": "release"}
+    assert api_a.post("/api/ha/role", json=release).json()["error"]["code"] == "not_master"
+    a.ctx.state["ha_role"] = "master"
+    assert api_a.post("/api/ha/role", json=release).json()["error"]["code"] == "not_ready"
+    a.peer.tick()
+    assert api_a.post("/api/ha/role", json=release).json() == {"released": True}
+    assert api_a.post("/api/ha/role", json={"action": "resume"}).json() == {"released": False}
