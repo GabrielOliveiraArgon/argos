@@ -197,25 +197,15 @@ def free_mb():
     return next(int(l.split()[1]) for l in open("/proc/meminfo") if l.startswith("MemAvailable")) // 1024
 
 
-def turn(name, *cmd, wait=10800):
+def turn(name, *cmd):
     """One lab at a time on this machine. The turn ends when COMMAND ends, or after 20 minutes (ARGOS_LAB_LIMIT seconds, up to an hour)."""
     limit = min(int(os.environ.get("ARGOS_LAB_LIMIT", 1200)), 3600)
     lab_index(name)
     lock = open(LAB / "turn.lock", "a+")
-    end = time.time() + wait
-    while True:
-        try:
-            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-            others = [x for x in subprocess.run(["VBoxManage", "list", "runningvms"], capture_output=True, text=True).stdout.split('"')
-                      if x.startswith("argoslab-") and not x.startswith(f"argoslab-{name}-")]
-            if not others:
-                break
-            fcntl.flock(lock, fcntl.LOCK_UN)         # a lab started without a turn: wait, never stop it
-        except BlockingIOError:
-            pass
-        if time.time() > end:
-            sys.exit("no turn within the waiting time")
-        time.sleep(3)
+    fcntl.flock(lock, fcntl.LOCK_EX)                 # blocking: the kernel serves the waiters in order of arrival
+    while any(x.startswith("argoslab-") and not x.startswith(f"argoslab-{name}-") for x in
+              subprocess.run(["VBoxManage", "list", "runningvms"], capture_output=True, text=True).stdout.split('"')):
+        time.sleep(3)                                # a lab started without a turn: wait, never stop it
     lock.truncate(0)
     lock.write(f"{name} {time.strftime('%H:%M:%S')}\n")
     lock.flush()
