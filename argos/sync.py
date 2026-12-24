@@ -219,7 +219,7 @@ class Peer:
         what, until = self._refused
         if what == (rev, sha) and time.monotonic() < until:
             return SyncError("refused")
-        doc = {"revision": rev, "sha256": sha, "version": __version__, "config": json.loads(cfg.json())}
+        doc = {"revision": rev, "sha256": sha, "version": __version__, "config": cfg.document()}
         status, answer = link.call("POST", "/ha/sync", doc, timeout=90)
         if status == 200 and answer.get("sha256") == sha:
             self._mark(rev, sha)
@@ -345,7 +345,7 @@ def router(engine: Any, ctx: Any) -> APIRouter:
             if not cfg.ha.enabled:
                 return 409, {"code": "ha_disabled"}
             ctx.store.event("warn", "ha", "Outro firewall foi pareado com o código gerado aqui.")
-            return 200, {"revision": rev, "node": engine.node, "version": __version__, "config": json.loads(cfg.json())}
+            return 200, {"revision": rev, "node": engine.node, "version": __version__, "config": cfg.document()}
         return await signed(request, code if time.monotonic() < until else "", "bad_code", answer)
 
     @r.get("/api/ha/token")

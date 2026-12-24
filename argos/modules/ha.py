@@ -8,6 +8,7 @@ they move together, and no VRRP is spoken towards the providers.
 import asyncio
 import os
 import subprocess
+import time
 from pathlib import Path
 from typing import Any, Dict, List
 
@@ -28,7 +29,10 @@ SCRIPT = f"""#!/bin/sh
 # keepalived calls: GROUP <name> <state> <priority>
 exec 9>{RUN}/ha.lock
 flock 9
-ct() {{ [ ! -e {CONNTRACKD} ] || conntrackd -C {CONNTRACKD} "$1" || true; }}
+ct() {{ # at boot conntrackd may still be opening its socket
+    [ -e {CONNTRACKD} ] || return 0
+    for try in 1 2 3 4 5; do conntrackd -C {CONNTRACKD} "$1" && return 0; sleep 0.2; done
+}}
 case "$3" in
 MASTER) ct -c; state=MASTER ;;
 FAULT) ct -t; state=FAULT ;;
@@ -163,7 +167,10 @@ class Ha:
         if cfg.ha.sync_states:
             if str(CONNTRACKD) in changed:
                 ctl("restart", "argos-conntrackd")
-                _run("conntrackd", "-C", str(CONNTRACKD), "-n")   # ask the peer for its connections again
+                for _ in range(10):                  # ask the peer for its connections again, once it listens
+                    if not _run("conntrackd", "-C", str(CONNTRACKD), "-n").returncode:
+                        break
+                    time.sleep(0.2)
             else:
                 ctl("start", "argos-conntrackd")
         # a reload keeps the role; it also starts a stopped unit
