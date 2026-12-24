@@ -68,6 +68,14 @@ acrescente `"admin": {"username": "admin", "password": "..."}`; sem senha, o ins
 mostra na tela. Apague o arquivo depois. Para instalar de uma pasta ou de um `.tar.gz`, use
 `--source CAMINHO`.
 
+## Entrar com o usuário do diretório (LDAP ou Active Directory)
+
+- A autoridade certificadora do servidor precisa estar instalada no Debian e ter o campo "key usage". Sem ele a
+  conexão é recusada, e o motivo aparece só em `journalctl -u argos`.
+- Grupo dentro de grupo não conta: o usuário precisa estar direto no grupo.
+- Mudança de perfil no diretório vale no próximo login, em até 4 horas.
+- Conta de diretório não usa o código do autenticador.
+
 ## Se algo der errado
 
 | Sintoma | O que fazer |
