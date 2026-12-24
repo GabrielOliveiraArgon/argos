@@ -36,6 +36,10 @@ uninstall() {
         systemctl disable --now "$(basename "$u")" >/dev/null 2>&1 || true
         rm -f "$u"
     done
+    systemctl reset-failed 'argos*' 2>/dev/null || true
+    # The sites people looked up pass through this journal.
+    systemctl stop 'systemd-journald*@argos-dns.*' 2>/dev/null || true
+    rm -rf /run/log/journal/*.argos-dns
     sysctl -qw net.ipv4.ip_forward=0
     nft list tables 2>/dev/null | awk '$3 ~ /^argos/ { print "delete", $0 }' | nft -f - || true
     local optional                                      # the units of the optional packages were masked too
