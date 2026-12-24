@@ -13,7 +13,8 @@ import json
 import re
 from typing import Dict, List, Literal, NamedTuple, Optional
 
-from pydantic import BaseModel, Extra, Field, root_validator, validator
+# shortcut: pydantic 2 carries version 1 inside it, in Debian 13 too. Move to 2 when a base drops pydantic.v1.
+from pydantic.v1 import BaseModel, Extra, Field, root_validator, validator
 
 NodeId = Literal["a", "b"]
 # Optional parts, installed from the panel (argos/data/packages.json). Everything else is always there.
