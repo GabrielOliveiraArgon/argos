@@ -47,10 +47,13 @@ gap() { # LIMIT TEXT: the longest time without a new connection working since pr
 slow() { on client "systemctl stop slow 2>/dev/null; rm -f /tmp/slow; systemd-run -q --collect --unit=slow curl -sN -o /tmp/slow http://203.0.113.10/slow"; }
 flowing() { [ "$(on client "a=\$(stat -c%s /tmp/slow); sleep 3; b=\$(stat -c%s /tmp/slow); echo \$((b > a + 50000))")" = 1 ]; }
 seen() { on fw1 "nft -j list counters table inet seen" | json "{x['counter']['name']: x['counter']['packets'] for x in d['nftables'] if 'counter' in x}['$1']"; }
+around() { on fw1 "nft -j list counters table inet seen" | json "'{before} {after}'.format(**{x['counter']['name']: x['counter']['packets'] for x in d['nftables'] if 'counter' in x})"; }
 untouched() { # TEXT: odd and normal traffic, and not one packet less after Suricata than before
-    local b0 a0 b a; sleep 1; b0=$(seen before); a0=$(seen after)
+    local b0 a0 b a
+    # Nothing else may be running: neither our own downloads, nor what an attack that was cut keeps sending again.
+    on client "systemctl stop slow probe 2>/dev/null; ss -K dst 203.0.113.10 >/dev/null"; sleep 2; read -r b0 a0 <<<"$(around)"
     on client "python3 /root/odd.py; for i in 1 2 3 4 5; do curl -s -m 5 -o /dev/null http://203.0.113.10/small; done; curl -s -m 60 -o /dev/null http://203.0.113.10/big"
-    sleep 2; b=$(($(seen before) - b0)); a=$(($(seen after) - a0))
+    sleep 2; read -r b a <<<"$(around)"; b=$((b - b0)); a=$((a - a0))
     [ "$b" -gt 1000 ] && [ "$b" = "$a" ]; ok $? "$1 ($b packets before, $a after)"; }
 speed() { on client "iperf3 -c 203.0.113.10 -R -t 8 -J" | json "round(d['end']['sum_received']['bits_per_second'] / 1e6)"; }
 memory() { on "$1" 'p=$(systemctl show -P MainPID argos-ids); awk "/VmRSS|VmHWM/ {printf \"%s %d MB  \", \$1, \$2 / 1024}" /proc/$p/status; free -m | awk "/Mem/ {print \"available\", \$7, \"MB of\", \$2}"'; }
@@ -193,7 +196,8 @@ lab push "$L" fw1 "$T/seen.nft" /root/seen.nft; lab push "$L" fw1 "$T/hog.py" /r
 echo "== configuration accepted, fewest privileges"
 on fw1 "cd /opt/argos && PYTHONPATH=. python3 lab/ids_node.py first" >"$T/first" 2>&1; ok $? "the engine checks and applies it, suricata -T included" "$(tail -3 "$T/first")"
 r=$(on fw1 "echo 'alert ip any any -> any any (msg:\"x\"; sid:1;)' >/tmp/one.rules; suricata -T -c /etc/argos/rendered/ids/suricata.yaml -S /tmp/one.rules -l /tmp 2>&1")
-[ -n "$r" ] && ! grep -iqE 'warning|error|deprecat' <<<"$r"; ok $? "suricata -T has no complaint about it" "$(grep -iE 'warning|error|deprecat' <<<"$r")"
+c=$(grep -iE '^[WE]: |warning|error|deprecat' <<<"$r" | grep -v 'Error connecting to socket "/run/argos/ids.sock"')     # no daemon yet
+[ -n "$r" ] && [ -z "$c" ]; ok $? "suricata -T has no complaint about it" "$c"
 on fw1 "systemctl start lab-argos"
 within 25 "fw1 is master" role fw1 MASTER
 within 60 "protection is on" ids_is fw1 on
@@ -211,13 +215,19 @@ if [ "$REAL" != 0 ]; then
     many() { [ "$(state fw1 "d['ids']['rules']")" -gt 20000 ]; }
     within 120 "downloaded and filtered" many
     on fw1 "sh /root/net.sh"
-    loaded() { on fw1 "journalctl -b -u argos-ids --no-pager | grep -E '[0-9]{5,} rules successfully loaded'"; }
-    within 400 "loaded by Suricata" loaded && echo "MEASURED ready after $((SECONDS - t)) s: $(loaded | tail -1 | cut -c1-300)"
+    reloads() { on fw1 "journalctl -b -u argos-ids --no-pager | grep -c 'rule reload complete'"; }
+    newer() { [ "$(reloads)" -gt "$1" ]; }
+    # Suricata does not say how many it loaded at this log level. With three rules it uses 51 MB, with these over 500.
+    loaded() { on fw1 'journalctl -b -u argos-ids --no-pager | grep "rule reload" | tail -1 | grep -q complete &&
+        [ "$(awk "/VmRSS/ {print \$2}" /proc/$(systemctl show -P MainPID argos-ids)/status)" -gt 300000 ]'; }
+    within 400 "loaded by Suricata" loaded; echo "MEASURED in use $((SECONDS - t)) s after asking for them"
+    echo "MEASURED rules sent: $(state fw1 "d['ids']['rules']"), refused by Suricata: $(on fw1 "journalctl -b -u argos-ids --no-pager | grep 'error parsing signature' | grep -vc 'sid:9000003'")"
     sleep 5; echo "MEASURED memory after the first load: $(memory fw1)"
     ids_is fw1 on; ok $? "protection is on" "$(state fw1 "d['ids']")"
-    probe
+    probe; n=$(reloads)
     apply "{\"ids\": {\"rule_urls\": [\"$REAL_URL\"], \"mode\": \"detect\"}}" "all of them loaded again, beside the ones in use"
-    sleep 90; echo "MEASURED memory after a reload: $(memory fw1)"
+    within 400 "and are in use" newer "$n"
+    sleep 5; echo "MEASURED memory after a reload: $(memory fw1)"
     ids_is fw1 on; ok $? "protection is on after it" "$(state fw1 "d['ids']")"
     gap 3 "reload of the real rules"
     r=$(on fw1 "dmesg | grep 'Out of memory: Killed'"); echo "MEASURED killed for lack of memory: ${r:-none}"
@@ -325,6 +335,7 @@ within 30 "detecting, on fw2" can ARGOS-ATTACK
 check "the open download still goes on" flowing
 
 echo "== removed"
+on fw2 "systemctl stop lab-argos"                                    # or it would put back, as it should, what vanished
 on fw2 "cd /opt/argos && PYTHONPATH=. python3 -c 'from argos.modules.ids import module; module.unload(); module.unload()'"; ok $? "unload, twice in a row"
 r=$(on fw2 "systemctl is-active argos-ids; nft list tables"); [[ $r == inactive* && $r != *argos_ids* && $r == *argos* ]]; ok $? "nothing of it is left" "$r"
 check "internet" can ARGOS-ATTACK

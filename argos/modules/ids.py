@@ -55,7 +55,7 @@ RETRY_S, FIRST_RETRY_S = 1800, 300               # after a failure, with and wit
 OLD_S = 7 * 86400
 FROZEN_S = 3                                     # holding packets this long without taking any is not slowness
 START_S = 300                                    # loading tens of thousands of rules takes a while
-REPEAT_S = 600                                   # the same rule and source go to the log once in this time
+REPEAT_S = 600                                   # the same rule, source and outcome go to the log once in this time
 MAX_SEEN = 10_000
 LOCAL = ["10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "fc00::/7", "fe80::/10"]
 
@@ -216,6 +216,7 @@ stream:
   reassembly:
     memcap: 128mb
     memcap-policy: ignore
+    max-regions: 4                 # 16 MB: no single connection may hold more than 1/8 of the memory above
     depth: 1mb
 
 detect:
@@ -370,7 +371,7 @@ class IdsModule:
         self.asked = False
         self.taken: Dict[int, Tuple[int, int]] = {}  # queue -> (packets taken, seconds without taking any)
         self.alerts: Dict[int, Dict[str, Any]] = {}  # sid -> last alert and count, since the daemon started
-        self.seen: Dict[Tuple[int, str], float] = {}
+        self.seen: Dict[Tuple[int, str, bool], float] = {}
 
     def render(self, cfg: Config, node: str) -> List[File]:
         if not in_use(cfg):
@@ -600,9 +601,9 @@ class IdsModule:
                             "blocked": old["blocked"] + blocked, "last": now, "src": src, "dst": dst, "dport": port}
         if len(self.seen) >= MAX_SEEN:
             self.seen = {k: t for k, t in self.seen.items() if 0 <= now - t < REPEAT_S}
-        if 0 <= now - self.seen.get((sid, src), 0) < REPEAT_S or len(self.seen) >= MAX_SEEN:
+        if 0 <= now - self.seen.get((sid, src, blocked), 0) < REPEAT_S or len(self.seen) >= MAX_SEEN:
             return
-        self.seen[sid, src] = now
+        self.seen[sid, src, blocked] = now
         store.event("warn" if blocked or severity == 1 else "info", "ids",
                     f"{'Bloqueado' if blocked else 'Detectado'}: {text}, de {src} para {dst}" + (f" porta {port}" if port else ""),
                     {"sid": sid, "severity": severity, "blocked": blocked, "src": src, "dst": dst, "dport": port})

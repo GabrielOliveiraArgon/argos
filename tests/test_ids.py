@@ -303,6 +303,12 @@ def test_alerts_are_counted_and_not_repeated(lab):
     assert all("\n" not in r[2] for r in lab.store.rows)
 
 
+def test_the_first_block_is_logged_even_after_a_detection(lab):
+    for action in ("allowed", "allowed", "blocked", "blocked"):    # the mode changed in between
+        lab.module.heard(alert(action=action), lab.store)
+    assert [r[2].split(":")[0] for r in lab.store.rows] == ["Detectado", "Bloqueado"]
+
+
 def test_flood_is_bounded(lab, monkeypatch):
     monkeypatch.setattr(ids, "MAX_SEEN", 5)
     for n in range(20):
