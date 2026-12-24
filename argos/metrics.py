@@ -55,12 +55,12 @@ def watch_devices(ctx: Context) -> None:
     new = ctx.store.saw(found.values())
     if len(new) > MANY_NEW:                           # a node that has just taken over sees everybody at once
         ctx.store.event("warn", "rede", f"{len(new)} dispositivos novos na rede",
-                        {"devices": [{k: n[k] for k in ("mac", "address", "interface")} for n in new[:100]]})
+                        {"notice": "device.new", "devices": [{k: n[k] for k in ("mac", "address", "interface")} for n in new[:100]]})
         return
     for n in new:
         random_mac = " (endereço MAC aleatório)" if int(n["mac"][:2], 16) & 2 else ""
         ctx.store.event("warn", "rede", f"Dispositivo novo na rede {n['interface']}: {n['address']}, MAC {n['mac']}{random_mac}",
-                        {k: n[k] for k in ("mac", "address", "interface")})
+                        {"notice": "device.new", **{k: n[k] for k in ("mac", "address", "interface")}})
 
 
 def sample(ctx: Context) -> Dict[str, Any]:

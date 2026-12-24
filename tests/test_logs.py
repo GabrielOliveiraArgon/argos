@@ -135,4 +135,6 @@ def test_new_devices(tmp_path, monkeypatch):
     metrics.watch_devices(ctx)
     store.flush()
     assert store.events()[0]["message"] == "20 dispositivos novos na rede" and len(store.events()) == 3
+    assert store.events()[1]["data"] == {"notice": "device.new", "mac": "02:11:22:33:44:03", "address": "192.168.50.13", "interface": "lan"}
+    assert {e["data"]["notice"] for e in store.events()} == {"device.new"}
     store.close()
