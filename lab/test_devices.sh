@@ -158,6 +158,8 @@ echo nf_conntrack >/etc/modules-load.d/argos.conf; modprobe nf_conntrack; sysctl
 cat >/root/net.sh <<'NET'
 ip route replace default via 10.10.1.1 dev wan0
 if ip -br addr show dev sync0 | grep -q 172.31.0.1; then
+    # The lab gives no link-local address, and without one the kernel cannot ask who a forwarded packet is for.
+    for d in lan0 wan0; do ip -6 addr replace fe80::1/64 dev $d nodad; done
     ip -6 addr replace fd00:50::1/64 dev lan0 nodad; ip -6 addr replace fd00:1::2/64 dev wan0 nodad
     ip -6 route replace default via fd00:1::1 dev wan0
 fi
@@ -285,6 +287,7 @@ apply '{"firewall": {"rules": [{"id": "lan_out", "action": "allow", "interfaces"
 check "tv is still paused" cant tv
 sleep 11; check "and its usage was kept" at_least "$(device fw1 tv "['day']['down']")" "$used"
 api fw1 DELETE /api/devices/tv/pause >/dev/null; within 5 "tv resumed" can tv
+check "tv resumed over IPv6" can tv "$V6"
 
 echo "== VPN"
 apply "{\"devices\": {$(known '' ', "blocked": true')}}" "phone blocked by its VPN address"
