@@ -1,0 +1,114 @@
+// The configuration as a draft: every edit is validated by the server, then waits in the change bar.
+import { api, ApiError } from "./api.js";
+import { h, btn, dialog } from "./ui.js";
+
+export const S = { session: null, base: null, draft: null, revision: 0, pending: null, writable: false, reason: "", status: null, statusError: null, skew: 0, live: false };
+const bus = new EventTarget();
+export const emit = (name, detail) => bus.dispatchEvent(new CustomEvent(name, { detail }));
+export const on = (name, fn, signal) => bus.addEventListener(name, (e) => fn(e.detail), { signal });
+export const now = () => Date.now() / 1000 + S.skew;
+export const canEdit = () => S.writable && S.session?.role === "admin" && !S.pending;
+
+/** May this user see which computer asked for each site? The server decides; this only avoids asking in vain. */
+export const seesClients = () => S.session?.role === "admin" || !!S.base?.system.users.find((u) => u.username === S.session?.user)?.site_reports;
+
+export async function loadConfig() {
+  const r = await api("config");
+  Object.assign(S, { base: r.config, draft: structuredClone(r.config), revision: r.revision, pending: r.pending, writable: r.writable, reason: r.writable_reason });
+  emit("draft");
+}
+export function setStatus(s) { S.status = s; S.statusError = null; if (s.time) S.skew = s.time - Date.now() / 1000; emit("status", s); }
+
+/** A new item may name only what it sets; the screens read every list the model has. */
+const complete = (r) => { r.interfaces ??= []; r.out_interfaces ??= []; for (const k of ["source", "destination"]) r[k] = { addresses: [], address_aliases: [], ports: [], port_aliases: [], invert: false, ...r[k] }; };
+/** Change the draft. Throws ApiError with the server's reasons and keeps the old draft when invalid. */
+let queue = Promise.resolve();
+export function edit(change) {
+  const run = queue.then(async () => {
+    if (!canEdit()) throw new ApiError(S.pending ? "Confirme ou desfaça a alteração em teste antes de editar." : S.reason || "Seu usuário só pode consultar.");
+    const next = structuredClone(S.draft);
+    change(next); next.firewall.rules.forEach(complete); for (const p of next.dns.policies) for (const k of ["clients", "blocklists", "blocked_domains", "allowed_domains", "blocked_services", "allowed_addresses"]) p[k] ??= [];
+    const r = await api("config/validate", { config: next });
+    if (!r.ok) throw new ApiError("Esta alteração não é válida.", { errors: r.errors });
+    S.draft = next; emit("draft");
+  });
+  queue = run.catch(() => {});
+  return run;
+}
+/** Resolves when every edit already started is in the draft (or refused). */
+export const settled = () => queue;
+export function discard() { S.draft = structuredClone(S.base); emit("draft"); }
+/** Send a change of the whole configuration. When it would cut off this very computer the person decides; null means they went back. */
+export async function send(path, body, back = "Voltar sem aplicar") {
+  try { return await api(path, body); }
+  catch (e) {
+    if (e.code !== "self_lockout") throw e;
+    const yes = await new Promise((done) => {
+      let go = false;
+      const d = dialog("box", "Este computador perderia o acesso", [h("p", e.message), h("p.muted", "Nada mudou ainda.")], [btn("Continuar mesmo assim", () => { go = true; d.close(); }), btn(back, () => d.close(), { kind: "primary", k: "back" })]);
+      d.querySelector('[data-k="back"]').focus();
+      d.addEventListener("close", () => done(go));
+    });
+    return yes ? api(path + "?allow_lockout=true", body) : null;
+  }
+}
+/** False when the person went back. */
+export async function apply(comment) {
+  const r = await send("config/apply", { base_revision: S.revision, config: S.draft, comment }); if (!r) return false;
+  await loadConfig();
+  S.pending ||= { revision: r.revision, expires_at: r.confirm_by }; emit("draft"); return true;
+}
+export async function confirm() { await api("config/confirm", {}); await loadConfig(); }
+export async function rollback() { if (!(await send("config/rollback", {}, "Voltar sem desfazer"))) return false; await loadConfig(); return true; }
+
+export const newId = (p) => p + "_" + [...crypto.getRandomValues(new Uint8Array(4))].map((b) => b.toString(16).padStart(2, "0")).join("");
+export const saveItem = (list, item) => { const i = list.findIndex((x) => x.id === item.id); i < 0 ? list.push(item) : (list[i] = item); };
+export const dropItem = (list, id) => { const i = list.findIndex((x) => x.id === id); if (i >= 0) list.splice(i, 1); };
+
+const ROLE = { lan: "Rede interna", wan: "Internet", sync: "Sincronização", opt: "Rede extra", vpn: "VPN" };
+export const roleName = (r) => ROLE[r];
+/** The declared interfaces plus one per VPN whose package is installed, as Config.all_interfaces() does. */
+export const allIfs = (c = S.draft) => [...c.interfaces, ...[["wireguard", c.vpn?.wireguard], ["openvpn", c.vpn?.openvpn], ["openvpn", c.vpn?.openvpn_links || []], ["ipsec", c.vpn?.ipsec]]
+  .flatMap(([pkg, list]) => (c.packages?.includes(pkg) ? list : []).map((t) => ({ id: `vpn_${t.id}`, role: "vpn", enabled: t.enabled, description: t.description || `VPN ${t.id}`, addresses: {} })))];
+export const ifName = (id, c = S.draft) => { const i = allIfs(c).find((x) => x.id === id); return i ? i.description || i.id.toUpperCase() : id; };
+export const gwName = (id, c = S.draft) => { const g = c.gateways.find((x) => x.id === id); return g ? g.description || g.id : id; };
+export const ifOpts = (roles) => allIfs().filter((i) => !roles || roles.includes(i.role)).map((i) => [i.id, ifName(i.id)]);
+
+const LISTS = [
+  ["interfaces", "Interface", (x) => x.description || x.id], ["gateways", "Link", (x) => x.description || x.id], ["static_routes", "Rota", (x) => x.network],
+  ["firewall.aliases", "Grupo", (x) => x.description || x.id], ["firewall.rules", "Regra", (x) => x.description || x.id], ["firewall.port_forwards", "Redirecionamento", (x) => x.description || `porta ${x.external_port}`],
+  ["firewall.outbound", "NAT de saída", (x) => x.description || x.id], ["dns.blocklists", "Lista de bloqueio", (x) => x.name], ["dns.policies", "Política de sites", (x) => x.name],
+  ["dns.records", "Nome local", (x) => x.name], ["dhcp", "Faixa DHCP", (x) => `${x.range_start} a ${x.range_end}`], ["ha.virtual_ips", "IP virtual", (x) => x.address], ["system.users", "Usuário", (x) => x.username],
+  ["firewall.one_to_one", "NAT um para um", (x) => x.description || x.external], ["dns.forward_zones", "Domínio encaminhado", (x) => x.domain],
+  ["vpn.wireguard", "VPN WireGuard", (x) => x.description || x.id], ["vpn.openvpn", "VPN OpenVPN", (x) => x.description || x.id], ["vpn.openvpn_links", "Conexão OpenVPN", (x) => x.description || x.id], ["vpn.ipsec", "VPN IPsec", (x) => x.description || x.id],
+  ["qos.classes", "Classe de banda", (x) => x.description || x.id], ["qos.limits", "Limite de banda", (x) => x.description || x.clients.join(", ")],
+  ["services.ddns", "DNS dinâmico", (x) => x.hostname], ["services.load_balancers", "Balanceador", (x) => x.description || x.id],
+];
+const SECTIONS = { packages: "Pacotes", firewall: "Opções do firewall", dns: "Opções do DNS", vpn: "VPN", qos: "Controle de banda", ids: "Detecção de intrusão", portal: "Portal de visitantes", services: "Serviços", routing: "Roteamento e acesso", ha: "Alta disponibilidade", system: "Opções do sistema" };
+const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
+const dig = (o, p) => p.split(".").reduce((x, k) => x[k], o);
+const key = (x) => x.id ?? x.username;
+
+/** What differs between two configurations, for people: [{verb, what, name}] */
+export function changes(a = S.base, b = S.draft) {
+  const out = [];
+  for (const [path, what, name] of LISTS) {
+    const A = dig(a, path), B = dig(b, path), old = new Map(A.map((x) => [key(x), x])), cur = new Set(B.map(key));
+    for (const x of B) {
+      const o = old.get(key(x));
+      if (!o) out.push({ verb: "Criar", what, name: name(x) });
+      else if (!same(o, x)) {
+        const more = path === "dns.policies" ? ["blocked_domains", "allowed_domains"].flatMap((k) => { const s = new Set(o[k]), t = new Set(x[k]), add = x[k].filter((d) => !s.has(d)), del = o[k].filter((d) => !t.has(d)), v = k[0] === "b" ? "bloquear" : "liberar"; return [add.length && `${v} ${add.slice(0, 3).join(", ")}${add.length > 3 ? ` e mais ${add.length - 3}` : ""}`, del.length && `parar de ${v} ${del.slice(0, 3).join(", ")}${del.length > 3 ? ` e mais ${del.length - 3}` : ""}`]; }).filter(Boolean).join("; ") : "";
+        out.push({ verb: "enabled" in x && o.enabled !== x.enabled && same({ ...o, enabled: 0 }, { ...x, enabled: 0 }) ? (x.enabled ? "Ligar" : "Desligar") : "Alterar", what, name: name(x) + (more && ` (${more})`) });
+      }
+    }
+    for (const x of A) if (!cur.has(key(x))) out.push({ verb: "Remover", what, name: name(x) });
+    const keep = A.filter((x) => cur.has(key(x))).map(key);
+    if (!same(keep, B.filter((x) => old.has(key(x))).map(key))) out.push({ verb: "Reordenar", what, name: "nova ordem de avaliação" });
+  }
+  for (const [s, label] of Object.entries(SECTIONS)) {
+    const strip = (c) => Array.isArray(c[s]) ? c[s] : Object.fromEntries(Object.entries(c[s]).filter(([k]) => !LISTS.some(([p]) => p === `${s}.${k}`)));
+    if (!same(strip(a), strip(b))) out.push({ verb: "Alterar", what: label, name: "" });
+  }
+  return out;
+}
