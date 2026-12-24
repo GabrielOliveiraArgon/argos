@@ -313,3 +313,33 @@ def test_ipv6_over_pppoe_uses_the_session_as_next_hop(tmp_path, monkeypatch):
     ppp, cable = wan.Link(1, gw, "ppp_w1"), wan.Link(2, gw, "eth1")
     ppp.look(), cable.look()
     assert (ppp.hop, ppp.via, cable.hop) == (wan.DIRECT, None, None)     # no router announced on the cable
+
+
+def test_first_installation_undone_keeps_the_addresses_that_were_there(tmp_path, monkeypatch):
+    have = {"lan0": {"10.1.0.2/24"}, "wan0": set()}
+
+    def cmd(*args, check=True):
+        if args == ("ip", "-j", "addr"):
+            return json.dumps([{"ifname": d, "addr_info": [
+                {"local": a.split("/")[0], "prefixlen": int(a.split("/")[1]), "scope": "global"} for a in l]} for d, l in have.items()])
+        if args[:2] == ("ip", "addr"):
+            _, _, what, a, _, dev = args
+            (have[dev].discard if what == "del" else have[dev].add)(a)
+        return ""
+    monkeypatch.setattr(network, "cmd", cmd)
+    monkeypatch.setattr(network.subprocess, "run", lambda *a, **k: SimpleNamespace(returncode=0))
+    monkeypatch.setattr(network.time, "sleep", lambda s: None)
+    monkeypatch.setattr(network, "NETWORKD", tmp_path / "network")
+    monkeypatch.setattr(network, "DROPIN", tmp_path / "conf.d" / "argos.conf")
+    monkeypatch.setattr(network.Network, "_ifupdown", lambda self, devices: set())
+    n = network.Network()
+    ours = {f"{network.PREFIX}lan0.network": "Address=10.1.0.2/24\nAddress=10.1.0.9/24\n",
+            f"{network.PREFIX}wan0.network": "Address=10.2.0.2/24\n"}
+    n._load({"lan0", "wan0"}, ours, {})
+    have.update(lan0={"10.1.0.2/24", "10.1.0.9/24"}, wan0={"10.2.0.2/24"})
+    n._load(set(), {}, ours)
+    assert have == {"lan0": {"10.1.0.2/24"}, "wan0": set()}
+    n._load({"lan0"}, ours, {})
+    have["lan0"] = set()                     # networkd dropped it on the way out
+    n._load(set(), {}, ours)
+    assert have["lan0"] == {"10.1.0.2/24"}

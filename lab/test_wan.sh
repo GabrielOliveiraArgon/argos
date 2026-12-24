@@ -160,7 +160,7 @@ w=$(client 'python3 /root/c.py spread'); [ "$w" = 10.10.1.2 ]; check "clients re
 T0=$(now); lab link "$LAB" fw1 wan0 off; r=$(wait_event 'Link 1 caiu' 20); sleep 1
 w=$(client 'python3 /root/c.py spread'); [[ "$w" == 10.20.0.1* ]]; check "failover from cable to PPPoE ($w)" $?
 lab link "$LAB" fw1 wan0 on
-client 'for i in $(seq 50); do ip -6 a show lan0 | grep -q 2001:db8:50: && ip -6 route show default | grep -q "dev lan0" && exit 0; sleep .2; done; exit 1'; check "client got its IPv6 address and router" $?
+client 'for i in $(seq 50); do ip -6 a show lan0 | grep 2001:db8:50: | grep -qv tentative && ip -6 route show default | grep -q "dev lan0" && exit 0; sleep .2; done; exit 1'; check "client got its IPv6 address and router" $?
 client 'ping -6 -c2 -W2 2001:db8:50::1 >/dev/null'; check "client reaches ARGOS over IPv6" $?
 fw 'echo backup > /run/role'; client 'for i in $(seq 50); do ip -6 route show default | grep -q "dev lan0" || exit 0; sleep .2; done; exit 1'; check "standby node stops being the IPv6 router" $?
 fw 'rm /run/role'
