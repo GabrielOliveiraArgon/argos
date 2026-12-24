@@ -116,6 +116,31 @@ ok "slowest panel query, ms" "$(field query_ms)" -lt 1000
 ok "memory, MB" "$(field rss_mb)" -lt 150
 fw1 cat /run/argos/test.json; echo
 
+echo "== export of the whole log"
+fw1 'cd /opt/argos && python3 -' <<'E'
+import csv, io, resource, time
+from zoneinfo import ZoneInfo
+from argos import logs
+from argos.contracts import VAR
+from argos.store import Store
+
+class Reading(Store):                                      # the service owns the database; this only reads it
+    def __init__(self):
+        self.path = VAR / "argos.db"
+
+before, t = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss, time.monotonic()
+with open("/root/fw.csv", "wb") as f:
+    for part in logs.export_csv(Reading(), "fw", {"status": "drop"}, ZoneInfo("America/Sao_Paulo"), False):
+        f.write(part)
+print("seconds", round(time.monotonic() - t, 1))
+with open("/root/fw.csv", encoding="utf-8-sig", newline="") as f:
+    n = sum(1 for r in csv.reader(f, delimiter=";") if r[1:3] == ["Bloqueado", "default"] and len(r) == 11)
+open("/run/argos/export", "w").write(f"{n} {(resource.getrusage(resource.RUSAGE_SELF).ru_maxrss - before) // 1024}")
+E
+read -r exported grew < <(fw1 'cat /run/argos/export')
+ok "every row in the file" "$exported" -eq "$seen"
+ok "memory the export took, MB" "$grew" -lt 20
+
 echo "== flood: whatever is not stored is counted"
 rate=$(client "python3 /root/send.py 90000 0")
 for _ in $(seq 25); do

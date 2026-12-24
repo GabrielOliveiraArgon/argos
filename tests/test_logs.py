@@ -1,13 +1,18 @@
 import asyncio
+import csv
+import io
 import json
 import os
 import socket
 import stat
+import time
+from zoneinfo import ZoneInfo
 
 from argos import logs, metrics
 from argos.contracts import Context
 from argos.model import Config
 from argos.store import Store
+from test_api import ready, s, use_modules                                       # noqa: F401
 
 V4 = ("raw.pktlen=60,oob.family=2,oob.prefix=argos:default:drop ,oob.seq.local={seq},oob.in=wan0,oob.out=,ip.protocol=6,"
       "ip.totlen=60,ip.saddr.str=203.0.113.9,ip.daddr.str=10.10.1.2,tcp.sport=40000,tcp.dport=445\n")
@@ -137,4 +142,75 @@ def test_new_devices(tmp_path, monkeypatch):
     assert store.events()[0]["message"] == "20 dispositivos novos na rede" and len(store.events()) == 3
     assert store.events()[1]["data"] == {"notice": "device.new", "mac": "02:11:22:33:44:03", "address": "192.168.50.13", "interface": "lan"}
     assert {e["data"]["notice"] for e in store.events()} == {"device.new"}
+    store.close()
+
+
+def read_csv(content: bytes):
+    assert content.startswith(b"\xef\xbb\xbf")
+    return list(csv.reader(io.StringIO(content.decode("utf-8-sig"), newline=""), delimiter=";"))
+
+
+def test_export_cells(tmp_path):
+    store = Store(tmp_path / "argos.db")
+    ts = 1_790_000_000.0
+    store._log_days = store._client_days = 36500                                 # that date never expires here
+    store.add_dns([{"ts": ts, "client": "192.168.50.7", "name": n, "qtype": "A", "status": "blocked", "reason": "lista; \"x\"\nção",
+                    "policy": "default", "ms": 1.5} for n in ("=cmd|'/c calc'!A1", "+1", "-1", "@SUM(1)", "\tx", "\rx", "a=b.example")])
+    store.event("info", "config", "@todos", {"é": "=1"})
+    store.flush()
+    head, *rows = read_csv(b"".join(logs.export_csv(store, "dns", {}, ZoneInfo("America/Sao_Paulo"), False)))
+    assert head == ["Data e hora", "Resultado", "Site", "Computador", "Tipo", "Motivo", "Política", "Tempo (ms)"]
+    assert [r[2] for r in rows] == ["a=b.example", "'\rx", "'\tx", "'@SUM(1)", "'-1", "'+1", "'=cmd|'/c calc'!A1"]
+    assert rows[0][:2] == ["21/09/2026 11:13:20", "Bloqueado"] and rows[0][5:] == ["lista; \"x\"\nção", "default", "1,5"]
+    _, row = read_csv(b"".join(logs.export_csv(store, "events", {}, ZoneInfo("America/Sao_Paulo"), False)))
+    assert row[1:] == ["Informação", "config", "'@todos", '{"é": "=1"}']
+    store.close()
+
+
+def test_export_is_paged_and_cut(tmp_path, monkeypatch):
+    monkeypatch.setattr(logs, "EXPORT_PAGE", 10)
+    store = Store(tmp_path / "argos.db")
+    t0 = time.time() - 5000
+    store.add_fw([{"ts": t0 + i, "rule": "default", "action": "drop", "dport": i} for i in range(35)])
+    store.flush()
+
+    def ports(**filters):
+        parts = list(logs.export_csv(store, "fw", filters, ZoneInfo("UTC"), False))
+        rows = read_csv(b"".join(parts))[1:]
+        return len(parts), [int(r[7]) if len(r) > 1 else r[0][:29] for r in rows]
+    cut = "Arquivo cortado em 20 linhas."
+    assert ports() == (4, list(range(34, -1, -1)))
+    assert ports(since=t0 + 5, until=t0 + 8) == (1, [8, 7, 6, 5]) and ports(rule="outra") == (1, [])
+    monkeypatch.setattr(logs, "EXPORT_ROWS", 20)
+    assert ports() == (3, list(range(34, 14, -1)) + [cut])
+    assert ports(until=t0 + 19) == (3, list(range(19, -1, -1)))                      # exactly the limit: nothing was cut
+    monkeypatch.setattr(logs, "EXPORT_ROWS", 15)
+    assert ports()[1][-2:] == [20, "Arquivo cortado em 15 linhas."]
+    store.close()
+
+
+def test_export_route(ready, tmp_path):                                           # noqa: F811
+    store = ready.ctx.store = Store(tmp_path / "argos.db")
+    store.add_dns([{"client": "192.168.50.7", "name": "exemplo.com.br", "status": "allowed", "policy": "default"},
+                   {"client": "192.168.50.8", "name": "outro.example", "status": "blocked", "policy": "default"}])
+    store.add_fw([{"src": "192.168.50.7", "action": "drop", "rule": "default"}])
+    store.flush()
+    use_modules(ready, logs.module)
+    url = "/api/logs/dns/export"
+    r = ready.admin.get(url + "?client=192.168.50.7&status=allowed&since=1")
+    assert r.status_code == 200 and r.headers["content-type"] == "text/csv; charset=utf-8" and r.headers["cache-control"] == "no-store"
+    assert r.headers["content-disposition"].startswith('attachment; filename="argos-dns-20')
+    assert [x[2:4] for x in read_csv(r.content)] == [["Site", "Computador"], ["exemplo.com.br", "192.168.50.7"]]
+    v = ready.viewer.get(url)
+    assert "192.168" not in v.text and "Computador" not in v.text and "exemplo.com.br" in v.text
+    assert [ready.viewer.get(url + x).status_code for x in ("?client=192.168.50.7", "?q=168.50.7", "?q=exemplo")] == [403, 422, 200]
+    assert "192.168.50.7" in ready.viewer.get("/api/logs/fw/export").text           # as in the list
+    ready.anon.app = ready.anon._transport.app = ready.admin.app
+    assert ready.anon.get(url).status_code == 401
+    assert [ready.admin.get(x).status_code for x in ("/api/logs/metric/export", url + "?since=nan", url + "?q=" + "a" * 254)] == [422] * 3
+    store.flush()
+    said = [(e["message"], e["data"]) for e in reversed(store.events()) if e["source"] == "audit"]
+    assert said[0] == ("admin exportou os registros: sites consultados",
+                       {"user": "admin", "kind": "dns", "status": "allowed", "client": "192.168.50.7", "since": 1.0})
+    assert [d["user"] for _, d in said] == ["admin", "ver", "ver", "ver"]           # what was refused is not an export
     store.close()
