@@ -38,6 +38,34 @@ Complements ARCHITECTURE.md and wins where they differ. Only the integrator edit
   `GET /ha/pair` with an HMAC of the code. argos-conntrackd starts before argos-keepalived; /run/argos survives restarts.
 - core: `argos.auth.hash_password(password) -> str`; at least 10 characters.
 
+## Known limits (the panel or the README says them)
+- A new block only counts for new connections; pausing or blocking a device also cuts the open ones.
+- Counters and per-source limits go back to zero when the rules are reloaded.
+- A rule that ties a computer to an IPv4 gateway does not tie its IPv6, which follows the default route.
+- This version does not detect or block intrusions by inspecting traffic.
+- The recursive DNS mode with DNSSEC needs TCP 53 open to the internet at the provider; without it the network has no DNS. Not tested here.
+- No FTP helper. Passive FTP from inside works like any other connection; active FTP and an FTP server behind a port forward need their own rules.
+
+## Automatic IPv6 (network and wan; after the current commit is approved)
+- `interface.ipv6 == "auto"` on a WAN: networkd takes the address by RA or DHCPv6. The prefix (IA_PD) is asked by
+  `argos/ipv6.py`, a small client of our own: networkd would reconfigure the whole WAN on a role change and does not tell which WAN a prefix came
+  from. It never asks for an address, takes answers only to its own transaction and server, and treats them as hostile input (tests with broken
+  and oversized packets). It renews, rebinds and gives up at the times the provider sets. `ipv6_from`/`ipv6_subnet` on a LAN
+  or OPT: it gets <prefix>:<subnet>::1/64 and announces it (`ipv6_ra` not needed). Everywhere else IPv6AcceptRA stays "no". Default: off.
+- A gateway with address "ra" is the IPv6 next hop of that WAN. Its default route lives in table 100+n and the main one, both owned by wan, never
+  installed by networkd in the main table. Monitoring and failover are the same as in IPv4.
+- In a pair only the active node asks for the prefix and holds the inside addresses. Both use the same DUID and IAID, derived from the document, so
+  the provider gives the same prefix to whichever asks. The last prefix is in `shared/ipv6.json`. The node that leaves the role announces
+  lifetime 0 from its own link-local address and drops the inside address; the one that takes over announces at once.
+- When the prefix changes or is lost, the old one is announced with preferred lifetime 0 for up to 2 hours (RFC 9096), together with the new one.
+  A smaller prefix than the subnets asked for is a warning; the subnets that fit still work.
+- The firewall declares `pd6_<wan id>` (ipv6_addr, flags interval) for each auto WAN, and masquerades IPv6 that leaves by it from any other source.
+  network fills the set. So a computer with the address of WAN1 still goes out by WAN2 in a failover. It also accepts DHCPv6 replies
+  (UDP 546, from fe80::/10) and the ICMPv6 a link needs on those WANs. Nothing else enters: a delegated address is not an open door.
+- Filter groups go by address, and an automatic IPv6 address is unknown: it falls in "default". So these networks do not announce a DNS server
+  by IPv6, clients keep asking over IPv4, and an exempt computer is not exempt over IPv6. The panel says it next to the switch.
+- To prove in VMs: address and prefix from a simulated provider, prefix change, loss of the WAN, failover, and a scan from outside.
+
 ## Marks
 - The outgoing gateway mark is set only on routed (forwarded) connections, not on ARGOS's own traffic.
 - Mask 0xfff belongs to the firewall: a new connection gets 0x100+n for the gateway it leaves by, saved in the ct mark.
@@ -75,7 +103,19 @@ Complements ARCHITECTURE.md and wins where they differ. Only the integrator edit
   and of the encrypted DNS block.
 - For a "deny" group the firewall always forces DNS, whatever `force_dns` says, and refuses UDP 443 (QUIC) and ports 853.
 - `only_resolved` (deny groups): from these clients to a WAN, only addresses in `allowed_addresses` or that ARGOS's DNS gave out for an
-  allowed name; the rest is rejected before the user's allow rules. The mechanism is being proved in the lab: wait for it here.
+  allowed name; the rest is rejected before the user's allow rules. `locked_policies(cfg.dns)` in model.py gives the names and numbers.
+  - firewall: declares `set4`/`set6` (flags dynamic,timeout; timeout 1h; size 65535) and keeps their contents across a reload of the table.
+    A new connection to an address in the set is accepted for the later rules and renews it (`update @set`). It sends the group's DNS (port 53)
+    to `port` instead of 53, and lets only the group reach that port. An automatic IPv6 address is in no group but "default".
+  - dns: one dnsmasq per locked policy, listening on `port`, asking unbound from `source` (which carries the group's tags), cache off,
+    `--max-ttl=60`, `--nftset=/#/4#inet#argos#<set4>,6#inet#argos#<set6>`. The query log of these groups comes from it, with the real client;
+    unbound's own lines from 127.0.1.x are skipped. A group outside its schedule is not locked: the firewall skips the check then.
+  - Failover: the active node writes the addresses to `shared/resolved.json` every 5 s when they changed (at most 20,000), and the node
+    that takes over loads them before it opens the virtual address.
+  - Proved in a VM: no failure in 200 lookups followed at once by a connection; direct access by address refused; an address in use never
+    expires; the copy works; 5000 entries load in 13 ms; about 0.1 ms more per lookup. A new lookup does NOT renew an address already in the set, only
+    a connection does: hence 1 hour against 60 s of TTL, and at worst a site idle for exactly an hour fails until the next lookup.
+  - Limit: sites that share an address (CDNs) open together for someone who forges the name on purpose.
 - Policies have a schedule: outside it a group is not filtered, in the DNS and in the firewall alike.
 
 ## Second stage: modules
@@ -107,17 +147,26 @@ Based on the design in the project files (`controle-dispositivos/projeto.md`); t
   writes one verdict per device. On block or pause, also drop its connections (conntrack), both ways.
 - Group of a device: the DNS policy whose `clients` cover its address, most specific first. To move a device to a group the panel gives it a
   DHCP reservation and puts that address in the policy. An unknown address falls in "default".
-- Speed: qos owns the HTB classes. Device n (1-based index in cfg.devices.known, disabled ones included) has class minor 0x1000 + n, download on
-  the inside interfaces and upload on the WANs, with its effective limits; devices sets `meta priority` from that number. n fits: 5000 at most.
+- Speed: qos owns the HTB classes. Device n (1-based index in cfg.devices.known, disabled ones included) has class minor 0x1000 + n, with its effective
+  limits. devices sets `meta priority` for the download only; qos limits the upload itself. n fits: 5000 at most.
 - Usage: counters per MAC and address, added by difference; hour, day and month in the store, with the node in the key. Each node keeps its
   own detail and shares only the totals per device and period (`shared/usage-<node>.json`), so quotas survive a failover.
-- Sites per device come from the DNS query log, connections from conntrack. With `site_reports` off nothing is stored per person. Opening a
+- Sites per device come from the DNS query log, open connections from conntrack, live
+  only, no history. With `site_reports` off nothing is stored per person. Opening a
   report needs `User.site_reports` and a reason, and is written to the audit log. Policies in `unrecorded_policies` are never stored, neither in
   the query log. For a viewer without `site_reports` the API leaves client addresses out of the query log.
 - `argos.modules.devices.name_of(address) -> device id | None` for the other screens.
+- logs: DNS rows older than `sites_days` lose the client address, reports on or off. Audit events (configuration changes, sign-ins, reports
+  opened) follow `system.audit_retention_days`, not `log_retention_days`, and a flood of other rows never pushes them out.
+- Whatever a person does (pause a device, install a package, capture traffic, open a report) is recorded with source "audit"; "config" and
+  "auth" at level "info" count as audit too. Automatic notices keep their own source.
 - Notices: device.new, device.mac_conflict, device.behind_router, device.quota_80, device.quota_reached, device.upload_anomaly.
 - Lessons already tested: `nft reset set` fails on 1.0.6; the TTL test only works in prerouting; reloading the table zeroes the counters, so
   read them first. Not tested yet: IPv6 traffic, failover, the input chain, kernel 6.1.
+
+## Bandwidth (qos)
+- Owns `table inet argos_qos`, the virtual ports `argosup` and `argosd<n>`, and clsact on the WANs and inside interfaces: no other module uses
+  clsact there. The upload ceiling reads the firewall's ct mark 0x100+n, so there are at most 255 gateways.
 
 ## Shared live state
 - `/var/lib/argos/shared/*.json`: live state that is not configuration and must survive a failover (pauses, usage totals). Written atomically,
@@ -125,9 +174,9 @@ Based on the design in the project files (`controle-dispositivos/projeto.md`); t
   `<name>-<node>.json` is written only by that node; any other only by the active one. A BACKUP that becomes MASTER applies what it holds.
 
 ## Notary office rules (CNJ)
-- `system.office_class` (1, 2, 3 or not told) only changes advice. The wizard asks it, optional ("class"). The packages screen (ui2) recommends ids
-  to every class, in block mode after a period of detection: the wizard installs no packages. No text of ARGOS claims compliance with any rule.
-- ids: both modes are required. In block mode, if Suricata stops, traffic goes on and a warning shows (queue bypass).
+- `system.office_class` (1, 2, 3 or not told) only changes advice. The wizard asks it, optional ("class"). No text of ARGOS claims compliance.
+- Intrusion detection is not in this version (docs/IDS_RESEARCH.md): `ids` stays "unavailable" in the catalog, no screen recommends it, and
+  nothing enables backports.
 
 ## Monitoring (services)
 - Packages `nrpe` (nagios-nrpe-server, monitoring-plugins-basic) and `node_exporter` (prometheus-node-exporter), on 5666 and 9100, only for
@@ -140,7 +189,12 @@ Based on the design in the project files (`controle-dispositivos/projeto.md`); t
   updates, with the address of the gateway in use, again after a failover.
 - `vpn.openvpn_links` (vpn, device oc_<id>, interface vpn_<id>): ARGOS as client of a remote server. Runs on the active node, ignores pushed
   routes (`networks` says what goes through), reconnects after a WAN failover. Nothing enters from it without a rule or service_inputs.
-  A pfSense link with allow_compression "yes" or "asym" becomes `legacy_lzo: true` with a note: ARGOS reads compressed packets, never sends them.
+  The person who runs the remote server hands over a client file (.ovpn with the certificates inside). The import route of vpn (admin) takes the file with
+  `check=true`, which verifies it and answers a summary without secrets, or `check=false`, which saves it and goes through the normal apply, with
+  its 60 s to confirm. Only the options ARGOS knows are taken, by name;
+  scripts, plugins, management and any other directive are listed as ignored and never reach a file. No secret goes to the log or the answer.
+  From pfSense, decide by the client's `compression` field, not by allow_compression: LZO (any comp-lzo variant) is `legacy_lzo: true`; empty or
+  "none" is false; lz4 or anything else is false with a note that the link may not work. The wrong value connects and passes nothing.
 
 ## pfSense import (own module, last)
 - `argos/pfsense.py`: `convert(xml: bytes) -> (document, notes)`, pure. Refuses DOCTYPE. Covers interfaces, gateways and tiers, aliases, rules,
@@ -174,3 +228,5 @@ Based on the design in the project files (`controle-dispositivos/projeto.md`); t
 ## Backup
 - `POST /api/backup {passphrase}` downloads the document, secrets included, encrypted (scrypt + AES-256-GCM, python3-cryptography);
   `POST /api/backup/restore {file, passphrase}` migrates, validates and goes through a normal apply. Never an unencrypted file with secrets.
+- The daily copy uses the same format with `services.auto_backup_passphrase`. Without a passphrase there is no daily copy, and a warning says so;
+  the applied revisions kept by the engine still allow going back.
