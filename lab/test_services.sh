@@ -99,7 +99,7 @@ on isp "ip addr add 1.1.1.1/32 dev lo; cd /root
   echo 'configure lldp tx-interval 5' >/etc/lldpd.d/lab.conf; systemctl restart lldpd
   printf 'MODE=netserver\n' >/etc/nut/nut.conf; printf '[rack]\n driver = dummy-ups\n port = rack.dev\n mode = dummy-loop\n' >/etc/nut/ups.conf
   printf 'LISTEN 0.0.0.0 3493\n' >/etc/nut/upsd.conf; printf 'ups.status: OL\nbattery.charge: 100\nTIMER 2\n' >/etc/nut/rack.dev; chown root:nut /etc/nut/*
-  upsdrvctl start rack; systemctl restart nut-server; for n in 1 2 3 4 5; do upsc rack@localhost ups.status && break; sleep 2; done" >"$T/isp" 2>&1
+  systemd-tmpfiles --create /usr/lib/tmpfiles.d/nut-common-tmpfiles.conf; upsdrvctl start rack; systemctl restart nut-server; for n in 1 2 3 4 5; do upsc rack@localhost ups.status && exit; sleep 2; done; journalctl -n 20 --no-pager -u nut-server; exit 1" >"$T/isp" 2>&1 || cat "$T/isp"
 check "a internet de mentira está no ar" within 20 on isp "curl -sk https://1.1.1.1/cdn-cgi/trace && upsc rack@localhost ups.status"
 for f in crt key; do on isp "cat /root/$f.pem" | on client "cat >/root/$f.pem"; done
 on client "systemd-run -q --unit=site python3 /root/peer.py site"
@@ -120,8 +120,9 @@ on fw1 "sysctl -qw net.ipv4.conf.all.rp_filter=2 net.ipv4.ip_forward=1; $ROUTES
 state standalone g0
 python3 "$T/make.py" "$T/config.json" && lab push "$L" fw1 "$T/config.json" /root/config.json
 on fw1 "systemd-run -q --unit=drv -E PYTHONPATH=/opt/argos/current python3 -P /root/services_node.py run"
+n=$FAILS
 check "a configuração é aceita" within 60 applied 0
-[ "$FAILS" = 0 ] || { on fw1 "journalctl -u drv --no-pager | tail -20"; stop_here; }
+[ "$FAILS" = "$n" ] || { on fw1 "journalctl -u drv --no-pager | tail -20"; stop_here; }
 ALL="chrony haproxy avahi snmpd nrpe node-exporter lldpd"
 check "todos os serviços sobem" within 20 units $ALL
 off() { on isp "date +%s" >"$T/a"; on fw1 "date +%s" >"$T/b"; echo "$(cat "$T/a") $(cat "$T/b")"; [ $(($(cat "$T/b") - $(cat "$T/a"))) -lt 4 ] && [ $(($(cat "$T/a") - $(cat "$T/b"))) -lt 4 ]; }
@@ -172,7 +173,7 @@ check "a cópia abre com a senha e é igual" within 90 on fw1 "$NODE unseal"
 
 echo "== mudanças"
 check "sem servir a hora, o relógio continua certo" eval 'configure ntp_server=false && within 60 on fw1 "chronyc tracking | tee /dev/stderr | grep -q \"Leap status *: Normal\"" && no on client "python3 /root/peer.py ntp 192.168.50.2" && no on fw1 "ss -Hlun sport = :123 | grep ."'
-check "nobreak USB ausente não impede a configuração" eval 'configure "packages=[\"ups\"]" && within 20 units upsd && within 30 warned "nobreak não responde\|serviço argos-ups"'
+check "nobreak USB ausente não impede a configuração" eval 'configure "packages=[\"ups\"]" && within 20 units upsd && on fw1 "test -d /run/nut" && within 30 warned "nobreak não responde\|serviço argos-ups"'
 stopped() { on fw1 "for u in haproxy avahi snmpd nrpe node-exporter lldpd; do ! systemctl is-active argos-\$u || exit 1; done; ! ss -Hltn | grep -E ':(5666|9100|443|8080) '"; }
 check "pacote removido: serviço para e porta fecha" stopped
 n=$(on fw1 "wc -l </run/apply.log")
