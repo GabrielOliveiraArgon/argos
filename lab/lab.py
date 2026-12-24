@@ -22,10 +22,10 @@ import fcntl, hashlib, json, os, pathlib, shutil, signal, subprocess, sys, time
 
 LAB = pathlib.Path(os.environ.get("ARGOS_LAB_DIR") or sys.exit("set ARGOS_LAB_DIR"))
 CLOUD = LAB / "debian-12-genericcloud-amd64.qcow2"
-BASE = LAB / "argos-base-v2.vdi"
+BASE = LAB / "argos-base-v3.vdi"
 KEY = LAB / "id_lab"
 VM_MB = int(os.environ.get("ARGOS_LAB_MEM", 512))
-PACKAGES = ("nftables unbound dns-root-data keepalived conntrackd conntrack dnsmasq-base "
+PACKAGES = ("linux-image-amd64 ppp pppoe nftables unbound dns-root-data keepalived conntrackd conntrack dnsmasq-base "
             "python3-fastapi python3-uvicorn python3-pydantic python3-httpx python3-pytest "
             "iproute2 iputils-ping iputils-arping curl ca-certificates openssl git tcpdump "
             "dnsutils netcat-openbsd iperf3 ulogd2 ulogd2-json rsync ethtool traceroute isc-dhcp-client openssh-server").split()
@@ -171,7 +171,12 @@ def base():
     script = ("export DEBIAN_FRONTEND=noninteractive; set -e; apt-get update -q; "
               f"apt-get install -yq --no-install-recommends {' '.join(PACKAGES)}; "
               "systemctl disable --now unbound keepalived conntrackd ulogd2 2>/dev/null || true; "
-              "systemctl mask apt-daily.timer apt-daily-upgrade.timer; apt-get clean; "
+              "systemctl mask apt-daily.timer apt-daily-upgrade.timer; "
+              # The kernel real machines run: the cloud one has no PPPoE.
+              "echo linux-base linux-base/removing-running-kernel boolean false | debconf-set-selections; "
+              "apt-get purge -yq 'linux-image*cloud*'; apt-get clean; "
+              # Only downloaded: once installed, cloud-init would configure the network through it.
+              "apt-get install -yq --download-only ifupdown; "
               "cloud-init clean --logs; rm -f /etc/ssh/ssh_host_*; truncate -s0 /etc/machine-id; sync; "
               "systemd-run --on-active=1 systemctl poweroff")
     run("ssh", *ssh_args(21999), "root@127.0.0.1", script)
@@ -192,8 +197,9 @@ def free_mb():
     return next(int(l.split()[1]) for l in open("/proc/meminfo") if l.startswith("MemAvailable")) // 1024
 
 
-def turn(name, *cmd, wait=3600, limit=1200):
-    """One lab at a time on this machine. The turn ends when COMMAND ends, or after 20 minutes."""
+def turn(name, *cmd, wait=10800):
+    """One lab at a time on this machine. The turn ends when COMMAND ends, or after 20 minutes (ARGOS_LAB_LIMIT seconds, up to an hour)."""
+    limit = min(int(os.environ.get("ARGOS_LAB_LIMIT", 1200)), 3600)
     lab_index(name)
     lock = open(LAB / "turn.lock", "a+")
     end = time.time() + wait
@@ -213,6 +219,8 @@ def turn(name, *cmd, wait=3600, limit=1200):
     lock.truncate(0)
     lock.write(f"{name} {time.strftime('%H:%M:%S')}\n")
     lock.flush()
+    for s in signal.SIGTERM, signal.SIGHUP:          # stopped from outside: still clean up below
+        signal.signal(s, lambda *_: sys.exit(143))
     p = subprocess.Popen(cmd, env={**os.environ, "ARGOS_LAB_TURN": name}, start_new_session=True)
     try:
         code = p.wait(limit)
@@ -220,10 +228,12 @@ def turn(name, *cmd, wait=3600, limit=1200):
         code = 124
         print("turn over: 20 minutes", file=sys.stderr)
     finally:
-        try:
-            os.killpg(p.pid, signal.SIGTERM)
-        except ProcessLookupError:
-            pass
+        for s in signal.SIGTERM, signal.SIGKILL:     # nothing of the command may start a VM after down()
+            try:
+                os.killpg(p.pid, s)
+                p.wait(10)
+            except (ProcessLookupError, subprocess.TimeoutExpired):
+                pass
         down(name)
     sys.exit(code)
 
