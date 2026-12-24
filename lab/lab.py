@@ -14,6 +14,7 @@ LAN or another VM. mgmt0 (VirtualBox NAT) is for SSH only. Needs pycdlib (pip).
   lab.py down NAME                 stop this lab's VMs and delete its disks
   lab.py ls
 
+ARGOS_LAB_MEM sets the memory of new VMs (default 512 MB).
 ARGOS_LAB_DIR (required) holds the images; keep it outside the repository.
 """
 import fcntl, hashlib, json, os, pathlib, shutil, subprocess, sys, time
@@ -221,7 +222,7 @@ def up(name, *vms):
             seed(d / "seed.iso", vm, {"version": 2, "ethernets": eth})
             child = d / "disk.vdi"
             vbox("createmedium", "disk", "--filename", child, "--diffparent", BASE, "--format", "VDI", stderr=subprocess.DEVNULL)
-            create(n, d, child, nics)
+            create(n, d, child, nics, mem=int(os.environ.get("ARGOS_LAB_MEM", 512)))
         vbox("startvm", n, "--type", "headless")
     for vm in vms:
         wait_ssh(port(name, vm))

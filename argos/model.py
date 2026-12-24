@@ -9,13 +9,21 @@ which they must not emit (or must emit only through a quoting helper).
 """
 import ipaddress
 import re
-from typing import Dict, List, Literal, Optional
+from typing import Dict, List, Literal, NamedTuple, Optional
 
 from pydantic import BaseModel, Extra, Field, root_validator, validator
 
 NodeId = Literal["a", "b"]
+# Optional parts, installed from the panel (argos/data/packages.json). Everything else is always there.
+PackageId = Literal["wireguard", "openvpn", "ipsec", "ids", "qos", "portal", "haproxy", "mdns", "snmp", "acme",
+                    "lldp", "ups", "upnp", "igmp", "frr", "radius"]
+VPN_ID = r"^[a-z0-9]{1,10}\Z"                     # becomes a device name
+KEY32 = r"^[A-Za-z0-9+/]{43}=\Z"                  # WireGuard keys
+PEM = r"^(-----BEGIN [A-Z0-9 ]+-----\n[A-Za-z0-9+/=\n]+-----END [A-Z0-9 ]+-----\n?)+\Z"
+HOST = re.compile(r"^([A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?\.)*[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?\Z")
 ID = r"^[a-z0-9][a-z0-9_]{0,30}\Z"
 IFNAME = r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,14}\Z"
+URL = r"^https?://[^\s'\"\\]+\Z"
 DOMAIN = re.compile(r"^(\*\.)?([a-z0-9_]([a-z0-9_-]{0,61}[a-z0-9_])?\.)*[a-z0-9_]([a-z0-9_-]{0,61}[a-z0-9_])?\Z")
 PORTS = re.compile(r"^[0-9]{1,5}(-[0-9]{1,5})?\Z")
 ADDRESS = re.compile(r"^[0-9A-Fa-f.:]+(/[0-9.]+)?\Z")
@@ -63,6 +71,16 @@ def norm_net(v: str) -> str:
     return str(net.network_address) if net.prefixlen == net.max_prefixlen else str(net)
 
 
+def norm_host(v: str) -> str:
+    """Address or host name."""
+    v = str(v).strip()
+    if ADDRESS.match(v):
+        return ip(v)
+    if len(v) > 253 or not HOST.match(v):
+        raise ValueError(f"invalid host: {v[:60]!r}")
+    return v.lower()
+
+
 def norm_port(v: str) -> str:
     v = str(v).strip()
     if not PORTS.match(v):
@@ -72,6 +90,18 @@ def norm_port(v: str) -> str:
     if not 1 <= lo <= hi <= 65535:
         raise ValueError(f"invalid port: {v}")
     return str(lo) if lo == hi else f"{lo}-{hi}"
+
+
+def norm_country(v: str) -> str:
+    if not re.match(r"^[A-Za-z]{2}\Z", v):
+        raise ValueError(f"invalid country code: {v[:10]!r}")
+    return v.upper()
+
+
+def norm_url(v: str) -> str:
+    if len(v) > 500 or not re.match(URL, v):
+        raise ValueError("invalid URL")
+    return v
 
 
 class M(BaseModel):
@@ -97,10 +127,15 @@ class Item(M):
 # ---------- network ----------
 class Interface(Item):
     device: str = Field(..., regex=IFNAME)           # eth0, or eth0.20 for a VLAN
-    role: Literal["lan", "wan", "sync", "opt"]
+    role: Literal["lan", "wan", "sync", "opt", "vpn"]   # vpn: only made by Config.all_interfaces()
+    kind: Literal["port", "bridge", "bond"] = "port"
+    members: List[str] = []                          # devices, for a bridge or bond
     # unmanaged: keep whatever Debian configured. static: ARGOS owns the addresses.
     # dhcp: ARGOS runs the DHCP client on it (WAN links).
-    mode: Literal["unmanaged", "static", "dhcp"] = "unmanaged"
+    mode: Literal["unmanaged", "static", "dhcp", "pppoe"] = "unmanaged"
+    pppoe_user: str = Field("", max_length=128, regex=r"^[A-Za-z0-9@._+-]*\Z")
+    pppoe_password: str = Field("", max_length=128, regex=r"^[!#-\[\]-~]*\Z", secret=True)   # printable, no space " or backslash
+    ipv6_ra: bool = False                            # announce its IPv6 prefix and the DNS to clients
     addresses: Dict[NodeId, List[str]] = {}          # node -> ["192.168.0.2/24"], static only
     vlan_parent: Optional[str] = Field(None, regex=IFNAME)
     vlan_id: Optional[int] = Field(None, ge=1, le=4094)
@@ -114,12 +149,27 @@ class Interface(Item):
     def _vlan(cls, v):
         if (v.get("vlan_parent") is None) != (v.get("vlan_id") is None):
             raise ValueError("vlan_parent and vlan_id go together")
+        if v["mode"] == "pppoe" and (not v["pppoe_user"] or len(v["id"]) > 11):
+            raise ValueError("pppoe needs a user and an id of up to 11 characters")
+        if (v["kind"] == "port") != (not v["members"]):
+            raise ValueError("members are for bridge and bond, which need at least one")
         return v
+
+    @validator("members", each_item=True)
+    def _m(cls, v):
+        if not re.match(IFNAME, v):
+            raise ValueError("invalid device")
+        return v
+
+    @property
+    def l3_device(self) -> str:
+        """The device that carries IP: use this in rules, routes and probes, never `device`."""
+        return f"ppp_{self.id}" if self.mode == "pppoe" else self.device
 
 
 class Gateway(Item):
     interface: str = Field(..., regex=ID)
-    address: str                                     # next hop, or "dhcp": taken from the interface's lease
+    address: str                                     # next hop, or "dhcp": from the lease or the PPPoE session
     monitor: str                                     # address to ping through this link
     interval_s: float = Field(1.0, ge=0.5, le=60)
     loss_down_pct: int = Field(40, ge=5, le=100)     # over the last 10 probes
@@ -144,12 +194,14 @@ class StaticRoute(Item):
 
 # ---------- firewall ----------
 class Alias(Item):
-    kind: Literal["address", "port"]
+    # country: ISO codes. url: address lists fetched by the feeds module. Both match as addresses.
+    kind: Literal["address", "port", "country", "url"]
     values: List[str] = Field([], max_items=20000)
+    update_hours: int = Field(24, ge=1, le=720)      # url and country
 
     @root_validator(skip_on_failure=True)
     def _values(cls, v):
-        f = norm_net if v["kind"] == "address" else norm_port
+        f = {"address": norm_net, "port": norm_port, "country": norm_country, "url": norm_url}[v["kind"]]
         v["values"] = sorted({f(x) for x in v["values"]})
         return v
 
@@ -196,6 +248,7 @@ class Rule(Item):
     gateway: Optional[str] = None                    # policy routing: pin to a gateway id
     schedule: Optional[Schedule] = None
     log: bool = False
+    qos_class: Optional[str] = None                  # id in cfg.qos.classes
     max_conn_per_source: Optional[int] = Field(None, ge=1, le=1000000)
 
     @root_validator(skip_on_failure=True)
@@ -243,7 +296,18 @@ class OutboundNat(Item):
         return v if v is None else ip(v)
 
 
+class OneToOneNat(Item):
+    interface: str = Field(..., regex=ID)
+    external: str
+    internal: str
+
+    @validator("external", "internal")
+    def _ip(cls, v):
+        return ip(v)
+
+
 class Firewall(M):
+    one_to_one: List[OneToOneNat] = []
     aliases: List[Alias] = []
     rules: List[Rule] = []
     port_forwards: List[PortForward] = []
@@ -256,7 +320,7 @@ class Firewall(M):
 
 # ---------- DNS ----------
 class Blocklist(Item):
-    url: str = Field(..., max_length=500, regex=r"^https?://[^\s'\"\\]+\Z")
+    url: str = Field(..., max_length=500, regex=URL)
     name: str = Field(..., max_length=80)           # free text: never emit
     _name = validator("name", allow_reuse=True)(one_line)
 
@@ -265,6 +329,7 @@ class DnsRecord(Item):
     name: str
     type: Literal["A", "AAAA", "CNAME"] = "A"
     value: str
+    wildcard: bool = False                           # also every subdomain
 
     @root_validator(skip_on_failure=True)
     def _v(cls, v):
@@ -289,6 +354,7 @@ class DnsPolicy(Item):
     allowed_domains: List[str] = Field([], max_items=50000)   # beats every block
     blocked_services: List[str] = []                 # ids from argos/data/services.json
     safe_search: bool = False
+    schedule: Optional[Schedule] = None              # filter only in this period; None: always
 
     @validator("clients", each_item=True)
     def _c(cls, v):
@@ -299,7 +365,23 @@ class DnsPolicy(Item):
         return norm_domain(v[2:] if v.startswith("*.") else v)
 
 
+class ForwardZone(Item):
+    """Ask specific servers for one domain (an internal domain, or reverse names)."""
+    domain: str
+    servers: List[str] = Field(..., min_items=1)
+    _dom = validator("domain", allow_reuse=True)(norm_domain)
+
+    @validator("servers", each_item=True)
+    def _s(cls, v):
+        return ip(v)
+
+
 class Dns(M):
+    forward_zones: List[ForwardZone] = []
+    extra_clients: List[str] = []                    # networks allowed to ask besides lan, opt and vpn
+    serve_dot: bool = False                          # encrypted DNS for clients: 853 and https://<name>/dns-query on 8053
+    serve_doh: bool = False
+    anonymize_clients: bool = False                  # the query log keeps no client address
     enabled: bool = True
     upstream_mode: Literal["recursive", "forward", "forward_tls"] = "forward_tls"
     upstreams: List[str] = ["1.1.1.1@853#cloudflare-dns.com", "9.9.9.9@853#dns.quad9.net"]
@@ -312,6 +394,10 @@ class Dns(M):
     records: List[DnsRecord] = []
     log_queries: bool = True
     list_update_hours: int = Field(24, ge=1, le=720)
+
+    @validator("extra_clients", each_item=True)
+    def _x(cls, v):
+        return norm_net(v)
 
     @validator("upstreams", each_item=True)
     def _u(cls, v):
@@ -357,6 +443,341 @@ class DhcpScope(Item):
     _dom = validator("domain", allow_reuse=True)(norm_domain)
 
 
+# ---------- VPN ----------
+class WgPeer(Item):
+    """A person's device, or another site when `networks` is set."""
+    public_key: str = Field(..., regex=KEY32)
+    private_key: Optional[str] = Field(None, regex=KEY32, secret=True)   # kept only so the QR code can be shown again
+    preshared_key: Optional[str] = Field(None, regex=KEY32, secret=True)
+    address: str                                     # inside the tunnel
+    networks: List[str] = []                         # networks behind the peer
+    endpoint: Optional[str] = None                   # "host:port", for a site we call
+    keepalive_s: int = Field(25, ge=0, le=600)
+
+    @validator("address")
+    def _a(cls, v):
+        return ip(v)
+
+    @validator("networks", each_item=True)
+    def _n(cls, v):
+        return norm_net(v)
+
+    @validator("endpoint")
+    def _e(cls, v):
+        if not v:
+            return None
+        host, _, port = v.rpartition(":")
+        return f"{norm_host(host.strip('[]'))}:{norm_port(port)}"
+
+
+class WgTunnel(Item):                                # device wg_<id>
+    id: str = Field(..., regex=VPN_ID)
+    port: int = Field(51820, ge=1, le=65535)
+    private_key: str = Field(..., regex=KEY32, secret=True)
+    address: str                                     # "10.99.0.1/24"
+    mtu: int = Field(1420, ge=1280, le=9000)
+    public_host: Optional[str] = None                # what clients dial; written in their files
+    client_networks: List[str] = ["0.0.0.0/0"]       # what clients send through the tunnel
+    peers: List[WgPeer] = []
+
+    @validator("address")
+    def _a(cls, v):
+        return ip_if(v)
+
+    @validator("public_host")
+    def _h(cls, v):
+        return norm_host(v) if v else None
+
+    @validator("client_networks", each_item=True)
+    def _n(cls, v):
+        return norm_net(v)
+
+
+class OvpnClient(Item):
+    certificate: str = Field(..., max_length=20000, regex=PEM)
+    private_key: Optional[str] = Field(None, max_length=20000, regex=PEM, secret=True)
+    revoked: bool = False
+
+
+class OvpnServer(Item):                              # device ov_<id>
+    id: str = Field(..., regex=VPN_ID)
+    port: int = Field(1194, ge=1, le=65535)
+    protocol: Literal["udp", "tcp"] = "udp"
+    network: str                                     # "10.98.0.0/24"
+    push_networks: List[str] = []                    # empty: everything goes through the tunnel
+    public_host: Optional[str] = None
+    ca_cert: str = Field(..., max_length=20000, regex=PEM)
+    ca_key: str = Field(..., max_length=20000, regex=PEM, secret=True)
+    cert: str = Field(..., max_length=20000, regex=PEM)
+    key: str = Field(..., max_length=20000, regex=PEM, secret=True)
+    tls_crypt: str = Field(..., max_length=2000, regex=r"^-----BEGIN OpenVPN Static key V1-----\n[0-9a-f\n]+-----END OpenVPN Static key V1-----\n?\Z", secret=True)
+    clients: List[OvpnClient] = []
+
+    @validator("network")
+    def _n(cls, v):
+        if ipaddress.ip_network(norm_net(v)).prefixlen > 29:
+            raise ValueError("network too small")
+        return norm_net(v)
+
+    @validator("push_networks", each_item=True)
+    def _p(cls, v):
+        return norm_net(v)
+
+    @validator("public_host")
+    def _h(cls, v):
+        return norm_host(v) if v else None
+
+
+class IpsecTunnel(Item):                             # device xf_<id>, IKEv2 route-based
+    id: str = Field(..., regex=VPN_ID)
+    interface: str = Field(..., regex=ID)            # the WAN it leaves by
+    remote: str
+    local_id: str = ""                               # empty: the local address
+    remote_id: str = ""
+    psk: str = Field(..., min_length=20, max_length=128, regex=r"^[A-Za-z0-9+/=_-]+\Z", secret=True)
+    local_networks: List[str] = Field(..., min_items=1)
+    remote_networks: List[str] = Field(..., min_items=1)
+    legacy_crypto: bool = False                      # aes256-sha256-modp2048 for old equipment
+
+    @validator("remote", "local_id", "remote_id")
+    def _h(cls, v, field):
+        return norm_host(v) if v or field.name == "remote" else ""
+
+    @validator("local_networks", "remote_networks", each_item=True)
+    def _n(cls, v):
+        return norm_net(v)
+
+
+class Vpn(M):
+    wireguard: List[WgTunnel] = []
+    openvpn: List[OvpnServer] = []
+    ipsec: List[IpsecTunnel] = []
+
+
+# ---------- bandwidth ----------
+class QosLink(M):
+    interface: str = Field(..., regex=ID)            # a WAN
+    download_kbit: int = Field(..., ge=64, le=100_000_000)   # a little under the contracted speed
+    upload_kbit: int = Field(..., ge=64, le=100_000_000)
+
+
+class QosClass(Item):
+    priority: int = Field(4, ge=1, le=7)             # 1 goes first
+    min_pct: int = Field(1, ge=1, le=100)            # guaranteed share of each link
+    max_pct: int = Field(100, ge=1, le=100)
+
+
+class QosLimit(Item):
+    """Ceiling for each address in `clients`."""
+    clients: List[str] = Field(..., min_items=1)
+    download_kbit: int = Field(..., ge=64, le=100_000_000)
+    upload_kbit: int = Field(..., ge=64, le=100_000_000)
+
+    @validator("clients", each_item=True)
+    def _c(cls, v):
+        n = ipaddress.ip_network(norm_net(v))
+        if n.num_addresses > 1024:
+            raise ValueError("use networks of up to 1024 addresses")
+        return norm_net(v)
+
+
+class Qos(M):
+    links: List[QosLink] = []
+    classes: List[QosClass] = Field([], max_items=15)
+    default_class: Optional[str] = None
+    limits: List[QosLimit] = []
+
+    @root_validator(skip_on_failure=True)
+    def _sum(cls, v):
+        if sum(c.min_pct for c in v["classes"] if c.enabled) > 100:
+            raise ValueError("the guaranteed shares add up to more than 100%")
+        return v
+
+
+# ---------- intrusion detection ----------
+class Ids(M):
+    mode: Literal["detect", "block"] = "detect"
+    interfaces: List[str] = []                       # empty: every WAN
+    rule_urls: List[str] = ["https://rules.emergingthreats.net/open/suricata-6.0/emerging.rules.tar.gz"]
+    disabled_sids: List[int] = Field([], max_items=5000)
+    block_severity: int = Field(1, ge=1, le=3)       # block mode: drop alerts up to this severity
+    update_hours: int = Field(24, ge=1, le=720)
+
+    @validator("rule_urls", each_item=True)
+    def _u(cls, v):
+        return norm_url(v)
+
+
+# ---------- guest portal ----------
+class Portal(M):
+    interfaces: List[str] = []
+    method: Literal["accept", "voucher"] = "accept"
+    title: str = Field("Wi-Fi para visitantes", max_length=80)       # free text: HTML-escape
+    terms: str = Field("", max_length=20000)                         # free text: HTML-escape
+    session_minutes: int = Field(480, ge=5, le=43200)
+    allowed_macs: List[str] = []
+
+    @validator("allowed_macs", each_item=True)
+    def _m(cls, v):
+        if not re.match(r"^([0-9a-fA-F]{2}:){5}[0-9a-fA-F]{2}\Z", v):
+            raise ValueError("invalid MAC")
+        return v.lower()
+
+
+# ---------- inbound load balancer ----------
+class LbServer(M):
+    address: str
+    port: int = Field(..., ge=1, le=65535)
+
+    @validator("address")
+    def _a(cls, v):
+        return ip(v)
+
+
+class LoadBalancer(Item):
+    interface: str = Field(..., regex=ID)
+    port: int = Field(..., ge=1, le=65535)
+    mode: Literal["tcp", "https"] = "tcp"            # https: chosen by host name, TLS not opened
+    hosts: List[str] = []                            # https only
+    servers: List[LbServer] = Field(..., min_items=1)
+
+    @validator("hosts", each_item=True)
+    def _h(cls, v):
+        return norm_domain(v)
+
+
+# ---------- smaller services ----------
+class Ddns(Item):
+    provider: Literal["cloudflare", "duckdns", "noip", "dyndns2"]
+    hostname: str
+    gateway: Optional[str] = None                    # None: whichever is active
+    username: str = Field("", max_length=128, regex=r"^[\x21-\x7e]*\Z")
+    token: str = Field("", max_length=300, regex=r"^[\x21-\x7e]*\Z", secret=True)
+    server: Optional[str] = None                     # dyndns2 only
+    _h = validator("hostname", allow_reuse=True)(norm_domain)
+
+    @validator("server")
+    def _s(cls, v):
+        return norm_host(v) if v else None
+
+
+class Notifications(M):
+    min_level: Literal["info", "warn", "error", "critical"] = "warn"
+    smtp_host: Optional[str] = None
+    smtp_port: int = Field(587, ge=1, le=65535)
+    smtp_user: str = Field("", max_length=200, regex=r"^[\x21-\x7e]*\Z")
+    smtp_password: str = Field("", max_length=200, secret=True)
+    mail_from: str = Field("", max_length=200, regex=r"^([^\s@<>,;]+@[^\s@<>,;]+)?\Z")
+    mail_to: List[str] = []
+    telegram_token: str = Field("", max_length=100, regex=r"^[A-Za-z0-9:_-]*\Z", secret=True)
+    telegram_chat: str = Field("", max_length=40, regex=r"^-?[A-Za-z0-9@_]*\Z")
+    daily_report: bool = False
+
+    @validator("smtp_host")
+    def _s(cls, v):
+        return norm_host(v) if v else None
+
+    @validator("mail_to", each_item=True)
+    def _m(cls, v):
+        if not re.match(r"^[^\s@<>,;]+@[^\s@<>,;]+\Z", v):
+            raise ValueError("invalid e-mail")
+        return v
+
+
+class Services(M):
+    ntp_server: bool = True                          # answer NTP to lan, opt and vpn
+    ntp_upstreams: List[str] = ["a.st1.ntp.br", "b.st1.ntp.br"]
+    ddns: List[Ddns] = []
+    notifications: Notifications = Notifications()
+    mdns_interfaces: List[str] = []                  # package mdns: repeat discovery between these
+    snmp_community: str = Field("", max_length=64, regex=r"^[A-Za-z0-9_.-]*\Z", secret=True)   # package snmp, read only
+    snmp_clients: List[str] = []
+    lldp_interfaces: List[str] = []                  # package lldp
+    ups_host: Optional[str] = None                   # package ups: None = USB, else a remote NUT server
+    ups_shutdown_pct: int = Field(20, ge=5, le=90)
+    acme_domain: Optional[str] = None                # package acme: certificate for the panel
+    acme_email: str = Field("", max_length=200, regex=r"^([^\s@<>,;]+@[^\s@<>,;]+)?\Z")
+    load_balancers: List[LoadBalancer] = []          # package haproxy
+    auto_backup: bool = True                         # one encrypted copy a day in /var/lib/argos/backups
+    auto_backup_keep: int = Field(14, ge=1, le=365)
+
+    @validator("ntp_upstreams", each_item=True)
+    def _n(cls, v):
+        return norm_host(v)
+
+    @validator("snmp_clients", each_item=True)
+    def _c(cls, v):
+        return norm_net(v)
+
+    @validator("ups_host")
+    def _uh(cls, v):
+        return norm_host(v) if v else None
+
+    @validator("acme_domain")
+    def _d(cls, v):
+        return norm_domain(v) if v else None
+
+
+# ---------- routing extras, one package each ----------
+class Upnp(M):
+    interfaces: List[str] = []                       # who may ask for ports; only for itself, only above 1024
+
+
+class Igmp(M):
+    upstream: Optional[str] = Field(None, regex=ID)
+    downstream: List[str] = []
+
+
+class BgpNeighbor(Item):
+    address: str
+    remote_as: int = Field(..., ge=1, le=4294967295)
+    password: str = Field("", max_length=80, regex=r"^[A-Za-z0-9_.-]*\Z", secret=True)
+
+    @validator("address")
+    def _a(cls, v):
+        return ip(v)
+
+
+class Frr(M):
+    router_id: Optional[str] = None
+    ospf_interfaces: List[str] = []
+    ospf_area: str = "0.0.0.0"
+    bgp_as: Optional[int] = Field(None, ge=1, le=4294967295)
+    bgp_neighbors: List[BgpNeighbor] = []
+    announce: List[str] = []                         # networks; nothing else is ever announced
+
+    @validator("router_id", "ospf_area")
+    def _i(cls, v):
+        return ip4(v) if v else None
+
+    @validator("announce", each_item=True)
+    def _n(cls, v):
+        return norm_net(v)
+
+
+class RadiusClient(Item):
+    network: str
+    secret: str = Field(..., min_length=12, max_length=64, regex=r"^[A-Za-z0-9_.-]+\Z", secret=True)
+    _n = validator("network", allow_reuse=True)(norm_net)
+
+
+class RadiusUser(Item):
+    username: str = Field(..., regex=r"^[a-z0-9][a-z0-9._@-]{0,63}\Z")
+    password: str = Field(..., min_length=8, max_length=64, regex=r"^[!#-\[\]-~]+\Z", secret=True)
+
+
+class Radius(M):
+    clients: List[RadiusClient] = []
+    users: List[RadiusUser] = []
+
+
+class Routing(M):
+    upnp: Upnp = Upnp()
+    igmp: Igmp = Igmp()
+    frr: Frr = Frr()
+    radius: Radius = Radius()
+
+
 # ---------- high availability ----------
 class VirtualIP(Item):
     interface: str = Field(..., regex=ID)
@@ -398,7 +819,36 @@ class User(M):
     totp_secret: Optional[str] = Field(None, regex=r"^[A-Z2-7]{16,64}\Z", secret=True)
 
 
+class Update(M):
+    automatic: bool = True                           # signed releases only, never plain commits
+    days: List[int] = Field([0, 1, 2, 3, 4, 5, 6], min_items=1)
+    hour: int = Field(3, ge=0, le=23)
+
+    @validator("days", each_item=True)
+    def _d(cls, v):
+        if not 0 <= v <= 6:
+            raise ValueError("day must be 0..6")
+        return v
+
+
+class Ldap(M):
+    """Sign in with a directory account. Local users keep working."""
+    server: Optional[str] = None                     # always LDAPS or StartTLS
+    port: int = Field(636, ge=1, le=65535)
+    base_dn: str = Field("", max_length=300)         # used only through the LDAP library, escaped
+    bind_dn: str = Field("", max_length=300)
+    bind_password: str = Field("", max_length=200, secret=True)
+    admin_group: str = Field("", max_length=300)
+    viewer_group: str = Field("", max_length=300)
+
+    @validator("server")
+    def _s(cls, v):
+        return norm_host(v) if v else None
+
+
 class System(M):
+    update: Update = Update()
+    ldap: Ldap = Ldap()
     site_name: str = Field("", max_length=80)        # the notary office, shown in the UI; never emitted to files
     _site = validator("site_name", allow_reuse=True)(one_line)
     timezone: str = Field("America/Sao_Paulo", regex=r"^[A-Za-z0-9_+-]+(/[A-Za-z0-9_+-]+)*\Z")
@@ -418,6 +868,13 @@ class System(M):
         return f"{ip4(host)}:{norm_port(port)}"
 
 
+class ServiceInput(NamedTuple):
+    interfaces: List[str]                            # empty: any
+    protocol: str                                    # tcp | udp | esp | ospf | igmp
+    port: Optional[int]
+    sources: List[str] = []                          # empty: any
+
+
 class Config(M):
     schema_version: Literal[1] = 1
     interfaces: List[Interface] = []
@@ -428,6 +885,17 @@ class Config(M):
     dhcp: List[DhcpScope] = []
     ha: Ha = Ha()
     system: System = System()
+    packages: List[PackageId] = []                   # a section without its package is kept but does nothing
+    vpn: Vpn = Vpn()
+    qos: Qos = Qos()
+    ids: Ids = Ids()
+    portal: Portal = Portal()
+    services: Services = Services()
+    routing: Routing = Routing()
+
+    @validator("packages")
+    def _pk(cls, v):
+        return sorted(set(v))
 
     @root_validator(skip_on_failure=True)
     def _references(cls, v):
@@ -444,10 +912,15 @@ class Config(M):
                 raise ValueError(f"{where}: unknown {sorted(missing)}")
 
         fw, dns, ha = v["firewall"], v["dns"], v["ha"]
-        ifs = ids(v["interfaces"], "interface")
+        real = ids(v["interfaces"], "interface")
+        vpn, qos, svc = v["vpn"], v["qos"], v["services"]
+        if any(i.role == "vpn" or i.id.startswith("vpn_") for i in v["interfaces"]):
+            raise ValueError("VPN interfaces are created by the VPN section")
+        tunnels = vpn.wireguard + vpn.openvpn + vpn.ipsec
+        ifs = real | {f"vpn_{t}" for t in ids(tunnels, "VPN")}   # one id space for the three kinds
         gws = ids(v["gateways"], "gateway")
         ids(v["static_routes"], "route")
-        addr = ids([a for a in fw.aliases if a.kind == "address"], "alias")
+        addr = ids([a for a in fw.aliases if a.kind != "port"], "alias")
         port = ids([a for a in fw.aliases if a.kind == "port"], "alias")
         ids(fw.aliases, "alias"); ids(fw.rules, "rule"); ids(fw.port_forwards, "port forward")
         ids(fw.outbound, "outbound NAT"); ids(dns.records, "DNS record"); ids(v["dhcp"], "DHCP scope")
@@ -462,9 +935,29 @@ class Config(M):
             need(r.interfaces + r.out_interfaces, ifs, w)
             for e in (r.source, r.destination):
                 need(e.address_aliases, addr, w); need(e.port_aliases, port, w)
+            if r.qos_class:
+                need([r.qos_class], {c.id for c in qos.classes}, w)
             if r.gateway:
                 need([r.gateway], gws, w)
-        for x in fw.port_forwards + fw.outbound + v["dhcp"] + ha.virtual_ips:
+        ids(fw.one_to_one, "1:1 NAT"); ids(dns.forward_zones, "forward zone"); ids(svc.ddns, "DDNS")
+        ids(qos.classes, "QoS class"); ids(qos.limits, "QoS limit"); ids(svc.load_balancers, "load balancer")
+        for t in vpn.wireguard:
+            ids(t.peers, "VPN peer")
+        for t in vpn.openvpn:
+            ids(t.clients, "VPN client")
+        wans = {i.id for i in v["interfaces"] if i.role == "wan"}
+        need([q.interface for q in qos.links], wans, "qos.links")
+        need([qos.default_class] if qos.default_class else [], {c.id for c in qos.classes}, "qos.default_class")
+        need(v["ids"].interfaces, real, "ids.interfaces")
+        need(v["portal"].interfaces, {i.id for i in v["interfaces"] if i.role in ("lan", "opt")}, "portal.interfaces")
+        need(svc.mdns_interfaces, ifs, "services.mdns_interfaces")
+        rt = v["routing"]
+        ids(rt.frr.bgp_neighbors, "BGP neighbor"); ids(rt.radius.clients, "RADIUS client"); ids(rt.radius.users, "RADIUS user")
+        need(svc.lldp_interfaces + rt.upnp.interfaces + rt.frr.ospf_interfaces + rt.igmp.downstream
+             + ([rt.igmp.upstream] if rt.igmp.upstream else []), ifs, "services/routing interfaces")
+        for d in svc.ddns:
+            need([d.gateway] if d.gateway else [], gws, f"DDNS {d.id}")
+        for x in fw.port_forwards + fw.outbound + fw.one_to_one + v["dhcp"] + ha.virtual_ips + vpn.ipsec + svc.load_balancers:
             need([x.interface], ifs, x.id)
         for p in dns.policies:
             need(p.blocklists, lists, f"DNS policy {p.id}")
@@ -487,11 +980,77 @@ class Config(M):
         return v
 
     # helpers shared by the renderers
-    def iface(self, id_: str) -> Interface:
-        return next(i for i in self.interfaces if i.id == id_)
+    def has(self, package: str) -> bool:
+        return package in self.packages
+
+    def all_interfaces(self) -> List[Interface]:
+        """The declared ones plus one per VPN: id vpn_<id>, role "vpn", ready to use in rules."""
+        out = list(self.interfaces)
+
+        def add(t, prefix, addr):
+            out.append(Interface(id=f"vpn_{t.id}", device=f"{prefix}_{t.id}", role="vpn", enabled=t.enabled,
+                                 addresses={"a": addr, "b": addr}))
+        for t in self.vpn.wireguard if self.has("wireguard") else []:
+            add(t, "wg", [t.address])
+        for t in self.vpn.openvpn if self.has("openvpn") else []:
+            n = ipaddress.ip_network(t.network)
+            add(t, "ov", [f"{n[1]}/{n.prefixlen}"])
+        for t in self.vpn.ipsec if self.has("ipsec") else []:
+            add(t, "xf", [])
+        return out
+
+    def iface(self, id_: str) -> Optional[Interface]:
+        """None when the id belongs to a VPN whose package is not installed: skip what refers to it."""
+        return next((i for i in self.all_interfaces() if i.id == id_), None)
 
     def by_role(self, *roles: str) -> List[Interface]:
-        return [i for i in self.interfaces if i.enabled and i.role in roles]
+        return [i for i in self.all_interfaces() if i.enabled and i.role in roles]
 
     def vips_on(self, iface_id: str) -> List[VirtualIP]:
         return [x for x in self.ha.virtual_ips if self.ha.enabled and x.enabled and x.interface == iface_id]
+
+    def service_inputs(self) -> List[ServiceInput]:
+        """Ports that enabled services need open on ARGOS itself. The firewall accepts exactly these,
+        besides its fixed list, before the user's rules."""
+        wan = [i.id for i in self.by_role("wan")]
+        inside = [i.id for i in self.by_role("lan", "opt", "vpn")]
+        out = []
+        if self.has("wireguard"):
+            out += [ServiceInput(wan, "udp", t.port) for t in self.vpn.wireguard if t.enabled]
+        if self.has("openvpn"):
+            out += [ServiceInput(wan, t.protocol, t.port) for t in self.vpn.openvpn if t.enabled]
+        if self.has("ipsec"):
+            for t in self.vpn.ipsec:
+                if t.enabled:
+                    out += [ServiceInput([t.interface], "udp", 500), ServiceInput([t.interface], "udp", 4500),
+                            ServiceInput([t.interface], "esp", None)]
+        if self.services.ntp_server:
+            out.append(ServiceInput(inside, "udp", 123))
+        if self.dns.enabled and self.dns.serve_dot:
+            out.append(ServiceInput(inside, "tcp", 853))
+        if self.dns.enabled and self.dns.serve_doh:
+            out.append(ServiceInput(inside, "tcp", 8053))
+        if self.has("portal") and self.portal.interfaces:
+            out.append(ServiceInput(self.portal.interfaces, "tcp", 8081))
+        if self.has("haproxy"):
+            out += [ServiceInput([b.interface], "tcp", b.port) for b in self.services.load_balancers if b.enabled]
+        if self.has("mdns") and self.services.mdns_interfaces:
+            out.append(ServiceInput(self.services.mdns_interfaces, "udp", 5353))
+        if self.has("snmp") and self.services.snmp_community and self.services.snmp_clients:
+            out.append(ServiceInput(inside, "udp", 161, self.services.snmp_clients))
+        r = self.routing
+        if self.has("frr"):
+            if r.frr.ospf_interfaces:
+                out.append(ServiceInput(r.frr.ospf_interfaces, "ospf", None))
+            out += [ServiceInput([], "tcp", 179, [n.address]) for n in r.frr.bgp_neighbors if n.enabled]
+        if self.has("radius"):
+            nets = [c.network for c in r.radius.clients if c.enabled]
+            out += [ServiceInput(inside, "udp", p, nets) for p in (1812, 1813) if nets]
+        if self.has("upnp") and r.upnp.interfaces:
+            out += [ServiceInput(r.upnp.interfaces, "udp", 1900), ServiceInput(r.upnp.interfaces, "udp", 5351),
+                    ServiceInput(r.upnp.interfaces, "tcp", 5000)]
+        if self.has("igmp") and r.igmp.upstream:
+            out.append(ServiceInput([r.igmp.upstream, *r.igmp.downstream], "igmp", None))
+        if self.has("acme") and self.services.acme_domain:
+            out.append(ServiceInput(wan, "tcp", 80))
+        return out
