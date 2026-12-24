@@ -47,6 +47,7 @@ Limits per client,qos,must,yes,no,module qos
 PPPoE links,wan,must,yes,no,module wan
 Bridge and link aggregation,network,must,yes,no,module wan
 IPv6 router advertisements,network,must,yes,no,module wan
+IPv6 automatic address and delegated prefix,network,must,yes,no,module wan; contract in INTERFACES.md
 Conditional forwarding by domain,dns,must,yes,no,module dns
 Wildcard own records,dns,must,yes,no,module dns
 Encrypted DNS server for clients,dns,must,yes,no,module dns
@@ -81,5 +82,5 @@ Built-in access point,wireless,could,yes,skip,needs Wi-Fi hardware to test; use 
 Cellular modem,wan,could,yes,skip,needs the modem to test; a 4G router on a WAN port works
 Front panel display (LCDproc),system,could,yes,skip,hardware of specific appliances
 Arbitrary third-party packages,system,could,yes,skip,"closed catalog, for safety"
-FTP proxy,nat,could,yes,skip,the kernel's connection helper does it
+FTP proxy,nat,could,yes,skip,passive FTP works without it; active FTP and FTP servers need their own rules
 Vendor cloud wizards and firmware,system,could,yes,skip,belong to Netgate hardware and services
