@@ -38,6 +38,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
             text = (f"ip={next((v for k, v in OUTSIDE.items() if source.startswith(k)), '')}\n" if "trace" in self.path
                     else "{}" if "/bot" in self.path else reply.read_text() if reply.exists() else "good")
         self.send_response(200)
+        self.send_header("Content-Length", str(len(text.encode())))     # without it curl takes the end for a cut
         self.end_headers()
         self.wfile.write(text.encode())
     do_GET = do_POST = answer
