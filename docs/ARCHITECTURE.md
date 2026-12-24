@@ -30,9 +30,9 @@ loads the last ruleset before the network comes up, without waiting for the daem
 | network + wan | argos/modules/network.py, wan.py, tests/test_wan.py, lab/test_wan.sh |
 | dns + dhcp | argos/modules/dns.py, dhcp.py, argos/lists.py, argos/data/*, tests/test_dns.py, tests/test_dhcp.py, lab/test_dns.sh |
 | ha | argos/modules/ha.py, argos/sync.py, tests/test_ha.py, lab/test_ha.sh |
-| core + api | argos/wizard.py, argos/__main__.py, engine.py, store.py, auth.py, api.py, metrics.py, logs.py, tests/test_core.py, tests/test_api.py |
+| core + api | argos/__main__.py, engine.py, store.py, auth.py, api.py, metrics.py, logs.py, tests/test_core.py, tests/test_api.py |
 | ui | web/**, tests/ui/** |
-| installer | install.sh, packaging/**, README.md, lab/test_install.sh |
+| installer | argos/wizard.py, argos/setup_cli.py, tests/test_wizard.py, install.sh, packaging/**, README.md, lab/test_install.sh |
 | integrator | model.py, contracts.py, docs/ARCHITECTURE.md, lab/lab.py |
 
 Each module file exposes `module = <instance>` implementing `contracts.Module`.
@@ -62,6 +62,17 @@ Each module file exposes `module = <instance>` implementing `contracts.Module`.
   Each runs `<tool> -c /etc/argos/rendered/<file>`; module.apply starts, reloads or stops its unit.
 - Secrets (password hashes, totp secrets, ha.secret) leave the API as "__secret__"; a PUT
   carrying "__secret__" keeps the stored value.
+
+## Engine interface (argos/engine.py), used by api, sync and the CLI
+    engine.current() -> (revision: int, config: Config, sha256: str)     the confirmed document
+    engine.apply(config, user, comment, revision=None, confirm=True) -> int
+        thread-safe, one at a time. confirm=True starts the 60 s rollback timer. sync passes
+        revision=N, confirm=False. Raises argos.engine.ApplyError(errors: list[{path,message}]).
+    engine.confirm(), engine.rollback(), engine.pending() -> None | {revision, expires_at}
+    engine.on_confirmed(callback(revision, config, sha256))               sync registers here
+    argos/sync.py: `def router(engine, ctx) -> fastapi.APIRouter` with /ha/* and /api/ha/* (the api
+        module mounts it; admin check through argos.auth.require_admin dependency)
+CLI: `argos daemon | setup | status | apply FILE | rollback | render --out DIR | passwd USER`.
 
 ## Store (argos/store.py, SQLite WAL, thread-safe, batched)
     event(level, source, message, data=None)        level: info|warn|error|critical; message in pt-BR

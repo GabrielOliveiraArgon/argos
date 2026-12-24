@@ -1,25 +1,26 @@
 #!/usr/bin/env python3
-"""Isolated ARGOS test lab: Debian 12 VMs in QEMU, no root and no host networking.
+"""Isolated ARGOS test lab: headless Debian 12 VMs in VirtualBox.
 
-VM segments are QEMU multicast sockets bound to 127.0.0.1, so nothing here can
-reach the host's LAN. Each VM also has mgmt0 (QEMU user network) for SSH only.
+Every VM is named argoslab-<lab>-<vm> and lives under ARGOS_LAB_DIR. Segments are
+VirtualBox internal networks named the same way, so nothing here can reach the host's
+LAN or another VM. mgmt0 (VirtualBox NAT) is for SSH only. Needs pycdlib (pip).
 
   lab.py base                      build the base image once (needs internet)
   lab.py up   NAME fw1 [fw2 client isp]
   lab.py ssh  NAME fw1 [command...]
   lab.py push NAME fw1 SRC DST     copy a file or directory into the VM
-  lab.py kill NAME fw1             power loss (SIGKILL), for failover tests
+  lab.py kill NAME fw1             power loss (hard power off), for failover tests
   lab.py link NAME fw1 wan0 off|on unplug or plug a virtual cable
   lab.py down NAME                 stop this lab's VMs and delete its disks
   lab.py ls
 
 ARGOS_LAB_DIR (required) holds the images; keep it outside the repository.
 """
-import hashlib, json, os, pathlib, shutil, signal, socket, subprocess, sys, time
+import hashlib, json, os, pathlib, shutil, subprocess, sys, time
 
 LAB = pathlib.Path(os.environ.get("ARGOS_LAB_DIR") or sys.exit("set ARGOS_LAB_DIR"))
 CLOUD = LAB / "debian-12-genericcloud-amd64.qcow2"
-BASE = LAB / "argos-base.qcow2"
+BASE = LAB / "argos-base.vdi"
 KEY = LAB / "id_lab"
 PACKAGES = ("nftables unbound dns-root-data keepalived conntrackd conntrack dnsmasq-base "
             "python3-fastapi python3-uvicorn python3-pydantic python3-httpx python3-pytest "
@@ -79,22 +80,62 @@ def wait_ssh(p, limit=150):
     sys.exit(f"ssh on port {p} did not answer")
 
 
-def seed(d, host, netcfg, runcmd=""):
-    d.mkdir(parents=True, exist_ok=True)
+def vbox(*a, **k):
+    return run("VBoxManage", *a, stdout=subprocess.DEVNULL, **k)
+
+
+def vmname(name, vm):
+    return f"argoslab-{name}-{vm}"
+
+
+def listed(kind, n):
+    return f'"{n}"' in subprocess.run(["VBoxManage", "list", kind], capture_output=True, text=True).stdout
+
+
+def running(n):
+    return listed("runningvms", n)
+
+
+def seed(path, host, netcfg):
+    """cloud-init NoCloud ISO."""
+    import io
+    import pycdlib
     pub = KEY.with_suffix(".pub").read_text().strip()
-    (d / "meta-data").write_text(f"instance-id: {host}-{time.time_ns()}\nlocal-hostname: {host}\n")
-    (d / "user-data").write_text(
-        "#cloud-config\ndisable_root: false\nssh_pwauth: false\nusers:\n  - name: root\n"
-        f"    ssh_authorized_keys: ['{pub}']\n" + runcmd)
-    (d / "network-config").write_text(json.dumps(netcfg))
+    files = {
+        "meta-data": f"instance-id: {host}-{time.time_ns()}\nlocal-hostname: {host}\n",
+        "user-data": ("#cloud-config\ndisable_root: false\nssh_pwauth: false\nusers:\n  - name: root\n"
+                      f"    ssh_authorized_keys: ['{pub}']\n"),
+        "network-config": json.dumps(netcfg),
+    }
+    iso = pycdlib.PyCdlib()
+    iso.new(interchange_level=3, joliet=3, rock_ridge="1.09", vol_ident="cidata")
+    for i, (n, text) in enumerate(files.items()):
+        data = text.encode()
+        iso.add_fp(io.BytesIO(data), len(data), f"/F{i}.;1", rr_name=n, joliet_path=f"/{n}")
+    iso.write(str(path))
+    iso.close()
 
 
-def qemu(disk, seeddir, nics, pidfile, mon, log, mem=512, smp=1):
-    run("qemu-system-x86_64", "-enable-kvm", "-cpu", "host", "-m", mem, "-smp", smp, "-display", "none",
-        "-daemonize", "-pidfile", pidfile, "-serial", f"file:{log}", "-monitor", f"unix:{mon},server,nowait",
-        "-drive", f"file={disk},if=virtio,format=qcow2,discard=unmap",
-        "-drive", f"if=virtio,format=raw,readonly=on,file.driver=vvfat,file.dir={seeddir},file.label=cidata",
-        *nics)
+def create(n, d, disk, nics, mem=512, cpus=1):
+    """nics: one list of VBoxManage modifyvm arguments per adapter."""
+    vbox("createvm", "--name", n, "--ostype", "Debian12_64", "--register", "--basefolder", d, "--groups", "/argoslab")
+    vbox("modifyvm", n, "--memory", mem, "--cpus", cpus, "--audio-enabled", "off", "--rtc-use-utc", "on", "--ioapic", "on",
+         "--graphicscontroller", "vmsvga", "--vram", "9", "--uart1", "0x3F8", "4", "--uart-mode1", "file", d / "serial.log",
+         "--boot1", "disk", "--boot2", "none")
+    for args in nics:
+        vbox("modifyvm", n, *args)
+    vbox("storagectl", n, "--name", "scsi", "--add", "virtio-scsi", "--bootable", "on")
+    vbox("storageattach", n, "--storagectl", "scsi", "--port", "0", "--type", "hdd", "--medium", disk)
+    vbox("storageattach", n, "--storagectl", "scsi", "--port", "1", "--type", "dvddrive", "--medium", d / "seed.iso")
+
+
+def destroy(n):
+    assert n.startswith("argoslab-")
+    if running(n):
+        vbox("controlvm", n, "poweroff", stderr=subprocess.DEVNULL)
+        time.sleep(1.5)
+    if listed("vms", n):
+        vbox("unregistervm", n, "--delete", stderr=subprocess.DEVNULL)
 
 
 def base():
@@ -102,80 +143,77 @@ def base():
         return print("base already built")
     if not KEY.exists():
         run("ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-f", KEY)
-    d = LAB / "_base"
+    n, d, m = "argoslab-base", LAB / "_base", "52:54:00:00:00:01"
+    destroy(n)
     shutil.rmtree(d, ignore_errors=True)
-    m = "52:54:00:00:00:01"
-    seed(d / "seed", "argos-base", {"version": 2, "ethernets": {"mgmt0": {"match": {"macaddress": m}, "dhcp4": True}}})
-    tmp = d / "disk.qcow2"
-    run("qemu-img", "create", "-q", "-f", "qcow2", "-F", "qcow2", "-b", CLOUD, tmp, "8G")
-    qemu(tmp, d / "seed", ["-netdev", "user,id=m,hostfwd=tcp:127.0.0.1:21999-:22", "-device", f"virtio-net-pci,netdev=m,mac={m}"],
-         d / "pid", d / "mon", d / "serial.log", mem=1024, smp=4)
+    d.mkdir()
+    seed(d / "seed.iso", "argos-base", {"version": 2, "ethernets": {"mgmt0": {"match": {"macaddress": m}, "dhcp4": True}}})
+    disk = d / "disk.vdi"
+    run("qemu-img", "convert", "-O", "vdi", CLOUD, disk)
+    vbox("modifymedium", "disk", disk, "--resize", "8192", stderr=subprocess.DEVNULL)
+    create(n, d, disk, [["--nic1", "nat", "--nic-type1", "virtio", "--mac-address1", m.replace(":", ""),
+                         "--nat-pf1", "ssh,tcp,127.0.0.1,21999,,22"]], mem=1024, cpus=2)
+    vbox("startvm", n, "--type", "headless")
     wait_ssh(21999)
     script = ("export DEBIAN_FRONTEND=noninteractive; set -e; apt-get update -q; "
               f"apt-get install -yq --no-install-recommends {' '.join(PACKAGES)}; "
               "systemctl disable --now unbound keepalived conntrackd ulogd2 2>/dev/null || true; "
               "systemctl mask apt-daily.timer apt-daily-upgrade.timer; apt-get clean; "
-              "cloud-init clean --logs; rm -f /etc/ssh/ssh_host_*; truncate -s0 /etc/machine-id; fstrim -a; sync; "
+              "cloud-init clean --logs; rm -f /etc/ssh/ssh_host_*; truncate -s0 /etc/machine-id; sync; "
               "systemd-run --on-active=1 systemctl poweroff")
     run("ssh", *ssh_args(21999), "root@127.0.0.1", script)
-    pid = int((d / "pid").read_text()) if (d / "pid").exists() else 0
     for _ in range(60):
-        if not pid or not pathlib.Path(f"/proc/{pid}").exists():
+        if not running(n):
             break
         time.sleep(1)
     else:
         sys.exit("base VM did not power off")
-    run("qemu-img", "convert", "-O", "qcow2", tmp, BASE)
-    shutil.rmtree(d)
+    time.sleep(2)
+    run("qemu-img", "convert", "-O", "vdi", disk, BASE)
+    destroy(n)
+    shutil.rmtree(d, ignore_errors=True)
     print("base ready", BASE)
 
 
 def up(name, *vms):
     for vm in vms:
-        d = LAB / name / vm
-        if (d / "pid").exists() and pathlib.Path("/proc", (d / "pid").read_text().strip()).exists():
+        n, d = vmname(name, vm), LAB / name / vm
+        if running(n):
             print(vm, "already up")
             continue
-        d.mkdir(parents=True, exist_ok=True)
-        eth = {"mgmt0": {"match": {"macaddress": mac(name, vm, "m")}, "set-name": "mgmt0", "addresses": ["10.0.2.15/24"]}}
-        nics = ["-netdev", f"user,id=m,hostfwd=tcp:127.0.0.1:{port(name, vm)}-:22,hostfwd=tcp:127.0.0.1:{web_port(name, vm)}-:8443",
-                "-device", f"virtio-net-pci,netdev=m,mac={mac(name, vm, 'm')}"]
-        for seg in SEGS:
-            if seg not in NET[vm]:
-                continue
-            m = mac(name, vm, seg)
-            e = {"match": {"macaddress": m}, "set-name": seg, "addresses": [NET[vm][seg]], "link-local": []}
-            if vm == "client":
-                e["routes"] = [{"to": "0.0.0.0/0", "via": "192.168.50.1"}]
-            eth[seg] = e
-            grp = 23000 + lab_index(name) * 10 + SEGS.index(seg)
-            nics += ["-netdev", f"socket,id={seg},mcast=230.77.0.1:{grp},localaddr=127.0.0.1",
-                     "-device", f"virtio-net-pci,netdev={seg},mac={m},id=dev-{seg}"]
-        if not (d / "disk.qcow2").exists():
-            seed(d / "seed", f"{vm}", {"version": 2, "ethernets": eth})
-            run("qemu-img", "create", "-q", "-f", "qcow2", "-F", "qcow2", "-b", BASE, d / "disk.qcow2")
-        qemu(d / "disk.qcow2", d / "seed", nics, d / "pid", d / "mon", d / "serial.log")
+        if not listed("vms", n):
+            d.mkdir(parents=True, exist_ok=True)
+            mm = mac(name, vm, "m")
+            eth = {"mgmt0": {"match": {"macaddress": mm}, "set-name": "mgmt0", "addresses": ["10.0.2.15/24"]}}
+            nics = [["--nic1", "nat", "--nic-type1", "virtio", "--mac-address1", mm.replace(":", ""),
+                     "--nat-pf1", f"ssh,tcp,127.0.0.1,{port(name, vm)},10.0.2.15,22",
+                     "--nat-pf1", f"web,tcp,127.0.0.1,{web_port(name, vm)},10.0.2.15,8443"]]
+            for i, seg in enumerate(SEGS, 2):
+                if seg not in NET[vm]:
+                    continue
+                m = mac(name, vm, seg)
+                e = {"match": {"macaddress": m}, "set-name": seg, "addresses": [NET[vm][seg]], "link-local": []}
+                if vm == "client":
+                    e["routes"] = [{"to": "0.0.0.0/0", "via": "192.168.50.1"}]
+                eth[seg] = e
+                nics.append([f"--nic{i}", "intnet", f"--intnet{i}", f"argoslab-{name}-{seg}", f"--nic-type{i}", "virtio",
+                             f"--mac-address{i}", m.replace(":", ""), f"--nic-promisc{i}", "allow-all"])
+            seed(d / "seed.iso", vm, {"version": 2, "ethernets": eth})
+            child = d / "disk.vdi"
+            vbox("createmedium", "disk", "--filename", child, "--diffparent", BASE, "--format", "VDI", stderr=subprocess.DEVNULL)
+            create(n, d, child, nics)
+        vbox("startvm", n, "--type", "headless")
     for vm in vms:
         wait_ssh(port(name, vm))
         print(f"{vm}: ssh 127.0.0.1:{port(name, vm)}  web https://127.0.0.1:{web_port(name, vm)}")
 
 
-def monitor(name, vm, cmd):
-    s = socket.socket(socket.AF_UNIX)
-    s.connect(str(LAB / name / vm / "mon"))
-    time.sleep(0.1)
-    s.sendall((cmd + "\n").encode())
-    time.sleep(0.2)
-    s.close()
-
-
 def kill(name, vm):
-    p = LAB / name / vm / "pid"
-    pid = p.read_text().strip()
-    cmd = pathlib.Path("/proc", pid, "cmdline")
-    if cmd.exists() and str(LAB / name / vm).encode() in cmd.read_bytes():
-        os.kill(int(pid), signal.SIGKILL)
-    p.unlink(missing_ok=True)
+    vbox("controlvm", vmname(name, vm), "poweroff", stderr=subprocess.DEVNULL)
+
+
+def link(name, vm, seg, state):
+    vbox("controlvm", vmname(name, vm), f"setlinkstate{SEGS.index(seg) + 2}", state, stderr=subprocess.DEVNULL)
 
 
 def main(a):
@@ -194,17 +232,13 @@ def main(a):
     elif c == "kill":
         kill(*rest)
     elif c == "link":
-        monitor(rest[0], rest[1], f"set_link dev-{rest[2]} {rest[3]}")
+        link(*rest)
     elif c == "down":
         for vm in VMS:
-            if (LAB / rest[0] / vm / "pid").exists():
-                kill(rest[0], vm)
-        if (LAB / rest[0]).exists():
-            shutil.rmtree(LAB / rest[0])
+            destroy(vmname(rest[0], vm))
+        shutil.rmtree(LAB / rest[0], ignore_errors=True)
     elif c == "ls":
-        for p in LAB.glob("*/*/pid"):
-            alive = pathlib.Path("/proc", p.read_text().strip()).exists()
-            print(p.parent.relative_to(LAB), "up" if alive else "dead")
+        run("VBoxManage", "list", "runningvms")
     else:
         sys.exit(__doc__)
 
