@@ -33,7 +33,7 @@ update_to() { offer "$1"; api 1 POST update/check >/dev/null; api 1 POST update/
 
 # ---------- releases ----------
 mkdir -p "$T/repo" "$T/push/www"
-cp -r "$SRC/argos" "$SRC/web" "$SRC/packaging" "$SRC/install.sh" "$SRC/README.md" "$T/repo/"
+cp -r "$SRC/argos" "$SRC/web" "$SRC/web_portal" "$SRC/packaging" "$SRC/install.sh" "$SRC/README.md" "$T/repo/"
 find "$T/repo" -name __pycache__ -prune -exec rm -rf {} +
 cp "$HERE/packaging/release.sh" "$T/repo/packaging/"
 sed -i 's#^API = .*#API = "http://127.0.0.1:9900/latest.json"#; s#^DOWNLOAD = .*#DOWNLOAD = "http://127.0.0.1:9900"#' "$T/repo/argos/updater.py"
