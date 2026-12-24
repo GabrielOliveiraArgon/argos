@@ -316,7 +316,19 @@ class _Ruleset:
             log = f" {_log('pf_' + p.id, 'allow')}" if p.log else ""
             out.append(f"ct status dnat {key} daddr {p.target} {self._proto(p)} "
                        f"th dport {_set(self._target_ports(p))} counter name pf_{p.id}{log} accept")
-        return out + self.default_drop()
+        return out + self.extras() + self.default_drop()
+
+    def extras(self) -> List[str]:
+        """What the extras module opens: ports asked for through UPnP and television by multicast."""
+        cfg, r = self.cfg, self.cfg.routing
+        asked = self.devices(r.upnp.interfaces) if cfg.has("upnp") else []
+        up, down = ((self.devices([r.igmp.upstream]), self.devices(r.igmp.downstream))
+                    if cfg.has("igmp") and r.igmp.upstream else ([], []))
+        return ([f"iifname {_names(self.wan)} oifname {_names(asked)} ct status dnat ct mark & 0x1000000 != 0 accept"]
+                if asked and self.wan else []) + (
+                # Not the ranges that never leave a network: local control and device discovery.
+                [f"iifname {_names(up)} oifname {_names(down)} ip daddr 224.0.0.0/4 "
+                 "ip daddr != { 224.0.0.0/24, 239.255.255.250 } meta l4proto udp accept"] if up and down else [])
 
     # ----- DNS by client group -----
     def dns_groups(self, verdict_of) -> List[str]:

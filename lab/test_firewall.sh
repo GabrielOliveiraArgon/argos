@@ -283,6 +283,21 @@ on fw1 "ip -6 route replace default via fd00:2::1 dev wan1"
 is "failover: goes out by WAN2 with the address of WAN2" "fd00:2::2 on 80" "$(client fd00:2::1 80)"
 on fw1 "ip -6 route replace default via fd00:1::1 dev wan0"
 
+echo "# ports asked for through UPnP: a table like the one of the extras module"
+UPNP='{"top":{"packages":["upnp"],"routing":{"upnp":{"interfaces":["lan"]}}}'
+on fw1 "nft 'add table inet up; add chain inet up n { type nat hook prerouting priority dstnat + 5; }; add rule inet up n iifname wan0 fib daddr type local tcp dport 6000-6001 ct mark set ct mark | 0x1000000 dnat ip to 192.168.50.100; add rule inet up n iifname wan0 fib daddr type local tcp dport 6002 dnat ip to 192.168.50.100'"
+is "loads" "applied in*" "$(apply "$UPNP}")"
+try "a port the computer asked for opens" "203.0.113.10 on 6000" isp 10.10.1.2 6000 --from 203.0.113.10
+try "a translation without the mark does not" "FAILED TimeoutError*" isp 10.10.1.2 6002
+gather
+is "loads with a block" "applied in*" "$(apply "$UPNP"',"rules":[{"id":"no","action":"drop","protocol":"tcp","destination":{"ports":["6001"]}}]}')"
+try "the user's block wins" "FAILED TimeoutError*" isp 10.10.1.2 6001
+try "and the other port stays open" "10.10.1.1 on 6000" isp 10.10.1.2 6000
+gather
+is "loads without the package" "applied in*" "$(apply)"
+is "nothing opens" "FAILED TimeoutError*" "$(isp 10.10.1.2 6000)"
+on fw1 "nft delete table inet up"
+
 echo "# 1:1 NAT"
 PAIR='"one_to_one":[{"id":"srv","interface":"wan1","external":"10.10.1.50","internal":"192.168.50.100"}]'
 on fw1 "ip addr replace 10.10.1.50/24 dev wan0"

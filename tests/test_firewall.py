@@ -488,6 +488,22 @@ def test_rule_open_to_the_ipv6_internet_warns(monkeypatch):
         assert [w.split()[2] for w in m.status()["warnings"] if "IPv6" in w] == want
 
 
+def test_extras_open_only_what_the_contract_says():
+    routing = {"upnp": {"interfaces": ["lan"]}, "igmp": {"upstream": "wan2", "downstream": ["lan"]}}
+    fw = {"rules": [rule()]}
+    c = chains(fw, packages=["upnp", "igmp"], routing=routing)
+    at = c["forward"].index('iifname { "wan0", "wan1" } oifname { "lan0" } ct status dnat ct mark & 0x1000000 != 0 accept')
+    assert c["forward"][at + 1:] == [
+        'iifname { "wan1" } oifname { "lan0" } ip daddr 224.0.0.0/4 ip daddr != { 224.0.0.0/24, 239.255.255.250 } meta l4proto udp accept',
+        *chains(fw)["forward"][-(len(c["forward"]) - at - 2):]]
+    assert "r_x" in c["forward"][at - 1]                    # the user's rules come first
+    off = chains(fw, routing=routing)["text"] + chains(fw, packages=["upnp", "igmp"])["text"]
+    assert "0x1000000" not in off and "224.0.0.0/4" not in off
+    # Whoever else writes the connection mark keeps the bit.
+    marks = [x for name in c if name != "text" for x in c[name] if "ct mark set" in x]
+    assert marks and all("ct mark & 0xfffff000 |" in x for x in marks)
+
+
 def test_service_inputs(monkeypatch):
     def serve(*items):
         monkeypatch.setattr(Config, "service_inputs", lambda self: list(items))
