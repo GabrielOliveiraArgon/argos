@@ -37,6 +37,7 @@ echo "from .modules.fake import Fake; module = Fake('logs')" > "$tmp/argos/logs.
 echo "async def run(ctx): pass
 def snapshot(ctx): return {}" > "$tmp/argos/metrics.py"
 for m in packages updater; do printf 'import fastapi\ndef router(e, c): return fastapi.APIRouter()\n' > "$tmp/argos/$m.py"; done
+echo "def check_kernel(cfg): pass" > "$tmp/argos/setup_cli.py"
 echo "def build(a): raise ValueError('x')" > "$tmp/argos/wizard.py"
 echo "import fastapi
 def router(e, c): return fastapi.APIRouter()
@@ -98,7 +99,7 @@ is "no session, no configuration" "$(t anon)" 401
 is "plain HTTP is not served" "$(t http)" 000
 is "TLS 1.1 refused" "$(t tls11)" refused
 is "key and configuration readable by root only" "$(t key)" "600 600"
-is "login" "$(t login)" '{ok:true}'
+is "login" "$(t login)" '{setup_needed:false,user:chefe,role:admin,version:$(sed -n 's/^__version__ = "\(.*\)"/\1/p' argos/__init__.py)}'
 is "failure in the last module puts every table back" "$(t broken)" "code:failed 8443 8443 8443"
 is "new port served beside the old one until confirmed" "$(t apply)" "revision:3 9443 200200"
 is "confirm" "$(t confirm)" '{revision:3}'

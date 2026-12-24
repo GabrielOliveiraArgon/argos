@@ -49,6 +49,14 @@ def writable(ctx):
     return (False, "faça as alterações em fw-b") if ctx.state.get("ha_role") == "backup" else (True, "")
 
 
+def second(answers, engine):
+    second.asked = answers
+    if answers["join"]["token"] != "PAR":
+        raise RuntimeError("Código de pareamento incorreto.")
+    engine.set_node("b")
+    engine.apply(config("par"), "setup", "", revision=7, confirm=False)
+
+
 def build(answers):
     if answers.get("bad"):
         raise ValueError("resposta ruim")
@@ -66,7 +74,8 @@ def s(tmp_path, monkeypatch):
     web.mkdir()
     (web / "index.html").write_text("<p>argos")
     app = api.create_app(engine, ctx, metrics=SimpleNamespace(snapshot=lambda c: {"cpu_pct": 1.0, "dns": {"queries_24h": 3}}),
-                         wizard=SimpleNamespace(build=build), sync=SimpleNamespace(router=sync_router, writable=writable), web=web)
+                         wizard=SimpleNamespace(build=build),
+                         setup_cli=SimpleNamespace(check_kernel=lambda c: None, install_second=second), sync=SimpleNamespace(router=sync_router, writable=writable), web=web)
 
     def client(user=None):
         c = TestClient(app, base_url="https://argos", raise_server_exceptions=False)
@@ -249,12 +258,32 @@ def test_first_access(s, monkeypatch):
     assert c.post("/api/setup/preview", json={"token": "abc", "answers": {}}, headers=X).json()["ok"] is False
     assert c.post("/api/setup", json={**body, "password": "123"}, headers=X).status_code == 422
     assert c.post("/api/setup", json={**body, "answers": None}, headers=X).status_code == 422
-    assert c.post("/api/setup", json=body, headers=X).json() == {"revision": 1}
+    r = c.post("/api/setup", json=body, headers=X).json()
+    assert (r["setup_needed"], r["user"], r["role"]) == (False, "chefe", "admin") and c.get("/api/config").status_code == 200
     assert s.ctx.node == s.engine.node == "b" and not token.exists()
     token.write_text("abc")
     assert c.post("/api/setup", json=body, headers=X).status_code == 409
     assert c.get("/api/system/devices", headers={"X-Argos-Token": "abc"}).status_code == 409
     assert c.post("/api/login", json={"username": "chefe", "password": PW}, headers=X).status_code == 200
+
+
+def test_second_firewall(s):
+    c, token = s.client(), s.engine.etc / "setup.token"
+    token.write_text("abc")
+    answers = {"node": "b", "lan": {"device": "lan0"}, "sync": {"device": "sync0"}, "pair": {"address": "172.31.255.1", "token": "PAR"}}
+
+    def go(pair, code="abc"):
+        return c.post("/api/setup", json={"token": code, "answers": {**answers, "pair": pair}}, headers=X)
+    good = answers["pair"]
+    assert go(good, code="PAR").status_code == 403    # the pairing code does not replace the installer's
+    r = go({**good, "token": "x"})
+    assert r.status_code == 422 and "incorreto" in r.json()["error"]["message"] and token.exists()
+    for bad in ({"address": "x", "token": "PAR"}, {"token": "PAR"}, 3):
+        assert go(bad).status_code == 422
+    assert go(good).json()["user"] is None
+    assert second.asked == {"sync": {"device": "sync0", "address": "172.31.255.2/30"}, "join": {"address": "172.31.255.1", "token": "PAR"}}
+    assert s.ctx.node == "b" and s.engine.current()[0] == 7 and not token.exists()
+    s.client("admin")
 
 
 def test_first_access_that_fails_half_way_unloads(s):

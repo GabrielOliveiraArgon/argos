@@ -100,7 +100,7 @@ async def supervise(name: str, run, ctx: Context) -> None:
 
 
 async def daemon() -> None:
-    from . import metrics, sync, wizard
+    from . import metrics, setup_cli, sync, wizard
     from .api import create_app
     from .contracts import VAR
     from .store import Store
@@ -113,7 +113,7 @@ async def daemon() -> None:
     engine = Engine(load_modules(), store)
     ctx = Context(node=engine.node, get_config=engine.running_config, store=store)
     optional = [p for p in map(load_part, ("argos.packages", "argos.updater")) if p]
-    app = create_app(engine, ctx, metrics=metrics, wizard=wizard, sync=sync, routers=optional,
+    app = create_app(engine, ctx, metrics=metrics, wizard=wizard, setup_cli=setup_cli, sync=sync, routers=optional,
                      web=Path(__file__).parent.parent / "web")
     web = Web(app, ensure_tls(engine.etc), store)
     await loop.run_in_executor(None, engine.start)   # before the web: an apply must not race with it

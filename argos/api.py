@@ -151,8 +151,8 @@ class PreviewIn(B):
 
 class SetupIn(B):
     token: str = Field(..., max_length=200)
-    username: str = Field(..., max_length=64)
-    password: str = Field(..., max_length=200)
+    username: str = Field("", max_length=64)         # not asked on the second firewall: users come from the first
+    password: str = Field("", max_length=200)
     answers: Optional[Dict[str, Any]] = None         # None: the terminal wizard already made the configuration
 
 
@@ -322,7 +322,7 @@ def services() -> Dict[str, str]:
 
 
 # ---------- application ----------
-def create_app(engine: Engine, ctx: Context, *, metrics, wizard, sync, routers=(), web: Optional[Path] = None) -> FastAPI:
+def create_app(engine: Engine, ctx: Context, *, metrics, wizard, setup_cli, sync, routers=(), web: Optional[Path] = None) -> FastAPI:
     app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)
     auth = Auth(lambda: engine.current()[1], engine.etc / "setup.token")
     hub, store = Hub(), ctx.store
@@ -380,11 +380,18 @@ def create_app(engine: Engine, ctx: Context, *, metrics, wizard, sync, routers=(
         return {"revision": n, "confirm_by": (engine.pending() or {}).get("expires_at")}
 
     # ----- session -----
-    @app.get("/api/session")
-    def session(request: Request):
-        user = request.scope["argos_user"]
+    def describe(user) -> Dict[str, Any]:
         return {"setup_needed": auth.setup_needed(), "user": user and user[0], "role": user and user[1],
                 "version": __version__}
+
+    def signed_in(token: str) -> JSONResponse:
+        r = JSONResponse(describe(auth.user(token)))
+        r.set_cookie(COOKIE, token, max_age=SESSION_S, secure=True, httponly=True, samesite="strict")
+        return r
+
+    @app.get("/api/session")
+    def session(request: Request):
+        return describe(request.scope["argos_user"])
 
     @app.post("/api/login")
     def login(x: LoginIn, request: Request):
@@ -396,9 +403,7 @@ def create_app(engine: Engine, ctx: Context, *, metrics, wizard, sync, routers=(
                 store.event("warn", "auth", f"Tentativa de acesso recusada, vinda de {ip}")
             raise
         store.event("info", "auth", f"{x.username} entrou, vindo de {ip}")
-        r = JSONResponse({"ok": True})
-        r.set_cookie(COOKIE, token, max_age=SESSION_S, secure=True, httponly=True, samesite="strict")
-        return r
+        return signed_in(token)
 
     @app.post("/api/logout")
     def logout(request: Request):
@@ -424,9 +429,30 @@ def create_app(engine: Engine, ctx: Context, *, metrics, wizard, sync, routers=(
         except ApplyError as e:
             return {"ok": False, "errors": e.errors, "config": None}
 
+    def join(answers: Dict[str, Any]) -> None:
+        """Second firewall: the same code the terminal wizard runs, with this end of the SYNC cable worked out."""
+        try:
+            pair, link = answers["pair"], answers["sync"]
+            peer = ipaddress.ip_interface(f"{ipaddress.IPv4Address(pair['address'])}/30")
+            mine = next(h for h in peer.network.hosts() if h != peer.ip)
+            setup_cli.install_second({"sync": {"device": str(link["device"]), "address": link.get("address") or f"{mine}/30"},
+                                      "join": {"address": str(peer.ip), "token": str(pair["token"])}}, engine)
+        except (KeyError, TypeError, AttributeError):
+            raise ApplyError([{"path": "answers.pair", "message": "informe a porta SYNC, o IP do primeiro firewall e o código"}])
+        except (ValueError, RuntimeError) as e:
+            raise ApplyError(explain(e))
+        except (OSError, subprocess.SubprocessError) as e:
+            log.warning("join: %s", e)
+            raise ApplyError([{"path": "answers.sync", "message": "não foi possível preparar a porta SYNC"}])
+        ctx.node = engine.node
+
     @app.post("/api/setup")
     def setup(x: SetupIn, request: Request):
         auth.check_setup(request.client.host, x.token)
+        if x.answers and x.answers.get("pair"):
+            join(x.answers)
+            auth.finish_setup()
+            return describe(None)
         rev, cfg, _ = engine.current()
         if x.answers is not None:
             cfg = build(x.answers)
@@ -436,15 +462,16 @@ def create_app(engine: Engine, ctx: Context, *, metrics, wizard, sync, routers=(
         try:
             doc["system"]["users"] = [{"username": x.username, "password_hash": hash_password(x.password), "role": "admin"}]
             cfg = Config.parse_obj(doc)
+            setup_cli.check_kernel(cfg)
             if x.answers and "node" in x.answers:
                 engine.set_node(x.answers["node"])
                 ctx.node = engine.node
-        except ValueError as e:
+        except (ValueError, RuntimeError) as e:
             raise ApplyError(explain(e))
         # Not a timed change: the address of this very page may move with it.
-        n = engine.apply(cfg, x.username, "Primeiro acesso", confirm=False, base=rev)
+        engine.apply(cfg, x.username, "Primeiro acesso", confirm=False, base=rev)
         auth.finish_setup()
-        return {"revision": n}
+        return signed_in(auth.login(request.client.host, x.username, x.password))
 
     # ----- configuration -----
     @app.get("/api/config")

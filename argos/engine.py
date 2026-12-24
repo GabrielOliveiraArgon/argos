@@ -90,8 +90,10 @@ _PT = {
     "value_error.str.regex": "formato inválido",
     "value_error.const": "opção inválida",
 }
-_WHO = [(r"^interface ", "interface "), (r"^load balancer ", "balanceador "), (r"^gateway ", "link "), (r"^rule ", "regra "),
-        (r"^DNS policy ", "política de DNS ")]
+_NOUNS = {"rule": "regra", "gateway": "link", "route": "rota", "load balancer": "balanceador", "blocklist": "lista de bloqueio",
+          "DNS policy": "política de DNS", "DNS record": "registro de DNS", "port forward": "redirecionamento de porta",
+          "outbound NAT": "NAT de saída", "virtual IP": "IP virtual", "DHCP scope": "faixa de DHCP"}
+_NOUN = re.compile(rf"(^|\(|por |a )({'|'.join(_NOUNS)})(?=[ )])")
 _MODEL = [(re.compile(a), b) for a, b in (
     (r"invalid domain(?:: (.*))?", r"domínio inválido: \1"),
     (r"invalid address: (.*)", r"endereço inválido: \1"),
@@ -118,8 +120,8 @@ _MODEL = [(re.compile(a), b) for a, b in (
     (r"the panel or SSH port is already used by another ARGOS service", "a porta do painel ou do SSH já é usada por outro serviço do ARGOS"),
     (r"(.+): port (\S+) is already used by (.+)", r"\1: a porta \2 já é usada por \3"),
     (r"(.+): network (\S+) overlaps (.+)", r"\1: a rede \2 se sobrepõe a \3"),
-    (r"duplicate (.+) id: (.+)", r"id repetido (\1): \2"),
-    (r"(.+): unknown (.+)", r"\1: não existe \2"),
+    (r"duplicate (.+) id: \[?(.+?)\]?", r"id repetido (\1): \2"),
+    (r"(.+): unknown \[?(.+?)\]?", r"\1: não existe \2"),
     (r"VPN interfaces are created by the VPN section", "interfaces de VPN são criadas na seção VPN"),
     (r"a device is used twice .*", "uma porta de rede é usada duas vezes (interfaces, membros de bridge ou bond, VPNs)"),
     (r'a DNS policy with id "default" is required', 'é preciso manter a política de DNS "default"'),
@@ -134,10 +136,7 @@ def _portuguese(text: str) -> str:
     for pattern, pt in _MODEL:
         m = pattern.fullmatch(text)
         if m:
-            text = m.expand(pt)
-            for a, b in _WHO:
-                text = re.sub(a, b, text)
-            return text
+            return _NOUN.sub(lambda n: n[1] + _NOUNS[n[2]], m.expand(pt))
     return f"valor inválido: {text}"
 
 

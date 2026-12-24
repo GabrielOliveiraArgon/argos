@@ -308,7 +308,8 @@ def test_every_model_message_is_translated():
                          "".join(v.value if isinstance(v, ast.Constant) else "X" for v in a.values))
     assert len(texts) > 30
     assert [t for t in texts if eng._portuguese(t).startswith("valor inválido")] == []
-    assert eng._portuguese("rule r1: unknown ['x']") == "regra r1: não existe ['x']"
+    assert eng._portuguese("rule r1: unknown ['x']") == "regra r1: não existe 'x'"
+    assert eng._portuguese("duplicate rule id: ['x']") == "id repetido (regra): 'x'"
 
 
 def test_explain_is_portuguese():
