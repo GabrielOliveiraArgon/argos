@@ -107,8 +107,8 @@ Based on the design in the project files (`controle-dispositivos/projeto.md`); t
   writes one verdict per device. On block or pause, also drop its connections (conntrack), both ways.
 - Group of a device: the DNS policy whose `clients` cover its address, most specific first. To move a device to a group the panel gives it a
   DHCP reservation and puts that address in the policy. An unknown address falls in "default".
-- Speed: qos owns the HTB classes. Device n (1-based index in cfg.devices.known, disabled ones included) has class minor 0x1000 + n, download on
-  the inside interfaces and upload on the WANs, with its effective limits; devices sets `meta priority` from that number. n fits: 5000 at most.
+- Speed: qos owns the HTB classes. Device n (1-based index in cfg.devices.known, disabled ones included) has class minor 0x1000 + n, with its effective
+  limits. devices sets `meta priority` for the download only; qos limits the upload itself. n fits: 5000 at most.
 - Usage: counters per MAC and address, added by difference; hour, day and month in the store, with the node in the key. Each node keeps its
   own detail and shares only the totals per device and period (`shared/usage-<node>.json`), so quotas survive a failover.
 - Sites per device come from the DNS query log, open connections from conntrack, live
@@ -123,6 +123,10 @@ Based on the design in the project files (`controle-dispositivos/projeto.md`); t
 - Notices: device.new, device.mac_conflict, device.behind_router, device.quota_80, device.quota_reached, device.upload_anomaly.
 - Lessons already tested: `nft reset set` fails on 1.0.6; the TTL test only works in prerouting; reloading the table zeroes the counters, so
   read them first. Not tested yet: IPv6 traffic, failover, the input chain, kernel 6.1.
+
+## Bandwidth (qos)
+- Owns `table inet argos_qos`, the virtual ports `argosup` and `argosd<n>`, and clsact on the WANs and inside interfaces: no other module uses
+  clsact there. The upload ceiling reads the firewall's ct mark 0x100+n, so there are at most 255 gateways.
 
 ## Shared live state
 - `/var/lib/argos/shared/*.json`: live state that is not configuration and must survive a failover (pauses, usage totals). Written atomically,
