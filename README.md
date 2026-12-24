@@ -40,9 +40,9 @@ As placas precisam ter os mesmos nomes nas duas máquinas.
 
 ## Atualizar
 
-A linha de instalação não atualiza uma máquina já configurada, porque não confere a assinatura da versão.
-Com os arquivos da versão nova na máquina, use `sudo bash install.sh --source CAMINHO`. A configuração e os
-registros não são alterados. Se a versão nova não responder, a anterior volta sozinha.
+O ARGOS se atualiza sozinho quando sai uma versão nova; dá para desligar isso no painel. Para procurar na
+hora, rode de novo a linha de instalação. Só entram versões com a assinatura conferida. A configuração e os
+registros não são alterados e, se a versão nova não responder, a anterior volta sozinha.
 
 ## Remover
 

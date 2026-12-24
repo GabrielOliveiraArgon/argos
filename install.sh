@@ -1,10 +1,10 @@
 #!/bin/bash
-# ARGOS installer for Debian 12:
+# ARGOS installer for Debian 12. On a machine that has it, looks for a newer signed version:
 #   curl -fsSL https://raw.githubusercontent.com/GabrielOliveiraArgon/argos/main/install.sh | sudo bash
 #
 # Options (after "bash -s --"):
 #   --answers FILE   answers in JSON, no questions
-#   --source PATH    local directory or .tar.gz instead of GitHub; the only way to update with this script
+#   --source PATH    local directory or .tar.gz instead of GitHub, trusted as it is
 #   --ref NAME       branch or tag to download (default: main)
 #   --uninstall      remove ARGOS and keep its configuration
 #   --purge          with --uninstall, delete configuration and logs too
@@ -20,7 +20,7 @@ RESOLV_OLD=/etc/resolv.conf.before-argos
 APPARMOR=/etc/apparmor.d/local/usr.sbin.unbound
 PACKAGES="nftables unbound dns-root-data keepalived conntrackd conntrack dnsmasq-base ulogd2 ulogd2-json
 python3-fastapi python3-uvicorn python3-pydantic python3-httpx python3-cryptography python3-ldap3 iproute2 iputils-ping iputils-arping
-traceroute bind9-dnsutils tcpdump ethtool ppp curl ca-certificates openssl"
+traceroute bind9-dnsutils tcpdump ethtool ppp curl ca-certificates openssl openssh-client"
 # ARGOS runs these programs with its own units. Debian's nftables.service flushes every rule when it stops.
 DISTRO_UNITS="nftables unbound unbound-resolvconf keepalived conntrackd ulogd2"
 
@@ -205,7 +205,8 @@ main() {
     if [ -n "$source" ] && [ ! -e "$source" ]; then die "Não encontrei $source."; fi
     # The updater checks the release's signature; a plain download does not.
     if [ -e /etc/argos/config.json ] && [ -z "$source" ]; then
-        die "O ARGOS já está instalado nesta máquina. Por segurança, esta linha não atualiza: ela não confere a assinatura da versão. Nada foi alterado."
+        say "O ARGOS já está instalado. Procurando uma versão nova assinada"
+        PYTHONPATH=$DEST/current exec /usr/bin/python3 -P -m argos.updater now
     fi
 
     WORK=$(mktemp -d)
