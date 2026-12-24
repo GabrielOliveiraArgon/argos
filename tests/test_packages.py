@@ -13,6 +13,9 @@ from argos.engine import ApplyError
 from argos.model import Config, PackageId
 
 
+REAL_INSTALL = pk.apt_install
+
+
 class Engine:
     def __init__(self, *wanted):
         self.cfg, self.rev, self.started, self.waiting, self.refuse = Config(packages=wanted), 1, 0, None, []
@@ -76,7 +79,7 @@ def finished(c, r):
 def test_catalog_matches_the_model():
     assert list(pk.CATALOG) == list(get_args(PackageId))
     for p in pk.CATALOG.values():
-        assert set(p) - {"backports"} == {"id", "name", "description", "debs", "units", "memory_mb"}
+        assert set(p) - {"backports", "unavailable"} == {"id", "name", "description", "debs", "units", "memory_mb"}
         assert not any(u.startswith("argos") for u in p["units"])
 
 
@@ -95,11 +98,11 @@ def test_install_and_remove_keep_the_settings(s):
 def test_failed_apt_changes_nothing(s):
     c = s.client(Engine())
     s.fail = True
-    job = finished(c, c.post("/api/packages/ids/install"))
+    job = finished(c, c.post("/api/packages/frr/install"))
     assert (job["state"], job["error"]) == ("failed", "sem internet") and s.engine.rev == 1
     assert s.log[0][:2] == ("error", "audit") and "maria" in s.log[0][2]
     s.fail = False                                   # and the next try is not locked out
-    assert finished(c, c.post("/api/packages/ids/install"))["state"] == "done"
+    assert finished(c, c.post("/api/packages/frr/install"))["state"] == "done"
 
 
 def test_waits_for_another_change_but_not_for_an_invalid_one(s):
@@ -167,7 +170,39 @@ def test_debian_units_are_masked_before_apt(monkeypatch):
     assert calls[-1][-3:] == ["install", "--", "avahi-daemon"] and "--no-remove" in calls[-1]
 
 
-def test_only_the_marked_packages_come_from_backports(monkeypatch, tmp_path):
+def test_unavailable_package_is_never_installed(s, monkeypatch):
+    calls = []
+    monkeypatch.undo()
+    monkeypatch.setattr(sync, "writable", lambda ctx: (True, ""))
+    monkeypatch.setattr(pk, "missing", lambda i: [])                     # even with its Debian packages already here
+    monkeypatch.setattr(pk.subprocess, "run", lambda cmd, **k: calls.append(cmd))
+    c = s.client(Engine("ids"))                                          # from a restored backup
+    r = c.post("/api/packages/ids/install")
+    assert r.status_code == 409 and "correções de segurança" in r.json()["detail"]
+    assert not pk.ready("ids") and not pk.needs_backports(["ids"])
+    with pytest.raises(RuntimeError, match="correções de segurança"):
+        pk.apt_install("ids")
+    assert calls == []
+    row = next(p for p in c.get("/api/packages").json() if p["id"] == "ids")
+    assert row["unavailable"] and row["installed"] and not row["ready"]
+
+
+def test_unavailable_package_in_the_document_reports_once_and_can_be_removed(s, monkeypatch):
+    c = s.client(Engine("ids"))
+    monkeypatch.setattr(pk, "apt_install", REAL_INSTALL)
+    pk.service.reconcile()
+    pk.service.reconcile()
+    assert len(s.log) == 1 and "correções de segurança" in pk.service.failed["ids"] and not pk.SOURCE.exists()
+    assert finished(c, c.post("/api/packages/ids/remove"))["state"] == "done" and s.engine.cfg.packages == []
+
+
+@pytest.fixture
+def available(monkeypatch):
+    """The catalog as it would be on a Debian whose backports have a supported version."""
+    monkeypatch.setitem(pk.CATALOG, "ids", {k: v for k, v in pk.CATALOG["ids"].items() if k != "unavailable"})
+
+
+def test_only_the_marked_packages_come_from_backports(available, monkeypatch, tmp_path):
     calls = []
     monkeypatch.setattr(pk, "SOURCE", tmp_path / "x.list")
     monkeypatch.setattr(pk.subprocess, "run", lambda cmd, **k: calls.append((cmd, pk.SOURCE.exists())))
@@ -179,7 +214,7 @@ def test_only_the_marked_packages_come_from_backports(monkeypatch, tmp_path):
     assert [i for i in pk.CATALOG if pk.needs_backports([i])] == ["ids"]
 
 
-def test_backports_stay_only_while_a_package_needs_them(s, monkeypatch):
+def test_backports_stay_only_while_a_package_needs_them(available, s, monkeypatch):
     c = s.client(Engine("snmp"))
     pk.service.reconcile()
     assert not pk.SOURCE.exists()

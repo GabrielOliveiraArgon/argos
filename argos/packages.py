@@ -5,6 +5,7 @@ second firewall, a restored backup or a new version with other needs all catch u
 `units` in the catalog are Debian's own: masked before apt runs, because ARGOS starts those programs itself.
 `backports` names what Debian 12 only has in its backports, dependencies included. Each one is asked for by name and
 release: `apt-get -t` would also move other libraries of the system to that origin.
+`unavailable` says why a package may not be installed on this Debian. One that is already here counts as missing.
 """
 import asyncio
 import functools
@@ -60,7 +61,7 @@ def missing(id_: str) -> List[str]:
 
 def ready(id_: str) -> bool:
     """Are its Debian packages here? Cheap: modules ask on every render."""
-    return not missing(id_)
+    return not CATALOG[id_].get("unavailable") and not missing(id_)
 
 
 def busy() -> bool:
@@ -71,6 +72,8 @@ def busy() -> bool:
 
 def apt_install(id_: str) -> None:
     """In its own unit: outside the daemon's sandbox, and a restart of the daemon does not cut dpkg short."""
+    if CATALOG[id_].get("unavailable"):              # a restored backup may ask for it
+        raise RuntimeError(CATALOG[id_]["unavailable"])
     root = Path(__file__).resolve().parent.parent
     r = subprocess.run(["systemd-run", "--quiet", "--wait", "--pipe", "--collect", f"--unit={UNIT}", "-E", f"PYTHONPATH={root}",
                         "-E", "DEBIAN_FRONTEND=noninteractive", "-E", "LC_ALL=C.UTF-8",
@@ -83,7 +86,7 @@ def apt_install(id_: str) -> None:
 
 
 def needs_backports(ids: Iterable[str]) -> bool:
-    return any(CATALOG[i].get("backports") for i in ids)
+    return any(CATALOG[i].get("backports") and not CATALOG[i].get("unavailable") for i in ids)
 
 
 def use_backports(on: bool) -> None:
@@ -120,7 +123,8 @@ class Packages:
         cfg = self.engine.current()[1]
         running = {j["package"]: j["id"] for j in self.jobs.values() if j["state"] == "running"}
         return [{"id": id_, "name": p["name"], "description": p["description"], "memory_mb": p["memory_mb"],
-                 "installed": id_ in cfg.packages, "ready": ready(id_), "job": running.get(id_), "error": self.failed.get(id_)}
+                 "installed": id_ in cfg.packages, "ready": ready(id_), "job": running.get(id_), "error": self.failed.get(id_),
+                 "unavailable": p.get("unavailable")}
                 for id_, p in CATALOG.items()]
 
     def start(self, id_: str, action: str, user: str) -> Dict[str, Any]:
@@ -233,6 +237,8 @@ def router(engine: Any, ctx: Any) -> APIRouter:
         from . import sync
         if id_ not in CATALOG:
             raise HTTPException(404, "pacote não encontrado")
+        if action == "install" and CATALOG[id_].get("unavailable"):
+            raise HTTPException(409, CATALOG[id_]["unavailable"])
         ok, reason = sync.writable(ctx)
         if not ok:
             raise HTTPException(409, reason)

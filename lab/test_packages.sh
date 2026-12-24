@@ -111,11 +111,8 @@ if fw 1 "curl -fsS -o /dev/null --max-time 20 http://deb.debian.org/debian/dists
     for p in snmp mdns nrpe; do check "instala o pacote $p" job "$p" install; done
     check "serviços do Debian não sobem sozinhos" fw 1 "for u in snmpd avahi-daemon avahi-daemon.socket nagios-nrpe-server; do test \$(systemctl is-enabled \$u) = masked && ! systemctl is-active \$u || exit 1; done"
     check "remove um pacote e guarda o resto" job mdns remove
-    check "instala a detecção de intrusão" job ids install
-    check "do backports vêm só o suricata e a libhtp2" fw 1 "suricata -V && dpkg-query -W -f='\${Package} \${Version}\n' | grep bpo | tee /dev/stderr | cut -d' ' -f1 | sort | tr '\n' ' ' | grep -qx 'libhtp2 suricata ' && test \$(systemctl is-enabled suricata) = masked"
-    check "o backports fica num arquivo do ARGOS" fw 1 "grep -rlE '^[^#]*backports' /etc/apt | tee /dev/stderr | grep -qx /etc/apt/sources.list.d/argos-backports.list"
-    check "remove a detecção de intrusão" job ids remove
-    check "e o backports sai junto" within 60 fw 1 "! test -e /etc/apt/sources.list.d/argos-backports.list && apt-get -q update"
+    no_ids() { ! api 1 POST packages/ids/install && api 1 POST packages/ids/install | grep "correções de segurança" && fw 1 "! grep -rE '^[^#]*backports' /etc/apt && ! dpkg -s suricata"; }
+    check "recusa a detecção de intrusão no Debian 12" no_ids
     check "a configuração tem os pacotes certos" is 1 config 'd["config"]["packages"]' "['nrpe', 'snmp']"
 else
     echo "FAIL pacotes: sem internet no laboratório, nada foi testado"; FAILS=$((FAILS + 1))
