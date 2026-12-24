@@ -255,7 +255,7 @@ is "extra client network" "$(lab ssh "$N" isp "dig +time=2 +tries=1 +short -b 19
 is "log without client addresses" "$(lab ssh "$N" fw1 "sleep 1; grep -c . /tmp/rows; grep -c 192.168.50 /tmp/rows")" "[1-9]*?0"
 
 echo "--- only what is allowed"
-base ',"danger_domains":["golpe.gov.br"]' | sed 's/"name":"Bad",/"name":"Bad","beats_allowed":true,/; s/"clients":\["192.168.50.5"\],/&"default_action":"deny","allowed_domains":["gov.br","example.org","www.google.com","orgao.example.net"],/' | put
+base ',"danger_domains":["golpe.gov.br"]' | sed 's/"name":"Bad",/"name":"Bad","beats_allowed":true,/; s/"clients":\["192.168.50.5"\],/&"default_action":"deny","allowed_domains":["gov.br","example.org","www.google.com","orgao.example.net"],/; s/^{/{"devices":{"unrecorded_policies":["balcao"]},/' | put
 apply; daemon; wait_for 's["dns"]["domains_blocked"]==3 and not s["dns"]["updating"]'
 asks <<EOF
 allowed domain | 192.168.50.5 | www.receita.gov.br | A | NOERROR 203.0.113.80
@@ -269,6 +269,7 @@ own record | 192.168.50.5 | servidor.lan | A | NOERROR 192.168.50.7
 danger name in the default group | $D | golpe.gov.br | A | NXDOMAIN
 the default group stays open | $D | www.example.com | A | NOERROR 203.0.113.80
 EOF
+is "a group that is not recorded" "$(lab ssh "$N" fw1 "sleep 1; grep -c '\"default\"' /tmp/rows; grep -c '\"balcao\"' /tmp/rows")" "[1-9]*?0"
 
 echo "--- 200 thousand domains"
 BIG=',{"id":"big","name":"Big","url":"http://10.10.1.1/big.txt"}'; BIGID=',"big"'

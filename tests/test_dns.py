@@ -206,6 +206,9 @@ def test_log_line():
     assert m.row(line.format("ok.com.", "SERVFAIL", 0))["reason"] == "servfail"
     m.cfg = config(anonymize_clients=True)
     assert m.row(line.format("ok.com.", "NOERROR", 0))["client"] == ""
+    m.cfg = Config(**{**config(**DNS).dict(), "devices": {"unrecorded_policies": ["strict"]}})
+    assert m.row(line.format("ok.com.", "NOERROR", 0))
+    assert m.row(line.replace("50.200", "50.5").format("ok.com.", "NOERROR", 0)) is None
     assert m.row("[1] unbound[1:0] info: start of service") is None
 
 

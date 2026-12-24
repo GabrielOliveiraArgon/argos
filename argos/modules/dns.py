@@ -531,6 +531,8 @@ class DnsModule:
         if name == MARKER:
             return None
         status, reason, policy = self.check_domain(name, client).values()
+        if self.cfg and policy in self.cfg.devices.unrecorded_policies:
+            return None
         if status == "allowed":
             if rcode not in ("NOERROR", "NXDOMAIN"):
                 status, reason = "error", rcode.lower()
