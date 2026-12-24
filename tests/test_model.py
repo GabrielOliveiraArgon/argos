@@ -249,14 +249,6 @@ def test_automatic_ipv6():
             make(*ifs, gateways=gws)
 
 
-@pytest.mark.no_vpn
-def test_this_version_refuses_vpn():
-    for p in ("wireguard", "openvpn", "ipsec"):
-        with pytest.raises(ValueError, match="no VPN yet"):
-            Config(packages=[p])
-    assert Config(packages=["qos"])
-
-
 def test_locked_policies():
     def make(*ps, port=8443):
         return Config(dns=dict(policies=[dict(id="default", name="Todos"), *ps]), system=dict(web_port=port))

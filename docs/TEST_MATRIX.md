@@ -26,4 +26,5 @@
 | 23 | a real PPPoE link; automatic IPv6 with a delegated prefix, prefix change | traffic flows and fails over; nothing enters from outside |
 | 24 | rows older than `sites_days`, `log_retention_days` and `audit_retention_days`, with a flood of other rows | the client leaves the DNS log, old rows go, audit stays |
 | 25 | devices with the real firewall and qos: block, pause, quota, speed limit in both directions, across a failover | holds on both nodes, usage is not counted twice |
-| 26 | a backup or document that asks for VPN or ids | VPN refused with a clear text, no port open; ids never installed |
+| 26 | a backup or document that asks for ids | refused or ignored with a clear text, never installed |
+| 27 | VPN: a phone (WireGuard and OpenVPN), office to office (IPsec), a link imported from a client file, outbound NAT on vpn_<id> | traffic flows, returns after a WAN failover and a node switch; the far side sees the right address |

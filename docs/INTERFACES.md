@@ -42,7 +42,7 @@ Complements ARCHITECTURE.md and wins where they differ. Only the integrator edit
 - A new block only counts for new connections; pausing or blocking a device also cuts the open ones.
 - Counters and per-source limits go back to zero when the rules are reloaded.
 - A rule that ties a computer to an IPv4 gateway does not tie its IPv6, which follows the default route.
-- This version does not detect or block intrusions by inspecting traffic, and has no VPN (docs/VPN.md).
+- This version does not detect or block intrusions by inspecting traffic.
 - The recursive DNS mode with DNSSEC needs TCP 53 open to the internet at the provider; without it the network has no DNS. Not tested here.
 - No FTP helper. Passive FTP from inside works like any other connection; active FTP and an FTP server behind a port forward need their own rules.
 
@@ -189,6 +189,9 @@ Based on the design in the project files (`controle-dispositivos/projeto.md`); t
   updates, with the address of the gateway in use, again after a failover.
 - `vpn.openvpn_links` (vpn, device oc_<id>, interface vpn_<id>): ARGOS as client of a remote server. Runs on the active node, ignores pushed
   routes (`networks` says what goes through), reconnects after a WAN failover. Nothing enters from it without a rule or service_inputs.
+  The person who runs the remote server hands over a client file (.ovpn with the certificates inside). `POST /api/vpn/links/import {file}` (admin)
+  turns it into the fields of a link and shows them for review; nothing is applied by itself. Only the options ARGOS knows are taken, by name;
+  scripts, plugins, management and any other directive are listed as ignored and never reach a file. No secret goes to the log or the answer.
   From pfSense, decide by the client's `compression` field, not by allow_compression: LZO (any comp-lzo variant) is `legacy_lzo: true`; empty or
   "none" is false; lz4 or anything else is false with a note that the link may not work. The wrong value connects and passes nothing.
 
