@@ -116,6 +116,10 @@ check "segundo firewall entra com o código" fw2 "for i in \$(seq 60); do test -
 doc="python3 -c 'import json, hashlib; d = json.load(open(\"/etc/argos/config.json\")); print(d[\"revision\"], hashlib.sha256(json.dumps(d[\"config\"], sort_keys=True).encode()).hexdigest())'"
 check "mesma configuração nos dois" test "$(fw "$doc")" = "$(fw2 "$doc")"
 check "segundo firewall com regras e sem o IP virtual" fw2 "grep '\"b\"' /etc/argos/node.json && $rules | grep -q 'hook forward' && ! ip -4 addr show lan0 | grep '192.168.50.1/'"
+if [ -s "$TMP/out" ] && grep -q '192.168.50.1/' "$TMP/out"; then # who is serving, and since when
+    seen='date; ip -4 addr show lan0; cat /run/argos/ha.state; journalctl -b --no-pager -o short-precise -u argos-keepalived | tail -25; timeout 4 tcpdump -nni lan0 -v proto 112 2>&1 | head -12; nft list table inet argos | grep "l4proto 112"'
+    for n in fw fw2; do echo "== $n"; $n "$seen"; done
+fi
 lab kill "$LABNAME" fw2
 
 fw "systemctl disable argos" >/dev/null 2>&1
