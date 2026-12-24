@@ -167,6 +167,8 @@ systemd-run -q -u t-srv python3 /root/t/server.py 8080 6000 6001 6002
 E
 for vm in fw1 client isp; do lab push "$LAB" "$vm" "$TMP/" /root/t/ || exit 2; done
 on fw1 "mkdir -p /opt/argos" && lab push "$LAB" fw1 argos /opt/argos/ || exit 2
+# Stand-in for the dns module's list while that module is not in the tree.
+[ -f argos/lists.py ] || on fw1 "echo 'data = lambda name: {\"addresses\": [\"1.1.1.1\", \"2620:fe::fe\"]}' >/opt/argos/argos/lists.py" || exit 2
 on isp "bash /root/t/isp.sh" && on client "bash /root/t/client.sh" && on fw1 "bash /root/t/fw.sh" || exit 2
 sleep 1
 

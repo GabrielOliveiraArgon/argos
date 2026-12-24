@@ -191,10 +191,17 @@ def test_gateway_marks():
     assert len(chains()["route_by_rule"]) == 1
 
 
-def test_dns_redirect_and_encrypted_dns():
+def test_dns_redirect_and_encrypted_dns(monkeypatch):
     c = chains()
     assert lines(c["nat_in"], "th dport 53 fib daddr type != local redirect to :53")
     assert lines(c["forward"], "th dport 853")
+    monkeypatch.setattr(firewall, "_doh", lambda: ["1.1.1.1", "2620:fe::fe"])
+    c = chains()
+    assert lines(c["forward"], "th dport 443 ip daddr { 1.1.1.1/32 }") and lines(c["forward"], "th dport 443 ip6 daddr { 2620:fe::fe/128 }")
+    monkeypatch.setattr(firewall, "_nft", Nft())
+    assert firewall.module.status() == {"loaded": True, "warnings": []}
+    monkeypatch.setattr(firewall, "_doh", lambda: [])       # list missing: no broken rule, and a warning
+    assert not lines(chains()["forward"], "th dport 443") and "HTTPS" in firewall.module.status()["warnings"][0]
     c = chains(dns={"enabled": False})
     assert not lines(c["nat_in"], "redirect") and not lines(c["forward"], "853") and not lines(c["input"], "dport 53")
 

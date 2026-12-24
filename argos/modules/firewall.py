@@ -24,20 +24,14 @@ ACTIONS = {"allow": "accept", "drop": "drop"}
 WEEK = 7 * 1440
 FORWARDING = [Path("/proc/sys/net/ipv4/ip_forward"), Path("/proc/sys/net/ipv6/conf/all/forwarding")]
 
-# Used only if the maintained list (argos/data/encrypted_dns.json) cannot be read.
-DOH = ["1.1.1.1", "1.0.0.1", "1.1.1.2", "1.0.0.2", "1.1.1.3", "1.0.0.3", "8.8.8.8", "8.8.4.4",
-       "9.9.9.9", "149.112.112.112", "9.9.9.10", "149.112.112.10", "9.9.9.11", "149.112.112.11",
-       "94.140.14.14", "94.140.15.15", "208.67.222.222", "208.67.220.220",
-       "2606:4700:4700::1111", "2606:4700:4700::1001", "2001:4860:4860::8888", "2001:4860:4860::8844",
-       "2620:fe::fe", "2620:fe::9"]
-
 
 def _doh() -> List[str]:
+    """Known resolvers of DNS over HTTPS; empty when the dns module's list is missing (status() warns)."""
     try:
         from ..lists import data
         return data("encrypted_dns")["addresses"]
     except (ImportError, OSError, KeyError, ValueError):
-        return DOH
+        return []
 
 
 # ---------- values ----------
@@ -547,7 +541,10 @@ class FirewallModule:
 
     def status(self) -> Dict[str, Any]:
         loaded = _nft("list", "chain", "inet", "argos", "input").returncode == 0
-        return {"loaded": loaded, "warnings": [] if loaded else ["As regras de firewall não estão carregadas."]}
+        warnings = [] if loaded else ["As regras de firewall não estão carregadas."]
+        if not _doh():
+            warnings.append("A lista de servidores de DNS criptografado não foi encontrada: o DNS por HTTPS não está sendo bloqueado.")
+        return {"loaded": loaded, "warnings": warnings}
 
 
 module = FirewallModule()
