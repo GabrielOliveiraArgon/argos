@@ -1,8 +1,10 @@
 #!/bin/bash
 # The whole system: installs the pair as a person would and uses it through the panel's API and from a computer behind it.
 #   ARGOS_LAB_DIR=... ARGOS_LAB_LIMIT=3600 lab/lab.py turn int lab/test_all.sh int      PYTHON: interpreter with pycdlib. KEEP=1 leaves it up.
+# PART: 1 (default) installs, uses and cuts cables; 2 is attack, bad luck and load; import brings an invented pfSense backup to a single firewall.
 set -u
-L=${1:?lab name}; ROOT=$(cd "$(dirname "$0")/.." && pwd); T=$(mktemp -d); FAILS=0
+L=${1:?lab name}; ROOT=$(cd "$(dirname "$0")/.." && pwd); T=$(mktemp -d); FAILS=0; PART=${PART:-1}
+[ "$PART" = 2 ] && export ARGOS_LAB_MEM=${ARGOS_LAB_MEM:-1024}
 lab() { "${PYTHON:-python3}" "$ROOT/lab/lab.py" "$@"; }
 finish() { rm -rf "$T"; [ -n "${KEEP:-}" ] || lab down "$L"; }
 trap finish EXIT
@@ -64,6 +66,14 @@ for n in fw1 fw2; do
         apt-get update -q >/root/apt.log 2>&1; DEBIAN_FRONTEND=noninteractive apt-get install -yq --no-install-recommends wireguard-tools qrencode >>/root/apt.log 2>&1; command -v wg >/dev/null"; ok $? "$n: pacotes da VPN baixados"
 done
 wait_install() { fw "$1" 'for i in $(seq 200); do test -e /root/inst.rc && break; sleep 1; done; tail -12 /root/inst.log; exit $(cat /root/inst.rc)'; }
+if [ "$PART" = import ]; then
+    sed -i 's/"ha": {"enabled": true/"ha": {"enabled": false/; s,192.168.50.2/24,192.168.50.1/24,' "$T/push/answers.json"; lab push "$L" fw1 "$T/push/" /root/push/
+    lab ssh "$L" fw1 "systemd-run -q sh -c 'umask 077; bash /root/push/install.sh --source /root/push/argos.tar.gz --answers /root/push/answers.json >/root/inst.log 2>&1'"
+    lab ssh "$L" client 'for i in $(seq 120); do curl -ksf -m 3 -o /dev/null https://192.168.50.1:8443/api/session && exit; sleep 1; done; exit 1'; ok $? "firewall sozinho no ar"
+    phase import
+    isp 'timeout 4 python3 -c "import socket; print(socket.create_connection((\"10.10.1.2\", 8080), 3).recv(50))"' | grep -q "cliente viu 10.10.1.1"; ok $? "o redirecionamento importado funciona de fora"
+    echo "== $FAILS falha(s)"; [ "$FAILS" = 0 ]; exit
+fi
 start=$SECONDS
 lab ssh "$L" fw1 "systemd-run -q sh -c 'umask 077; bash /root/push/install.sh --source /root/push/argos.tar.gz --answers /root/push/answers.json >/root/inst.log 2>&1; echo \$? >/root/inst.rc'"
 wait_install 1 >"$T/out" 2>&1; r=$?; ok $r "instala o firewall 1 com as respostas"; [ $r = 0 ] || { cat "$T/out"; exit 1; }
@@ -79,6 +89,38 @@ d = json.load(o.open(B + "/api/ha/token")); print(d.get("token") or d["code"])
 P')
 lab ssh "$L" fw2 "systemd-run -q sh -c $(printf %q "python3 /root/push/drive.py '2|sync0|172.31.0.2/30||$code' 'cat /root/push/install.sh | bash -s -- --source /root/push/argos.tar.gz' >/root/inst.log 2>&1; echo \$? >/root/inst.rc")"
 wait_install 2 >"$T/out" 2>&1; r=$?; ok $r "o firewall 2 entra com o código"; [ $r = 0 ] || { cat "$T/out"; exit 1; }
+
+if [ "$PART" = 2 ]; then
+    phase role 1 master; phase locked
+    lab kill "$L" fw1; phase role 2 master; phase still_locked "firewall 1 desligado"
+    lab up "$L" fw1 >/dev/null 2>&1; phase role 1 master; phase still_locked "firewall 1 de volta"
+    phase restore; phase hostile; sleep 60
+
+    isp 'tc qdisc add dev wan0 root netem loss 60%'; phase link 10.10.2; isp 'tc qdisc del dev wan0 root'; phase link 10.10.1; phase events caiu
+
+    fw 1 'dd if=/dev/zero of=/var/enche bs=1M 2>/dev/null; dd if=/dev/zero of=/var/enche2 bs=1k 2>/dev/null; df -h /var | tail -1'
+    phase broken "disco cheio"; phase full; fw 1 'rm -f /var/enche /var/enche2'; phase after "disco liberado"
+
+    fw 1 'date -s "-400 days"'; phase broken "relógio 400 dias atrasado"
+    fw 1 'date -s "+800 days"'; phase broken "relógio 400 dias adiantado"
+    fw 1 'date -s "-400 days"'; phase after "relógio certo"
+
+    names=$(isp 'tr "\0" " " </proc/$(systemctl show -P MainPID names)/cmdline')
+    isp 'systemctl stop names'; phase broken "DNS do provedor fora"
+    isp "systemd-run -q --unit=names2 $names"; phase after "DNS de volta"
+
+    isp 'ip addr add 203.0.113.82/32 dev lo; mkdir -p /srv/www; cd /srv/www; python3 -c "
+for i in range(200000): print(f\"host{i:06d}.blocked{i%977}.example\")" >big.txt
+        systemctl stop isp; sed "s/((\"\", port))/((\"203.0.113.80\", port))/" /root/isp.py >/root/isp80.py; sed s/203.0.113.80/203.0.113.81/ /root/isp80.py >/root/isp81.py
+        systemd-run -q --unit=isp80 python3 /root/isp80.py; systemd-run -q --unit=isp81 python3 /root/isp81.py
+        systemd-run -q --unit=www --working-directory=/srv/www python3 -m http.server --bind 203.0.113.82 80'
+    phase biglist; phase flood 100000; phase state
+
+    lab kill "$L" fw1; lab kill "$L" fw2; echo "== queda de energia nos dois"
+    lab up "$L" fw1 >/dev/null 2>&1; lab up "$L" fw2 >/dev/null 2>&1
+    phase role 1 master; phase broken "energia de volta"; phase after "energia de volta"; phase state
+    echo "== $FAILS falha(s)"; [ "$FAILS" = 0 ]; exit
+fi
 
 # ---------- use ----------
 phase role 1 master; phase role 2 backup

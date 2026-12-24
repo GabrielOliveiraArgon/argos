@@ -316,7 +316,7 @@ def phase_role(n, want):
 
 
 def phase_link(want):
-    check(f"sai pelo link {want}", until(40, lambda: opens(OTHER).startswith(want)), opens(OTHER))
+    check(f"sai pelo link {want}", until(40, lambda: (opens(OTHER) or opens(WEB)).startswith(want)), (opens(OTHER), opens(WEB)))
 
 
 def phase_serve():
@@ -324,6 +324,164 @@ def phase_serve():
     while True:
         c, who = s.accept()
         c.sendall(f"cliente viu {who[0]}\n".encode()); c.close()
+
+
+# ---------- second part ----------
+MEMORY = "free -m | awk 'NR==2 {print \"total\", $2, \"usada\", $3, \"livre\", $7}'; echo mortes por falta de memória: $(journalctl -k --no-pager | grep -c 'Out of memory')"
+PF = """<?xml version="1.0"?><pfsense><version>23.3</version><system><hostname>teste</hostname><domain>exemplo.test</domain><timezone>America/Sao_Paulo</timezone></system>
+<interfaces><wan><enable/><if>em0</if><descr>FIBRA</descr><ipaddr>10.10.1.2</ipaddr><subnet>24</subnet><gateway>GA</gateway></wan>
+<lan><enable/><if>em1</if><descr>LAN</descr><ipaddr>192.168.50.1</ipaddr><subnet>24</subnet></lan></interfaces>
+<gateways><gateway_item><interface>wan</interface><gateway>10.10.1.1</gateway><name>GA</name></gateway_item></gateways>
+<aliases><alias><name>Balcao</name><type>host</type><address>192.168.50.101</address></alias></aliases>
+<dhcpd><lan><enable/><range><from>192.168.50.120</from><to>192.168.50.130</to></range></lan></dhcpd>
+<nat><outbound><mode>automatic</mode></outbound><rule><interface>wan</interface><protocol>tcp</protocol><source><any/></source>
+<destination><network>wanip</network><port>8080</port></destination><target>192.168.50.100</target><local-port>8000</local-port><associated-rule-id>nat_1</associated-rule-id><descr>loja</descr></rule></nat>
+<filter><rule><type>block</type><interface>lan</interface><ipprotocol>inet</ipprotocol><protocol>tcp</protocol><source><address>Balcao</address></source>
+<destination><any/><port>8443</port></destination><descr>sem 8443</descr></rule>
+<rule><type>pass</type><interface>lan</interface><ipprotocol>inet</ipprotocol><source><network>lan</network></source><destination><any/></destination><descr>sai</descr></rule>
+<rule><type>pass</type><interface>wan</interface><ipprotocol>inet</ipprotocol><protocol>tcp</protocol><source><any/></source><destination><address>192.168.50.100</address><port>8000</port></destination><associated-rule-id>nat_1</associated-rule-id><descr>loja</descr></rule></filter>
+<user><name>x</name><password>SEGREDO-INVENTADO</password></user></pfsense>"""
+
+
+def phase_import():
+    a = Api(); a.login()
+    subprocess.run(["systemd-run", "-q", "--collect", "--unit=serve", sys.executable, os.path.abspath(__file__), "serve"])
+    x = {"file": PF, "devices": {"em0": "wan0", "em1": "lan0"}}
+    code, r = a.call("POST", "/api/import/pfsense", {**x, "check": True})
+    check("confere o backup do pfSense", code == 200 and not r["errors"], (code, r))
+    check("nenhum segredo volta ao navegador", "SEGREDO-INVENTADO" not in json.dumps(r))
+    for n in r.get("notes", []):
+        print(f"     {n['status']}: {n['section']}: {n['text']}"[:220])
+    code, r = a.call("POST", "/api/import/pfsense", {**x, "check": False}, timeout=90)
+    check("aplica", code == 200, (code, r))
+    code, r = a.call("POST", "/api/config/confirm", {})
+    check("confirma", code == 200, (code, r))
+    a = Api(); check("a senha do painel continua valendo", a.login()[0] == 200)
+    check("a rede sai pela placa escolhida", until(20, lambda: opens(OTHER) == "10.10.1.2"), opens(OTHER))
+    check("a regra importada bloqueia só o Balcao", not other("see", OTHER, "8443") and other("see", OTHER) and opens(OTHER, 8443))
+
+
+def phase_locked():
+    a = Api(); a.login()
+    apply(a, "DNS do provedor de teste", lambda c: c["dns"].update(upstream_mode="forward", upstreams=["10.10.1.1"], dnssec=False))
+    check("modo restrito: site do governo abre, IP direto não", until(20, lambda: ask("www.gov.br") == [WEB]) and opens(WEB) and not opens(OTHER))
+
+
+def phase_still_locked(text):
+    """No new question to the DNS: a browser keeps the address it has."""
+    check(f"{text}: o site já aberto continua, sem perguntar de novo", until(8, lambda: opens(WEB)))
+    check(f"{text}: IP direto continua recusado", not opens(OTHER))
+
+
+def phase_restore():
+    a = Api(); a.login()
+    apply(a, "um aparelho antes do backup", lambda c: c["devices"]["known"].append({"id": "antes", "name": "Antes", "macs": ["02:00:00:00:00:77"]}))
+    want, phrase = a.call("GET", "/api/config")[1]["config"], "frase-de-teste-longa"
+    file = json.dumps(a.call("POST", "/api/backup", {"passphrase": phrase})[1])
+    apply(a, "alteração depois do backup", lambda c: c["devices"].update(known=[]))
+    broken = json.loads(file); broken["data"] = "AAAA" + broken["data"][4:]
+    for text, f, word in (("com senha errada", file, "frase-errada-longa"), ("adulterado", json.dumps(broken), phrase)):
+        code, x = a.call("POST", "/api/backup/restore", {"file": f, "passphrase": word})
+        check(f"backup {text} é recusado", code == 422, (code, x))
+    code, x = a.call("POST", "/api/backup/restore", {"file": file, "passphrase": phrase}, timeout=90)
+    check("restaura o backup", code == 200, (code, x))
+    a.call("POST", "/api/config/confirm", {})
+    a = Api(); a.login()
+    check("volta idêntico", a.call("GET", "/api/config")[1]["config"] == want)
+
+
+def phase_hostile():
+    a = Api(); a.login()
+    for text, edit in (
+            ("nome de placa com comando", lambda c: c["interfaces"][0].update(device="wan0; id")),
+            ("domínio com quebra de linha", lambda c: policy(c)["blocked_domains"].append("a.com\nserver:")),
+            ("endereço com regra dentro", lambda c: rule(c, id="mal", source={"addresses": ["1.1.1.1 } accept"]})),
+            ("identificador com caminho", lambda c: rule(c, id="../../etc")),
+            ("campo que não existe", lambda c: c.update(xyz=1))):
+        code, x = a.change(edit)
+        check(f"recusa {text}", code == 422, (code, x))
+    code, x = a.change(lambda c: c["devices"]["known"].append({"id": "nome", "name": "<img src=x onerror=alert(1)> $(id) %s", "macs": ["02:00:00:00:00:66"]}))
+    check("nome livre estranho é só texto", code == 200 and fw(1, "nft list ruleset | grep -c onerror").strip() == "0", (code, x))
+    for path in ("/../../etc/passwd", "/%2e%2e/%2e%2e/etc/argos/config.json", "/js/..%2f..%2f..%2fetc/passwd"):
+        code, x = a.call("GET", path)
+        check(f"não entrega {path}", "root:" not in str(x) and "secret" not in str(x), (code, x))
+    wrong = [Api().call("POST", "/api/login", {"username": "admin", "password": f"errada-{i}"})[0] for i in range(12)]
+    check("muitas senhas erradas: passa a recusar por um tempo", 429 in wrong, wrong)
+
+
+def phase_broken(what):
+    """Traffic and the panel while something of the firewall is not right."""
+    check(f"{what}: a rede continua saindo", until(8, lambda: opens(WEB)))
+    check(f"{what}: o painel responde", until(8, lambda: Api().call("GET", "/api/session")[0] == 200))
+
+
+def phase_full():
+    a = Api(); r = a.login()
+    check("disco cheio: entra no painel", r[0] == 200, r)
+    before = a.call("GET", "/api/config")[1]
+    code, x = a.change(lambda c: rule(c, id="semdisco", protocol="tcp", destination={"ports": ["81"]}))
+    print("     salvar com o disco cheio:", code, str(x)[:300])
+    now = a.call("GET", "/api/config")
+    check("disco cheio: a configuração continua inteira", now[0] == 200 and (code == 200 or now[1] == before), (code, x, now[0]))
+    check("disco cheio: o nome ainda resolve", ask("www.gov.br") == [WEB])
+
+
+def phase_after(what):
+    a = Api(); a.login()
+    apply(a, f"{what}: volta a salvar", lambda c: c["system"].update(site_name=f"Depois {what}"[:40]))
+    check(f"{what}: o nome resolve", until(30, lambda: ask("www.gov.br") == [WEB]), ask("www.gov.br"))
+
+
+def phase_events(word):
+    a = Api(); a.login()
+    x = until(20, lambda: [e for e in json.dumps(a.call("GET", "/api/logs/events")[1], ensure_ascii=False).split("}") if word.lower() in e.lower()])
+    check(f"o painel registra: {word}", x)
+    print("    ", (x or [""])[0][:220])
+
+
+def phase_memory():
+    for k in 1, 2:
+        print(f"MEASURED memória do firewall {k}:", " ".join(fw(k, MEMORY).split()))
+
+
+def phase_biglist():
+    a = Api(); a.login()
+
+    def big(c):
+        c["dns"]["blocklists"] = [{"id": "grande", "name": "Grande", "url": "http://203.0.113.82/big.txt"}]
+        policy(c).update(default_action="allow", blocklists=["grande"])
+    t = time.time()
+    apply(a, "lista de 200 mil sites", big)
+    a.call("POST", "/api/dns/lists/update", {}, timeout=60)
+    check("a lista entra", until(150, lambda: not ask("host199999.blocked691.example")), a.call("GET", "/api/dns/lists"))
+    print(f"MEASURED lista de 200 mil sites em vigor em {time.time() - t:.0f} s")
+    check("e o resto abre", ask("loja.example.com") == [WEB])
+    phase_memory()
+
+
+def phase_flood(n):
+    """n connections open at once, as the firewall counts them, and what the rest of the network feels."""
+    n = int(n)
+    subprocess.run(["ip", "addr", "add", "192.168.50.102/24", "dev", "lan0"])
+    socks = []
+    for host in ("192.168.50.100", "192.168.50.102"):
+        s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM); s.bind((host, 0)); socks.append(s)
+    start = time.time()
+    for i in range(n):
+        try:
+            socks[i & 1].sendto(b"x", (WEB, 1024 + (i >> 1) % 60000))
+        except OSError:                              # the refusal of an earlier one
+            pass
+        if i % 200 == 0:
+            time.sleep(0.004)
+    took = time.time() - start
+    count = fw(1, "cat /proc/sys/net/netfilter/nf_conntrack_count /proc/sys/net/netfilter/nf_conntrack_max").split()
+    print(f"MEASURED {n} conexões pedidas em {took:.1f} s, na tabela {' de '.join(count)}")
+    t = time.time(); ok = opens(OTHER); t = time.time() - t
+    print(f"MEASURED abrir uma conexão nova durante a carga: {t * 1000:.0f} ms")
+    check("durante a carga a rede navega e o DNS responde", ok and ask("www.gov.br"), (ok, count))
+    check("e o painel responde", Api().login()[0] == 200)
+    phase_memory()
 
 
 globals()["phase_" + sys.argv[1]](*sys.argv[2:])
