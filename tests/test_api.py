@@ -51,7 +51,7 @@ def writable(ctx):
 
 def second(answers, engine):
     second.asked = answers
-    if answers["join"]["token"] != "PAR":
+    if answers["pair"]["token"] != "PAR":
         raise RuntimeError("Código de pareamento incorreto.")
     engine.set_node("b")
     engine.apply(config("par"), "setup", "", revision=7, confirm=False)
@@ -263,7 +263,7 @@ def test_first_access(s, monkeypatch):
     assert s.ctx.node == s.engine.node == "b" and not token.exists()
     token.write_text("abc")
     assert c.post("/api/setup", json=body, headers=X).status_code == 409
-    assert c.get("/api/system/devices", headers={"X-Argos-Token": "abc"}).status_code == 409
+    assert s.client().get("/api/system/devices", headers={"X-Argos-Token": "abc"}).status_code == 409
     assert c.post("/api/login", json={"username": "chefe", "password": PW}, headers=X).status_code == 200
 
 
@@ -281,7 +281,7 @@ def test_second_firewall(s):
     for bad in ({"address": "x", "token": "PAR"}, {"token": "PAR"}, 3):
         assert go(bad).status_code == 422
     assert go(good).json()["user"] is None
-    assert second.asked == {"sync": {"device": "sync0", "address": "172.31.255.2/30"}, "join": {"address": "172.31.255.1", "token": "PAR"}}
+    assert second.asked == {"sync": {"device": "sync0", "address": "172.31.255.2/30"}, "pair": {"address": "172.31.255.1", "token": "PAR"}}
     assert s.ctx.node == "b" and s.engine.current()[0] == 7 and not token.exists()
     s.client("admin")
 

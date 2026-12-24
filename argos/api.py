@@ -436,7 +436,7 @@ def create_app(engine: Engine, ctx: Context, *, metrics, wizard, setup_cli, sync
             peer = ipaddress.ip_interface(f"{ipaddress.IPv4Address(pair['address'])}/30")
             mine = next(h for h in peer.network.hosts() if h != peer.ip)
             setup_cli.install_second({"sync": {"device": str(link["device"]), "address": link.get("address") or f"{mine}/30"},
-                                      "join": {"address": str(peer.ip), "token": str(pair["token"])}}, engine)
+                                      "pair": {"address": str(peer.ip), "token": str(pair["token"])}}, engine)
         except (KeyError, TypeError, AttributeError):
             raise ApplyError([{"path": "answers.pair", "message": "informe a porta SYNC, o IP do primeiro firewall e o código"}])
         except (ValueError, RuntimeError) as e:
