@@ -38,6 +38,9 @@ uma conexão SSH feita pela internet cai.
 Use os mesmos passos para trocar um firewall que queimou: o código sai do que ficou no ar.
 As placas precisam ter os mesmos nomes nas duas máquinas.
 
+Nas portas do switch ligadas à LAN dos dois firewalls, ative edge/portfast. Sem isso, o switch segura a
+porta por até 30 segundos quando o cabo ou a máquina volta, e os dois firewalls podem assumir ao mesmo tempo.
+
 ## Atualizar
 
 O ARGOS se atualiza sozinho quando sai uma versão nova; dá para desligar isso no painel. Para procurar na

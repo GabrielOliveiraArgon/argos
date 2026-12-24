@@ -117,7 +117,7 @@ doc="python3 -c 'import json, hashlib; d = json.load(open(\"/etc/argos/config.js
 check "mesma configuração nos dois" test "$(fw "$doc")" = "$(fw2 "$doc")"
 check "segundo firewall com regras e sem o IP virtual" fw2 "grep '\"b\"' /etc/argos/node.json && $rules | grep -q 'hook forward' && ! ip -4 addr show lan0 | grep '192.168.50.1/'"
 if [ -s "$TMP/out" ] && grep -q '192.168.50.1/' "$TMP/out"; then # who is serving, and since when
-    seen='date; ip -4 addr show lan0; cat /run/argos/ha.state; journalctl -b --no-pager -o short-precise -u argos-keepalived | tail -25; timeout 4 tcpdump -nni lan0 -v proto 112 2>&1 | head -12; nft list table inet argos | grep "l4proto 112"'
+    seen='date; ip -4 addr show lan0; cat /run/argos/ha.state; journalctl -b --no-pager -o short-precise -u argos-keepalived | tail -25; journalctl -b --no-pager -u argos | tail -25; curl -ks --max-time 3 https://127.0.0.1:8443/api/session; timeout 4 tcpdump -nni lan0 -v proto 112 2>&1 | head -12; nft list table inet argos | grep "l4proto 112"'
     for n in fw fw2; do echo "== $n"; $n "$seen"; done
 fi
 lab kill "$LABNAME" fw2
