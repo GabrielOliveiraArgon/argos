@@ -30,6 +30,9 @@ RECHECK_S = 5                       # repair routes something else removed
 HOLD_S, HOLD_MAX_S, FLAP_MEMORY_S = 20, 300, 600
 
 
+DIRECT = "ppp"                      # stands for the next hop on PPPoE, which needs none
+
+
 def echo(v6, ident, seq):
     head = struct.pack("!BBHHH", 128 if v6 else 8, 0, 0, ident, seq)
     if v6:
@@ -51,13 +54,14 @@ def echo_reply(v6, packet):
 class Link:
     def __init__(self, n, gw, dev):
         self.n, self.id, self.dev, self.address, self.monitor = n, gw.id, dev, gw.address, gw.monitor
-        self.v6 = ":" in gw.monitor
+        self.v6, self.ppp = ":" in gw.monitor, dev.startswith("ppp_")
         self.tune(gw)
         self.up, self.since, self.active = True, time.time(), False
         self.hop, self.carrier = None, False
         self.probes = deque(maxlen=40)       # [seq, sent, rtt_ms | None], long enough for late answers
         self.ident, self.seq, self.next_at = secrets.randbelow(65536), 0, 0.0
         self.last_bad, self.downs = float("-inf"), []
+        self.fresh = False                   # never up yet: waiting for the first lease is not a failure
 
     def tune(self, gw):
         self.name = gw.description or gw.id
@@ -78,10 +82,16 @@ class Link:
             self.hop = None
         elif self.address != "dhcp":
             self.hop = self.address
+        elif self.ppp:                       # pppd brings the device up only with a session
+            self.hop = DIRECT
         else:
             lease = read(LEASES / (read(SYS / self.dev / "ifindex").strip() or "none"))
             routers = [l[7:].split() for l in lease.splitlines() if l.startswith("ROUTER=")]
             self.hop = routers[0][0] if routers and routers[0] else None
+
+    @property
+    def via(self):
+        return None if self.hop == DIRECT else self.hop
 
     def answered(self, seq, now):
         for p in self.probes:
@@ -110,9 +120,10 @@ class Link:
         alone: no gateway is up, so do not wait for this one to prove itself."""
         d = self.decided(now)
         bad = [p for p in d if self._bad(p)]
-        problem = ("cabo desconectado" if not self.carrier else
+        problem = ("sessão PPPoE desconectada" if self.ppp and not self.carrier else
+                   "cabo desconectado" if not self.carrier else
                    "sem próximo salto (concessão DHCP)" if not self.hop else None)
-        if problem:
+        if problem and not self.fresh:
             self.last_bad = now
         elif bad:
             self.last_bad = max(self.last_bad, bad[-1][1])
@@ -127,7 +138,7 @@ class Link:
         good = len(d) >= 3 and not any(self._bad(p) for p in d[-3:])
         if problem or not good or not (alone or now - self.last_bad >= self.hold(now)):
             return None
-        self.up, self.since = True, time.time()
+        self.up, self.since, self.fresh = True, time.time(), False
         self.probes.clear()                  # judge it by what happens from here on
         return ""
 
@@ -145,6 +156,7 @@ class Wan:
     def __init__(self):
         self.links, self.socks = [], {}
         self.loaded = False
+        self.before = {}                     # default routes found on the first apply, for unload()
         self.lock = threading.Lock()         # apply runs in the engine's thread
 
     def render(self, cfg, node):
@@ -157,10 +169,7 @@ class Wan:
         for real, path in staged.items():
             if real != str(OUT):
                 continue
-            text = Path(path).read_text()
-            if "%" in text:                  # an IPv6 zone may carry any text
-                return ["Endereços com zona (%) não são aceitos."]
-            gws = json.loads(text)
+            gws = json.loads(Path(path).read_text())
             if len(gws) > 99:                # tables 100+n must stay below the kernel's own (253-255)
                 errors.append("São aceitos no máximo 99 links.")
             for g in gws:
@@ -190,8 +199,8 @@ class Wan:
                 if f"\n{1300 + n}:" in rules and f"\n{1100 + n}:" not in rules and not self.loaded:
                     l.up = False
             l.look()
-            if not l.hop and l not in self.links:    # still waiting for its first DHCP lease: not a failure
-                l.up = False
+            if not l.hop and l not in self.links:
+                l.up, l.fresh = False, True
             links.append(l)
         self.links, self.loaded = links, True
 
@@ -200,15 +209,25 @@ class Wan:
             self._load(cfg)
             self._sync()
 
+    def unload(self):
+        """Undo apply(): drop our rules and routes, put back the default routes that were there."""
+        with self.lock:
+            self.links = []
+            self._sync()
+            for ip, routes in self.before.items():
+                for route in routes:
+                    cmd("ip", ip, "route", "replace", *route, check=False)
+            self.before, self.loaded = {}, False
+
     def _sync(self):
         """Bring rules and routes to the wanted state, changing only what differs."""
         for v6 in False, True:
             links = [l for l in self.links if l.v6 == v6]
             ip = ("ip", "-6" if v6 else "-4")
             use = choose(links)
-            tables = {str(100 + l.n): {(l.hop, l.dev, 1)} for l in links if l.hop}
+            tables = {str(100 + l.n): {(l.via, l.dev, 1)} for l in links if l.hop}
             if use:
-                tables["main"] = {(l.hop, l.dev, l.weight if len(use) > 1 else 1) for l in use}
+                tables["main"] = {(l.via, l.dev, l.weight if len(use) > 1 else 1) for l in use}
             rules = {1300 + l.n: f"from all oif {l.dev} lookup {100 + l.n}" for l in links}
             rules.update({1100 + l.n: f"from all fwmark {0x100 + l.n:#x}/0xfff lookup {100 + l.n}"
                           for l in links if l.up and l.hop})
@@ -220,12 +239,15 @@ class Wan:
             for r in json.loads(out or "[]"):
                 hops = r.get("nexthops") or [r]
                 have[r.get("table", "main")] = {(h.get("gateway"), h.get("dev"), h.get("weight", 1)) for h in hops}
+            if "main" in tables and "main" not in have and ip[1] not in self.before:
+                found = cmd(*ip, "route", "show", "default", check=False).splitlines()
+                self.before[ip[1]] = [[w for w in l.split() if w not in ("linkdown", "dead")] for l in found]
             for t, hops in tables.items():
                 if have.get(t) != hops:
                     args = []
-                    for hop, dev, weight in sorted(hops):
-                        args += ["nexthop"] * (len(hops) > 1) + ["via", hop, "dev", dev]
-                        args += ["weight", weight] * (len(hops) > 1) + ["onlink"]
+                    for hop, dev, weight in sorted(hops, key=str):
+                        args += ["nexthop"] * (len(hops) > 1) + (["via", hop] if hop else []) + ["dev", dev]
+                        args += ["weight", weight] * (len(hops) > 1) + ["onlink"] * bool(hop)
                     cmd(*ip, "route", "replace", "default", "table", t, "proto", PROTO, *args)
             existing = {}
             for line in cmd(*ip, "rule", check=False).splitlines():

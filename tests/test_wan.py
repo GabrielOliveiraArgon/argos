@@ -70,14 +70,10 @@ def test_vlan_needs_a_managed_parent(tmp_path):
 @pytest.mark.parametrize("change, text", [
     ({"monitor": "2001:db8::1"}, "versões de IP"),
     ({"interface": "w0"}, "já existe outro link"),
-    ({"address": "fe80::1%eth0", "monitor": "2001:db8::1"}, "zona"),
 ])
 def test_wan_check_refuses(tmp_path, change, text):
     gws = config().dict()["gateways"]
-    try:
-        cfg = config(gateways=[gws[0], {**gws[1], **change}])
-    except ValueError:
-        return                                            # the model may refuse it first
+    cfg = config(gateways=[gws[0], {**gws[1], **change}])
     assert text in " ".join(wan.module.check(staged(tmp_path, wan.module, cfg)))
 
 
@@ -118,6 +114,14 @@ def test_only_link_returns_without_waiting():
     assert play(l, 104, [5] * 10, alone=True) == [(2, "")]
 
 
+def test_first_lease_does_not_cost_the_quiet_period():
+    l = link()
+    l.up, l.fresh, l.hop = False, True, None
+    assert play(l, 100, [None] * 5) == []
+    l.hop = "10.9.0.1"
+    assert play(l, 105, [5] * 5) == [(2, "")]
+
+
 def test_choose():
     a, b, c = link(1), link(2), link(3, tier=2)
     assert wan.choose([a, b, c]) == [a, b]
@@ -144,3 +148,110 @@ def test_echo_round_trip():
 
 def test_status_is_json():
     json.dumps(wan.module.status()), json.dumps(network.module.status())
+
+
+def files(module, cfg):
+    return {Path(f.path).name: f for f in module.render(cfg, "a")}
+
+
+def test_pppoe_files():
+    ifs = config().dict()["interfaces"]
+    ifs[1].update(mode="pppoe", pppoe_user="cliente@provedor", pppoe_password="s#nha'1")
+    cfg = config(interfaces=ifs)
+    f = files(network.module, cfg)
+    assert f["w0.conf"].mode == 0o600 and 'password "s#nha\'1"' in f["w0.conf"].content
+    assert "s#nha" not in "".join(x.content for n, x in f.items() if n != "w0.conf")
+    assert "nic-eth0" in f["w0.conf"].content and "ifname ppp_w0" in f["w0.conf"].content
+    assert json.loads(files(wan.module, cfg)["wan.json"].content)[0]["device"] == "ppp_w0"
+
+
+def test_bridge_and_bond_files(tmp_path):
+    ifs = config().dict()["interfaces"] + [
+        {"id": "br", "device": "br0", "role": "opt", "mode": "static", "kind": "bridge", "members": ["eth5", "eth6"]},
+        {"id": "bo", "device": "bond0", "role": "opt", "mode": "static", "kind": "bond", "members": ["eth7", "eth8"]}]
+    cfg = config(interfaces=ifs)
+    f = files(network.module, cfg)
+    assert "Kind=bridge" in f["05-argos-br0.netdev"].content and "Bridge=br0" in f["05-argos-eth6.network"].content
+    assert "Mode=active-backup" in f["05-argos-bond0.netdev"].content and "Bond=bond0" in f["05-argos-eth7.network"].content
+    assert network.module.check(staged(tmp_path, network.module, cfg)) == []
+    assert {"br0", "eth5", "bond0", "eth8"} <= network.owned(cfg)
+
+
+def test_router_advertisement():
+    ifs = config().dict()["interfaces"]
+    ifs[0].update(ipv6_ra=True, addresses={"a": ["10.0.0.2/24", "2001:db8:1::2/64"], "b": ["2001:db8:1::3/48"]})
+    cfg = config(interfaces=ifs)
+    (nets, dns), = network.announced(cfg, "a").values()
+    assert [str(n) for n in nets] == ["2001:db8:1::/64"] and str(dns) == "2001:db8:1::2"
+    assert network.announced(cfg, "b") == {}              # clients cannot build addresses from a /48
+    p = network.ra_packet(nets, dns, 1800)
+    assert p[0] == 134 and len(p) == 16 + 32 + 24 and p[16:19] == b"\x03\x04\x40"
+    assert len(network.ra_packet([], None, 0)) == 16
+
+
+def test_warns_when_a_provider_repeats_the_lan(monkeypatch):
+    def fake(*args, **kw):
+        return json.dumps([{"addr_info": [{"local": "10.0.0.57", "prefixlen": 24}]}]) if args[-1] == "eth0" else "[]"
+    monkeypatch.setattr(network, "cmd", fake)
+    warning, = network.module._overlaps(config(), "a")
+    assert "10.0.0.0/24" in warning and "w0" in warning and "lan" in warning
+
+
+class Kernel:
+    """Just enough of `ip` to see that a second pass changes nothing and unload leaves nothing."""
+    def __init__(self):
+        self.rules, self.routes, self.writes = {}, {("-4", "main"): ("static", ["via", "10.9.0.254", "dev", "eth1"])}, 0
+
+    def __call__(self, *a, check=True):
+        a = [str(x) for x in a]
+        if a[0] != "ip":
+            return ""
+        fam = a[1] if a[1] in ("-4", "-6") else "-4"
+        a = [x for x in a[1:] if x not in ("-4", "-6")]
+        if a == ["rule"]:
+            return "".join(f"{p}:\t{t}\n" for (f, p), t in sorted(self.rules.items()) if f == fam)
+        if a[0] == "-j":
+            out = []
+            for (f, t), (proto, hop) in self.routes.items():
+                if f == fam and proto == wan.PROTO:
+                    out.append({"gateway": hop[1], "dev": hop[3], **({} if t == "main" else {"table": t})})
+            return json.dumps(out)
+        if a[:3] == ["route", "show", "default"]:
+            return "".join(f"default {' '.join(h)} proto {p}\n" for (f, t), (p, h) in self.routes.items() if (f, t) == (fam, "main"))
+        self.writes += 1
+        if a[:2] == ["rule", "add"]:
+            self.rules[fam, a[3]] = " ".join(a[4:])
+        elif a[:2] == ["rule", "del"]:
+            del self.rules[fam, a[3]]
+        elif a[1] == "replace":
+            table = a[a.index("table") + 1] if "table" in a else "main"
+            v = a.index("via")
+            self.routes[fam, table] = (a[a.index("proto") + 1], a[v:v + 4])
+        elif a[1] == "del":
+            self.routes.pop((fam, a[a.index("table") + 1]), None)
+        return ""
+
+
+def test_apply_is_idempotent_and_unload_restores(monkeypatch):
+    kernel = Kernel()
+    before = dict(kernel.routes)
+    monkeypatch.setattr(wan, "cmd", kernel)
+
+    def look(self):
+        self.hop, self.carrier = "10.9.0.1", True
+    monkeypatch.setattr(wan.Link, "look", look)
+    m, cfg = wan.Wan(), config()
+    m.apply(cfg, "a", [])
+    assert kernel.routes["-4", "main"] == (wan.PROTO, ["via", "10.9.0.1", "dev", "eth0"])
+    assert len(kernel.rules) == 5
+    done = kernel.writes
+    m.apply(cfg, "a", [])
+    assert kernel.writes == done
+    m.links[0].up = False
+    m._sync()
+    assert ("-4", "1101") not in kernel.rules and ("-4", "1301") in kernel.rules
+    assert kernel.routes["-4", "main"][1][3] == "eth1"
+    m.unload()
+    assert kernel.rules == {} and kernel.routes == before
+    m.unload()
+    assert kernel.rules == {} and kernel.routes == before

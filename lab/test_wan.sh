@@ -60,7 +60,7 @@ E2
 
 fw 'cat > /root/drv.py' <<'E2'
 """conf VARIANT writes /root/conf.json; run applies it whenever it changes and runs the links."""
-import asyncio, json, sys, time
+import asyncio, json, subprocess, sys, time
 from pathlib import Path
 sys.path.insert(0, "/opt/argos-test")
 from argos.contracts import Context
@@ -72,14 +72,23 @@ CONF, DONE, STATE, EVENTS = Path("/root/conf.json"), Path("/run/done"), Path("/r
 def conf(kind):
     st = lambda i, *a: {"id": i, "device": i, "role": i[:3] if i[:3] in ("lan", "wan") else "sync", "mode": "static", "addresses": {"a": list(a)}}
     ifs = [st("lan0", "192.168.50.2/24", "192.168.50.1/24"), st("wan0", "10.10.1.2/24"), st("wan1", "10.10.2.2/24")]
+    if kind == "second":                             # bridge, bond, PPPoE, IPv6 announcements
+        ifs[0].update(device="br0", kind="bridge", members=["lan0"], ipv6_ra=True)
+        ifs[0]["addresses"]["a"].append("2001:db8:50::1/64")
+        ifs[2] = {"id": "wan1", "device": "wan1", "role": "wan", "mode": "pppoe", "pppoe_user": "cartorio@lab", "pppoe_password": "se#nha'1"}
+        ifs.append({**st("sync0", "172.31.0.1/30"), "device": "bond0", "kind": "bond", "members": ["sync0"]})
+    if kind == "ifupdown":
+        ifs = ifs[:2] + [st("sync0", "172.31.0.1/30", "172.31.0.9/30")]
     if kind == "dhcp":
         ifs[2] = {"id": "wan1", "device": "wan1", "role": "wan", "mode": "dhcp"}
-    if kind != "dhcp":
+    if kind in ("failover", "balance"):
         ifs.append({"id": "vlan20", "device": "lan0.20", "role": "opt", "mode": "static", "vlan_parent": "lan0", "vlan_id": 20,
                     "addresses": {"a": ["192.168.20.1/24"]}})
     gws = [{"id": "g0", "description": "Link 1", "interface": "wan0", "address": "10.10.1.1", "monitor": "1.1.1.1", "tier": 1},
-           {"id": "g1", "description": "Link 2", "interface": "wan1", "address": "dhcp" if kind == "dhcp" else "10.10.2.1",
+           {"id": "g1", "description": "Link 2", "interface": "wan1", "address": "dhcp" if kind in ("dhcp", "second") else "10.10.2.1",
             "monitor": "1.0.0.1", "tier": 1 if kind == "balance" else 2}]
+    if kind == "ifupdown":
+        gws = gws[:1]
     routes = [{"id": "r1", "network": "10.99.0.0/16", "via": "192.168.50.100"}]
     CONF.write_text(json.dumps({"system": {"site_name": str(time.time())}, "interfaces": ifs, "gateways": gws, "static_routes": routes}))
 
@@ -113,11 +122,23 @@ async def run():
             except Exception as e:
                 DONE.write_text(f"erro: {e}")
             tasks = tasks or [asyncio.create_task(m.run(ctx)) for m in MODS]
+        ctx.state["ha_role"] = Path("/run/role").read_text().strip() if Path("/run/role").exists() else "standalone"
         STATE.write_text(json.dumps(ctx.state.get("gateways", {})))
         await asyncio.sleep(0.1)
 
 if sys.argv[1] == "conf":
     conf(sys.argv[2])
+elif sys.argv[1] == "unload":                        # a first installation that fails: apply, then undo
+    def look():
+        out = subprocess.run("ip -br -4 a | sed 's/ metric [0-9]*//g' | awk '{$1=$1;print}'; ip rule; ip route show default; ls /etc/systemd/network", shell=True, capture_output=True, text=True)
+        return out.stdout
+    before = look()
+    apply(Config.parse_raw(CONF.read_text()))
+    during = look()
+    for m in MODS[::-1] * 2:
+        m.unload()
+    time.sleep(3)
+    print("ok" if look() == before != during else f"BEFORE\n{before}\nDURING\n{during}\nAFTER\n{look()}")
 else:
     asyncio.run(run())
 E2
@@ -196,8 +217,50 @@ echo "== DHCP on wan1"
 lab ssh "$LAB" isp 'pkill dnsmasq; dnsmasq --port=0 --interface=wan1 --bind-interfaces --dhcp-range=10.10.2.100,10.10.2.120,2m --dhcp-option=3,10.10.2.1'
 r=$(apply dhcp); [ "$r" = ok ]; check "apply ($r)" $?
 fw 'for i in $(seq 100); do ip route show table 102 | grep -q "via 10.10.2.1 dev wan1" && break; sleep .2; done; ip -br a show wan1 | grep -q "10.10.2.1[01]" && ! ip -br a show wan1 | grep -q 10.10.2.2/ && ip route show table 102 | grep -q "via 10.10.2.1 dev wan1"'; check "address and gateway from the lease, old address gone" $?
+fw 'for i in $(seq 100); do ip rule | grep -q "^1102:" && exit 0; sleep .1; done; exit 1'; check "DHCP link ready within 10 s of its lease" $?
 T0=$(now); lab link "$LAB" fw1 wan0 off; wait_event 'Link 1 caiu' 20 >/dev/null; sleep 1
 w=$(client 'python3 /root/c.py spread'); [[ "$w" == 10.10.2.1[01]? ]]; check "traffic leaves by the DHCP link ($w)" $?
+lab link "$LAB" fw1 wan0 on
+
+echo "== bridge, bond, PPPoE, IPv6"
+# Not in the base image: ppp here, ppp and a PPPoE server on the provider's side.
+packages() { lab ssh "$LAB" "$1" "d=\$(ip route show default); ip route replace default via 10.0.2.2 dev mgmt0; export DEBIAN_FRONTEND=noninteractive
+  dpkg -s ${*:2} >/dev/null 2>&1 || { grep -q . /etc/resolv.conf || echo nameserver 10.0.2.3 > /etc/resolv.conf; apt-get update -q; apt-get install -yq --no-install-recommends ${*:2}; } >/root/apt.log 2>&1; rc=\$?
+  ip route del default via 10.0.2.2 dev mgmt0; [ -n \"\$d\" ] && ip route replace \$(echo \"\$d\" | head -1); exit \$rc"; }
+fw 'systemctl stop drv'; packages fw1 ppp ifupdown; a=$?; packages isp ppp pppoe; [ $a$? = 00 ]; check "ppp, pppoe and ifupdown available in the VMs" $?
+lab push "$LAB" fw1 packaging/units/ /root/units/; fw 'cp /root/units/argos-pppoe@.service /etc/systemd/system/; systemctl daemon-reload'
+lab ssh "$LAB" isp "pkill dnsmasq; modprobe pppoe; echo '\"cartorio@lab\" * \"se#nha'\''1\" *' > /etc/ppp/chap-secrets
+  printf 'require-chap\nlcp-echo-interval 5\nlcp-echo-failure 3\nnoipv6\n' > /etc/ppp/pppoe-server-options
+  systemctl stop pppoes 2>/dev/null; systemd-run -q --collect --unit=pppoes pppoe-server -F -I wan1 -L 10.20.0.1 -R 10.20.0.100 -N 5"
+client 'sysctl -qw net.ipv6.conf.lan0.disable_ipv6=0 net.ipv6.conf.lan0.accept_ra=2 net.ipv6.conf.lan0.autoconf=1; ip addr replace fe80::100/64 dev lan0 nodad'
+fw 'systemctl start drv 2>/dev/null'; driver; r=$(apply second); [ "$r" = ok ]; check "apply ($r)" $?
+fw 'ip link show master br0 | grep -q lan0 && ip link show master bond0 | grep -q sync0 && ip a show bond0 | grep -q 172.31.0.1/30'; check "bridge and bond hold their ports and addresses" $?
+fw 'for i in $(seq 100); do ip a show ppp_wan1 2>/dev/null | grep -q "10.20.0.1/32" && break; sleep .3; done; ip a show ppp_wan1 | grep -q "10.20.0.1/32"'; check "PPPoE session with user and password" $?
+fw 'for i in $(seq 100); do ip route show table 102 | grep -q "dev ppp_wan1" && ip rule | grep -q "^1102:" && exit 0; sleep .3; done; exit 1'; check "PPPoE link up and routed" $?
+fw "nft add rule inet argos nat iifname br0 masquerade; nft add rule inet argos post ct state new oifname ppp_wan1 ct mark set 0x102"
+w=$(client 'python3 /root/c.py spread'); [ "$w" = 10.10.1.2 ]; check "clients reach the internet through the bridge ($w)" $?
+T0=$(now); lab link "$LAB" fw1 wan0 off; r=$(wait_event 'Link 1 caiu' 20); sleep 1
+w=$(client 'python3 /root/c.py spread'); [[ "$w" == 10.20.0.1* ]]; check "failover from cable to PPPoE ($w)" $?
+lab link "$LAB" fw1 wan0 on
+client 'for i in $(seq 50); do ip -6 a show lan0 | grep -q 2001:db8:50: && ip -6 route show default | grep -q "dev lan0" && exit 0; sleep .2; done; exit 1'; check "client got its IPv6 address and router" $?
+client 'ping -6 -c2 -W2 2001:db8:50::1 >/dev/null'; check "client reaches ARGOS over IPv6" $?
+fw 'echo backup > /run/role'; client 'for i in $(seq 50); do ip -6 route show default | grep -q "dev lan0" || exit 0; sleep .2; done; exit 1'; check "standby node stops being the IPv6 router" $?
+fw 'rm /run/role'
+T0=$(now); lab ssh "$LAB" isp 'systemctl stop pppoes; pkill pppd'; r=$(wait_event 'Link 2 caiu' 40); check "PPPoE session lost, noticed after ${r}s" $?
+fw 'systemctl show -p ActiveState argos-pppoe@wan1 | grep -q =active'; check "pppd keeps redialing" $?
+
+echo "== undoing a first installation"
+r=$(apply failover); [ "$r" = ok ]; check "back to plain cards, bridge and PPPoE gone ($r)" $?
+fw '! ip link show br0 2>/dev/null && ! ip link show bond0 2>/dev/null && ! systemctl is-active -q argos-pppoe@wan1 && ip a show lan0 | grep -q 192.168.50.2/24'; check "devices removed, address back on the card" $?
+fw 'systemctl stop drv; cat > /root/clean.py; python3 /root/clean.py' <<'E2'
+import sys
+sys.path.insert(0, "/opt/argos-test")
+from argos.modules import network, wan
+wan.module.unload(); network.module.unload()
+E2
+fw 'printf "auto sync0\niface sync0 inet static\n  address 172.31.0.1/30\n" > /etc/network/interfaces; rm -f /run/systemd/network/10-netplan-sync0.network; networkctl reload; ip addr flush dev sync0; ifup sync0; ip route replace default via 10.10.1.1 dev wan0 proto static; sleep 1'
+r=$(fw 'python3 /root/drv.py conf ifupdown; python3 /root/drv.py unload'); [ "$r" = ok ]; check "unload gives cards, addresses and default route back" $?; [ "$r" = ok ] || echo "$r"
+fw 'python3 /root/drv.py conf ifupdown; systemctl stop drv; systemd-run -q --unit=drv python3 /root/drv.py run; sleep 4; . /etc/default/networking; echo "excluded: $EXCLUDE_INTERFACES"; ! grep -q sync0 /run/network/ifstate; a=$?; EXCLUDE_INTERFACES="$EXCLUDE_INTERFACES" ifup -a --read-environment -n -v 2>&1 | grep -q "sync0.*172\|ip addr add 172"; [ $a$? = 01 ]'; check "ifupdown leaves the cards alone at boot" $?
 echo "== events on fw1"; fw 'cat /run/events.log'
 [ $failed = 0 ] && echo "ALL PASS"
 finish
