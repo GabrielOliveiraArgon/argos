@@ -1,0 +1,285 @@
+#!/bin/bash
+# Real-traffic test of the firewall module: lab/test_firewall.sh [lab name]
+# client -- fw1 -- isp, plus a second LAN host ("srv") in a network namespace of the client VM.
+# KEEP=1 leaves the VMs up afterwards.
+set -u
+cd "$(dirname "$0")/.."
+LAB=${1:-fw}
+PY=${PYTHON:-python3}
+FAILED=0
+TMP=$(mktemp -d)
+lab() { "$PY" lab/lab.py "$@"; }
+on() { local vm=$1; shift; lab ssh "$LAB" "$vm" "$@" </dev/null; }
+finish() { [ -n "${KEEP:-}" ] || lab down "$LAB"; rm -rf "$TMP"; }
+trap finish EXIT
+ok() { echo "PASS  $1"; }
+bad() { echo "FAIL  $1 -- got: ${2:0:300}"; FAILED=1; }
+is() { if [[ "$3" == $2 ]]; then ok "$1"; else bad "$1" "$3"; fi; }        # name, glob, actual
+# try NAME GLOB COMMAND...: like `is`, in the background; `gather` waits and prints in order.
+N=0
+try() { local f; f=$TMP/try$(printf %03d $((N++))); { local name=$1 want=$2; shift 2; is "$name" "$want" "$("$@" 2>&1)" >"$f"; } & }
+gather() { wait; cat "$TMP"/try* 2>/dev/null; grep -q ^FAIL "$TMP"/try* 2>/dev/null && FAILED=1; rm -f "$TMP"/try*; }
+isnt() { if [[ "$3" != $2 ]]; then ok "$1"; else bad "$1" "$3"; fi; }
+
+lab up "$LAB" fw1 client isp || exit 2
+
+# ---------- programs that run inside the VMs ----------
+cat >"$TMP/server.py" <<'E'
+"""server.py PORT...: TCP on every port, v4 and v6. "who" answers the peer address, "stream N" sends N numbered lines."""
+import socketserver, sys, threading, time, socket
+class H(socketserver.StreamRequestHandler):
+    def handle(self):
+        cmd = self.rfile.readline().split()
+        if not cmd: return
+        if cmd[0] == b"who":
+            self.wfile.write(f"{self.client_address[0].replace('::ffff:', '')} on {self.server.server_address[1]}\n".encode())
+        elif cmd[0] == b"hold":
+            self.wfile.write(b"held\n"); self.rfile.readline()
+        elif cmd[0] == b"stream":
+            for n in range(int(cmd[1])):
+                self.wfile.write(b"%06d %s\n" % (n, b"x" * 1000)); time.sleep(0.01)
+class S(socketserver.ThreadingTCPServer):
+    address_family = socket.AF_INET6
+    allow_reuse_address = daemon_threads = True
+    request_queue_size = 512
+    def server_bind(self):
+        self.socket.setsockopt(socket.IPPROTO_IPV6, socket.IPV6_V6ONLY, 0); super().server_bind()
+for p in sys.argv[1:]:
+    threading.Thread(target=S(("::", int(p)), H).serve_forever).start()
+E
+cat >"$TMP/probe.py" <<'E'
+"""probe.py HOST PORT [who|hold N|stream N|burst N] [--from ADDRESS]"""
+import socket, sys, time
+a = sys.argv[1:]
+src = None
+if "--from" in a:
+    i = a.index("--from"); src = (a[i + 1], 0); del a[i:i + 2]
+host, port, cmd = a[0], int(a[1]), a[2:] or ["who"]
+def connect(t=2):
+    return socket.create_connection((host, port), timeout=t, source_address=src)
+t0 = time.time()
+try:
+    if cmd[0] == "hold":
+        opened = []
+        for _ in range(int(cmd[1])):
+            try:
+                s = connect(1.5); s.sendall(b"hold\n"); assert s.recv(9) == b"held\n"; opened.append(s)
+            except OSError: pass
+        print("opened", len(opened))
+    elif cmd[0] == "burst":
+        socks = []
+        for _ in range(int(cmd[1])):
+            s = socket.socket(); s.setblocking(False); s.connect_ex((host, port)); socks.append(s)
+        time.sleep(0.8)
+        good = 0
+        for s in socks:
+            try: s.getpeername(); good += 1
+            except OSError: pass
+        print("connected", good, "of", len(socks), f"in {time.time() - t0:.2f}s")
+    elif cmd[0] == "stream":
+        s = connect(); s.settimeout(8); s.sendall(b"stream %d\n" % int(cmd[1]))
+        want, longest, last = 0, 0, time.time()
+        for line in s.makefile("rb"):
+            longest = max(longest, time.time() - last); last = time.time()
+            assert int(line[:6]) == want and len(line) == 1008, "corrupted"
+            want += 1
+        print(f"received {want} of {cmd[1]} longest pause {longest * 1000:.0f} ms")
+    else:
+        s = connect(); s.sendall(b"who\n"); print(s.makefile().readline().strip())
+except Exception as e:
+    print(f"FAILED {type(e).__name__} after {time.time() - t0:.1f}s {e}")
+E
+cat >"$TMP/apply.py" <<'E'
+"""apply.py [JSON|@FILE]: renders, checks and applies the base configuration with firewall keys merged in."""
+import json, pathlib, sys, tempfile, time
+sys.path.insert(0, "/opt/argos")
+from argos.model import Config
+from argos.modules.firewall import module
+arg = sys.argv[1] if len(sys.argv) > 1 else "{}"
+extra = json.loads(pathlib.Path(arg[1:]).read_text() if arg[0] == "@" else arg)
+fw = {**extra, "rules": extra.get("rules", []) + [{"id": "lan_out", "action": "allow", "interfaces": ["lan"]}]}
+cfg = Config.parse_obj({
+    "interfaces": [
+        {"id": "lan", "device": "lan0", "role": "lan"},
+        {"id": "wan1", "device": "wan0", "role": "wan"},
+        {"id": "wan2", "device": "wan1", "role": "wan", "mode": "static", "addresses": {"a": ["10.10.2.2/24"]}},
+        {"id": "sync", "device": "sync0", "role": "sync"},
+        {"id": "mgmt", "device": "mgmt0", "role": "sync"}],
+    "gateways": [{"id": "gw1", "interface": "wan1", "address": "10.10.1.1", "monitor": "10.10.1.1"},
+                 {"id": "gw2", "interface": "wan2", "address": "10.10.2.1", "monitor": "10.10.2.1"}],
+    "system": {"web_interfaces": ["lan", "mgmt"]},
+    "firewall": fw})
+[f] = module.render(cfg, "a")
+path = pathlib.Path(f.path); path.parent.mkdir(parents=True, exist_ok=True)
+with tempfile.TemporaryDirectory() as d:
+    staged = pathlib.Path(d) / "argos.nft"; staged.write_text(f.content)
+    errors = module.check({f.path: staged})
+if errors:
+    sys.exit("\n".join(errors))
+path.write_text(f.content)
+t = time.time(); module.apply(cfg, "a", [f.path])
+print(f"applied in {(time.time() - t) * 1000:.0f} ms")
+E
+cat >"$TMP/fw.sh" <<'E'
+set -e
+ip addr replace 192.168.50.1/24 dev lan0
+ip -6 addr replace fd00:50::1/64 dev lan0 nodad; ip -6 addr replace fd00:1::2/64 dev wan0 nodad
+ip route replace default via 10.10.1.1 dev wan0; ip -6 route replace default via fd00:1::1 dev wan0
+for n in 1 2; do ip route replace default via 10.10.$n.1 table 10$n; ip rule del pref 10$n 2>/dev/null || true
+  ip rule add pref 10$n fwmark 0x10$n/0xfff lookup 10$n; done
+for f in /proc/sys/net/ipv4/conf/*/rp_filter; do echo 2 >$f; done
+systemctl stop t-dns t-web 2>/dev/null || true; systemctl reset-failed
+systemd-run -q -u t-dns dnsmasq -k --no-resolv --no-hosts --address=/argos.test/192.0.2.53 --bind-dynamic
+systemd-run -q -u t-web python3 /root/t/server.py 8443
+E
+cat >"$TMP/isp.sh" <<'E'
+set -e
+for a in 203.0.113.10 1.1.1.1; do ip addr replace $a/32 dev lo; done
+ip -6 addr replace fd00:1::1/64 dev wan0 nodad; ip -6 route replace fd00:50::/64 via fd00:1::2
+ip route replace 192.168.50.0/24 via 10.10.1.2
+for f in /proc/sys/net/ipv4/conf/*/rp_filter; do echo 0 >$f; done
+systemctl stop t-srv 2>/dev/null || true; systemctl reset-failed
+systemd-run -q -u t-srv python3 /root/t/server.py 23 25 80 443 853 8081 9000
+E
+cat >"$TMP/client.sh" <<'E'
+set -e
+# Only one IPv6 way out, and let frames for the second host's MAC in.
+sysctl -qw net.ipv6.conf.mgmt0.accept_ra=0; ip -6 route flush default; ip link set lan0 promisc on
+ip -6 addr replace fd00:50::100/64 dev lan0 nodad; ip -6 route add default via fd00:50::1
+ip netns del srv 2>/dev/null || true
+ip netns add srv; ip link add srv0 link lan0 type macvlan mode private; ip link set srv0 netns srv
+ip -n srv addr add 192.168.50.101/24 dev srv0; ip -n srv link set srv0 up; ip -n srv link set lo up
+ip -n srv route add default via 192.168.50.1
+systemctl stop t-srv 2>/dev/null || true; systemctl reset-failed
+systemd-run -q -u t-srv python3 /root/t/server.py 8080 6000 6001 6002
+E
+for vm in fw1 client isp; do lab push "$LAB" "$vm" "$TMP/" /root/t/ || exit 2; done
+on fw1 "mkdir -p /opt/argos" && lab push "$LAB" fw1 argos /opt/argos/ || exit 2
+on isp "bash /root/t/isp.sh" && on client "bash /root/t/client.sh" && on fw1 "bash /root/t/fw.sh" || exit 2
+sleep 1
+
+PROBE='python3 /root/t/probe.py'
+apply() { on fw1 "python3 /root/t/apply.py '$1'" 2>&1; }
+client() { on client "$PROBE $*"; }
+isp() { on isp "$PROBE $*"; }
+count() { on fw1 "cd /opt/argos && python3 -c 'from argos.modules.firewall import module; print(module.counters().get(\"$1\", {}).get(\"packets\", 0))'"; }
+
+echo "# default policy, output NAT, panel"
+is "ruleset loads" "applied in*" "$(apply '{}')"
+is "routing is on" "1" "$(on fw1 cat /proc/sys/net/ipv4/ip_forward)"
+try "LAN reaches the internet, masqueraded" "10.10.1.2 on 80" client 203.0.113.10 80
+try "LAN reaches the internet over IPv6" "fd00:50::100 on 80" client fd00:1::1 80
+try "nothing comes in from the WAN" "FAILED*" isp 192.168.50.100 8080
+try "nothing comes in from the WAN over IPv6" "FAILED*" isp fd00:50::100 8080
+try "panel is closed on the WAN" "FAILED*" isp 10.10.1.2 8443
+try "panel opens from the LAN" "192.168.50.100 on 8443" client 192.168.50.1 8443
+is "WAN does not answer ping" "1" "$(on isp 'ping -c1 -W1 10.10.1.2 >/dev/null; echo $?')"
+isnt "default drop is counted" "0" "$(count default)"
+
+echo "# port and address blocking"
+is "blocking rules load" "applied in*" "$(apply '{"aliases":[{"id":"mail","kind":"port","values":["25","465"]},{"id":"bad","kind":"address","values":["10.10.2.0/24","fd00:9::/64"]}],
+ "rules":[{"id":"smtp","action":"drop","protocol":"tcp","destination":{"port_aliases":["mail"]},"log":true},
+ {"id":"telnet","action":"reject","protocol":"tcp","destination":{"ports":["23"]}},
+ {"id":"ok81","action":"allow","protocol":"tcp","destination":{"addresses":["10.10.2.1"],"ports":["8081"]}},
+ {"id":"badnet","action":"drop","destination":{"address_aliases":["bad"]}},
+ {"id":"nopanel","action":"drop","direction":"input"}]}')"
+on fw1 "timeout 8 tcpdump -U -i nflog:5 -w /root/log.pcap >/dev/null 2>&1 &"
+sleep 1
+try "blocked port 25" "FAILED TimeoutError*" client 203.0.113.10 25
+try "blocked port 25 over IPv6" "FAILED TimeoutError*" client fd00:1::1 25
+try "rejected port 23 answers at once" "FAILED ConnectionRefusedError after 0.*" client 203.0.113.10 23
+try "other ports stay open" "10.10.1.2 on 80" client 203.0.113.10 80
+try "blocked network" "FAILED TimeoutError*" client 10.10.2.1 80
+try "an earlier allow wins" "10.10.2.2 on 8081" client 10.10.2.1 8081
+try "panel survives a rule that drops all input" "192.168.50.100 on 8443" client 192.168.50.1 8443
+isnt "rule counter counts" "0" "$(count smtp)"
+is "log carries the rule and the action" "argos:smtp:drop" "$(on fw1 "grep -a -o -m1 'argos:smtp:drop' /root/log.pcap | head -1")"
+
+echo "# schedule, in local time (fw1 clock set to Monday 22:30 in Sao Paulo = Tuesday 01:30 UTC)"
+on fw1 "date -u -s '2026-12-22 01:30:00' >/dev/null"
+night() { apply "{\"rules\":[{\"id\":\"night\",\"action\":\"drop\",\"protocol\":\"tcp\",\"destination\":{\"ports\":[\"80\"]},\"schedule\":{\"days\":[$1],\"start\":\"$2\",\"end\":\"$3\"}}]}" >/dev/null; }
+night 0 22:00 23:00; is "Monday 22:00-23:00 blocks" "FAILED*" "$(client 203.0.113.10 80)"
+night 1 22:00 23:00; is "Tuesday 22:00-23:00 does not" "10.10.1.2*" "$(client 203.0.113.10 80)"
+night 0 22:00 06:00; is "Monday 22:00-06:00 blocks" "FAILED*" "$(client 203.0.113.10 80)"
+night 0 08:00 18:00; is "Monday 08:00-18:00 does not" "10.10.1.2*" "$(client 203.0.113.10 80)"
+
+echo "# port forwards"
+is "forwards load" "applied in*" "$(apply '{"port_forwards":[{"id":"web","interface":"wan1","external_port":"3390","target":"192.168.50.100","target_port":8080},
+ {"id":"range","interface":"wan1","external_port":"7000-7002","target":"192.168.50.100","target_port":6000},
+ {"id":"only","interface":"wan1","external_port":"3391","target":"192.168.50.100","target_port":8080,"source":["203.0.113.10"]},
+ {"id":"steal","interface":"wan1","external_port":"8443","target":"192.168.50.100","target_port":8080},
+ {"id":"wan2","interface":"wan2","external_port":"3390","target":"192.168.50.100","target_port":8080}],"ping_wan":true}')"
+try "forward from the WAN keeps the source" "10.10.1.1 on 8080" isp 10.10.1.2 3390
+try "range keeps the offset" "10.10.1.1 on 6002" isp 10.10.1.2 7002
+try "source restriction blocks" "FAILED*" isp 10.10.1.2 3391
+try "source restriction lets in" "203.0.113.10 on 8080" isp 10.10.1.2 3391 --from 203.0.113.10
+is "reflection, address known only at run time" "* on 8080" "$(on client "ip netns exec srv $PROBE 10.10.1.2 3390")"
+is "reflection, configured address" "* on 8080" "$(on client "ip netns exec srv $PROBE 10.10.2.2 3390")"
+try "a forward cannot take the panel from the LAN" "192.168.50.100 on 8443" client 192.168.50.1 8443
+
+echo "# links"
+on fw1 "timeout 5 tcpdump -nn -i wan0 'src host 10.10.2.2' 2>/dev/null; true" >"$TMP/leak" & P=$!
+sleep 1.5
+try "WAN2 forward answers a remote client" "203.0.113.10 on 8080" isp 10.10.2.2 3390 --from 203.0.113.10
+is "WAN2 ping answers a remote client" "0" "$(on isp 'ping -c1 -W1 -I 203.0.113.10 10.10.2.2 >/dev/null; echo $?')"
+wait $P
+is "neither answer leaves by WAN1" "" "$(cat "$TMP/leak")"
+is "pinned rule loads" "applied in*" "$(apply '{"rules":[{"id":"pin","action":"allow","protocol":"tcp","destination":{"ports":["8081"]},"gateway":"gw2"}]}')"
+try "rule pinned to link 2" "10.10.2.2 on 8081" client 203.0.113.10 8081
+try "the rest stays on link 1" "10.10.1.2 on 80" client 203.0.113.10 80
+client 203.0.113.10 9000 stream 400 >"$TMP/s1" & P=$!
+sleep 1.5
+on fw1 "ip route replace default via 10.10.2.1 dev wan1"
+try "a new connection follows the new default route" "10.10.2.2 on 80" client 203.0.113.10 80
+wait $P
+is "an open connection stays on its link" "received 400 of 400*" "$(cat "$TMP/s1")"
+on fw1 "ip route replace default via 10.10.1.1 dev wan0"
+
+echo "# DNS"
+apply '{}' >/dev/null
+is "DNS to any server is answered by ARGOS" "192.0.2.53" "$(on client 'dig +short +time=2 +tries=1 @203.0.113.10 argos.test')"
+is "DNS over TCP too" "192.0.2.53" "$(on client 'dig +tcp +short +time=2 +tries=1 @203.0.113.10 argos.test')"
+try "DNS over TLS refused" "FAILED* after 0.*" client 203.0.113.10 853
+try "known DNS over HTTPS refused" "FAILED* after 0.*" client 1.1.1.1 443
+try "other HTTPS works" "10.10.1.2 on 443" client 203.0.113.10 443
+
+echo "# limits"
+is "limits load" "applied in*" "$(apply '{"rules":[{"id":"few","action":"allow","protocol":"tcp","destination":{"ports":["9000"]},"max_conn_per_source":3}],
+ "port_forwards":[{"id":"web","interface":"wan1","external_port":"3390","target":"192.168.50.100","target_port":8080}]}')"
+try "connections per source" "opened 3" client 203.0.113.10 9000 hold 5
+burst=$(isp 10.10.1.2 3390 burst 600)
+n=$(cut -d' ' -f2 <<<"$burst")
+if [[ "$n" =~ ^[0-9]+$ ]] && [ "$n" -ge 150 ] && [ "$n" -lt 500 ]; then ok "a flood from one source is cut ($burst)"; else bad "a flood from one source is cut" "$burst"; fi
+
+echo "# changing rules under load"
+FWD='"port_forwards":[{"id":"web","interface":"wan1","external_port":"3390","target":"192.168.50.100","target_port":8080}]'
+apply "{$FWD}" >/dev/null
+sleep 3                                              # lets the flood's rate limit recover
+client 203.0.113.10 9000 stream 1200 >"$TMP/out" & P1=$!
+isp 10.10.1.2 3390 stream 1200 >"$TMP/in" & P2=$!
+sleep 1
+on fw1 "for i in \$(seq 12); do python3 /root/t/apply.py '{$FWD,\"rules\":[{\"id\":\"n'\$i'\",\"action\":\"drop\",\"protocol\":\"tcp\",\"destination\":{\"ports\":[\"25\"]}}]}'; done" >"$TMP/swaps" 2>&1
+is "transfers still running after the last change" "2" "$(jobs -r | wc -l)"
+wait $P1 $P2
+is "12 rule changes applied" "12" "$(grep -c '^applied' "$TMP/swaps")"
+is "outgoing transfer survived" "received 1200 of 1200*" "$(cat "$TMP/out")"
+is "incoming transfer survived" "received 1200 of 1200*" "$(cat "$TMP/in")"
+sed 's/^/      /' "$TMP/out" "$TMP/in" "$TMP/swaps"
+
+echo "# safety"
+on fw1 "sed 's/chain forward/chain forward broken/' /etc/argos/rendered/argos.nft >/root/broken.nft"
+is "a broken ruleset is refused with a message" "Regras de firewall recusadas*" "$(on fw1 "cd /opt/argos && python3 -c '
+import pathlib
+from argos.modules.firewall import module, PATH
+print(module.check({PATH: pathlib.Path(\"/root/broken.nft\")})[0])'" | head -1)"
+try "the running rules did not change" "10.10.1.2 on 80" client 203.0.113.10 80
+is "other tables are left alone" "*table inet other*" "$(on fw1 'nft add table inet other; python3 /root/t/apply.py >/dev/null; nft list tables; nft delete table inet other' | tr '\n' ' ')"
+on fw1 "python3 -c '
+import json
+print(json.dumps({\"aliases\": [{\"id\": \"big\", \"kind\": \"address\", \"values\": [f\"11.{a}.{b}.1\" for a in range(80) for b in range(250)]}],
+  \"rules\": [{\"id\": \"big\", \"action\": \"drop\", \"destination\": {\"address_aliases\": [\"big\"]}}]}))' >/root/big.json"
+big=$(on fw1 'python3 /root/t/apply.py @/root/big.json' 2>&1)
+is "alias with 20000 addresses (${big:0:60})" "applied in*" "$big"
+
+[ $FAILED = 0 ] && echo "ALL PASSED" || echo "SOME FAILED"
+exit $FAILED
