@@ -1,6 +1,6 @@
 #!/bin/bash
 # Address lists on a real kernel: lab/test_feeds.sh [lab name]
-# client -- fw1 -- isp. The isp serves the lists. The table is a minimal one with the sets the firewall module declares.
+# client -- fw1 -- isp. The isp serves the lists. The rules are the real firewall module's, so argos/modules/firewall.py must be in the tree.
 # Country data comes from the real source, through the VM's management link: that part needs internet.
 set -u
 cd "$(dirname "$0")/.."
@@ -61,24 +61,29 @@ st = feeds.module.status()["lists"][0]
 print("entries", st["entries"], "error", st["error"], "| fetch %.1f s, build and swap %.1f s, peak %d MB" % (
     t1 - t0, time.time() - t1, resource.getrusage(resource.RUSAGE_SELF).ru_maxrss // 1024))
 E
-cat >"$TMP/argos.nft" <<'E'
-table inet argos { }
-delete table inet argos
-table inet argos {
-	set alias_x { type ipv4_addr; flags interval; auto-merge; }
-	set alias6_x { type ipv6_addr; flags interval; auto-merge; }
-	chain forward {
-		type filter hook forward priority filter; policy accept;
-		ip daddr @alias_x counter drop
-		ip6 daddr @alias6_x counter drop
-	}
-}
-include "/etc/argos/rendered/feeds/x.nf[t]"
+cat >"$TMP/rules.py" <<'E'
+"""rules.py list|allbut: the firewall module with one rule, "drop what is on the list" or "drop all but the list"."""
+import pathlib, sys
+sys.path.insert(0, "/opt/argos")
+from argos.model import Config
+from argos.modules.firewall import module
+cfg = Config.parse_obj({
+    "interfaces": [{"id": "lan", "device": "lan0", "role": "lan"}, {"id": "wan1", "device": "wan0", "role": "wan"},
+                   {"id": "mgmt", "device": "mgmt0", "role": "sync"}],
+    "system": {"web_interfaces": ["lan", "mgmt"]},
+    "firewall": {"aliases": [{"id": "x", "kind": "url", "values": ["https://example.com/x"]}], "rules": [
+        {"id": "feed", "action": "drop", "destination": {"address_aliases": ["x"], "invert": sys.argv[1] == "allbut"}},
+        {"id": "lan_out", "action": "allow", "interfaces": ["lan"]}]}})
+[f] = module.render(cfg, "a")
+errors = module.check({f.path: pathlib.Path(f.path)}) if pathlib.Path(f.path).write_text(f.content) else []
+if errors: sys.exit("\n".join(errors))
+module.apply(cfg, "a", [f.path])
+print("loaded")
 E
 for vm in fw1 client isp; do on $vm mkdir -p /opt/argos/argos /srv /etc/argos/rendered /root/t & done; wait
 lab push "$LAB" fw1 argos/ /opt/argos/argos/ &
 for vm in fw1 client isp; do lab push "$LAB" $vm "$TMP/" /root/t/ & done; wait
-on fw1 'ip addr add 192.168.50.1/24 dev lan0; ip route add 198.51.100.0/24 via 10.10.1.1; sysctl -qw net.ipv4.ip_forward=1'
+on fw1 'ip addr add 192.168.50.1/24 dev lan0; ip route add 198.51.100.0/24 via 10.10.1.1'
 on isp 'ip addr add 198.51.100.1/24 dev wan0; ip addr add 198.51.100.66/24 dev wan0; ip route add 192.168.50.0/24 via 10.10.1.2
         python3 /root/t/lists.py
         systemd-run -q --unit=web --working-directory=/srv python3 -m http.server 8000
@@ -89,13 +94,21 @@ count() { on fw1 'nft -j list set inet argos alias_x' | "$PY" -c 'import json,sy
 has() { on fw1 "nft get element inet argos alias_x '{ $1 }' >/dev/null 2>&1 && echo yes || echo no"; }
 A=http://10.10.1.1:8000/a.txt B=http://10.10.1.1:8000/b.txt
 
-# ---------- first load: the file is ready before the rules ----------
+rules() { on fw1 "python3 /root/t/rules.py $1" 2>&1; }
+reach() { on client "ping -c3 -i0.2 -W1 198.51.100.$1 >/dev/null 2>&1 && echo open || echo blocked"; }
+
+# ---------- "all but this list" before and after the first download ----------
+is "the rules load without a list" loaded "$(rules allbut)"
+is "all but the list: cuts nothing while there is no list" "open open" "$(reach 1) $(reach 66)"
 r=$(drive url $A)
-is "100 000 networks validated before the table exists" "entries 100002 error None*" "$r" "${r#*| }"
-is "the firewall's ruleset loads with the file" "" "$(on fw1 'nft -f /root/t/argos.nft' 2>&1)"
-is "the set holds them" 100001 "$(count)"
-is "a listed address is blocked" "*100% packet loss*" "$(on client 'ping -c3 -i0.2 -W1 198.51.100.66')"
-is "the others are not" "* 0% packet loss*" "$(on client 'ping -c3 -i0.2 -W1 198.51.100.1')"
+is "first download of 100 000 networks, live" "entries 100002 error None*" "$r" "${r#*| }"
+is "now it counts, without a reload" "blocked open" "$(reach 1) $(reach 66)"
+is "and as soon as the rules are loaded again" "loaded blocked open" "$(rules allbut) $(reach 1) $(reach 66)"
+
+# ---------- what is on the list ----------
+is "the rules load with the file" loaded "$(rules list)"
+is "the set holds it" 100001 "$(count)"
+is "a listed address is blocked, the others are not" "blocked open" "$(reach 66) $(reach 1)"
 
 # ---------- swaps under traffic ----------
 on client 'python3 /root/t/stream.py 198.51.100.1 75' >"$TMP/stream.out" 2>&1 & STREAM=$!
@@ -120,7 +133,7 @@ r=$(drive url $A)
 is "source unreachable: the last good copy stays" "entries 100002 error falha ao baixar*" "$r" "${r#*| }"
 is "same file on disk" "$before" "$(sum)"
 is "same content in the kernel" 100001 "$(count)"
-on fw1 'nft delete table inet argos && nft -f /root/t/argos.nft'
+on fw1 'nft delete table inet argos && nft -f /etc/argos/rendered/argos.nft'
 is "and after a restart of the rules" 100001 "$(count)"
 lab link "$LAB" fw1 wan0 on
 

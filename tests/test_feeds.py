@@ -24,6 +24,9 @@ iana|ZZ|ipv6|::|8|19960801|reserved|ietf|iana
 """
 
 
+READY = "add element inet argos ready_geo { ipv4, ipv6 }\n"
+
+
 def cfg(*aliases):
     return Config.parse_obj({"firewall": {"aliases": list(aliases)}})
 
@@ -137,10 +140,10 @@ def test_country_end_to_end_and_change_without_internet(m, web):
     assert m.refresh(c) == []
     m.apply(c, "a", [])
     assert out("geo") == ("add element inet argos alias_geo { 200.160.0.0-200.160.3.255 }\n"
-                          "add element inet argos alias6_geo { 2001:1280::-2001:1280:ffff:ffff:ffff:ffff:ffff:ffff }\n")
+                          "add element inet argos alias6_geo { 2001:1280::-2001:1280:ffff:ffff:ffff:ffff:ffff:ffff }\n" + READY)
     web.shutdown()
     m.apply(cfg(country("US")), "a", [])
-    assert out("geo") == "add element inet argos alias_geo { 8.8.8.0-8.8.8.255 }\n"        # no line for the empty family
+    assert out("geo") == "add element inet argos alias_geo { 8.8.8.0-8.8.8.255 }\n" + READY        # no line for the empty family
     m.apply(c, "a", [])                              # rollback
     assert "200.160.0.0" in out("geo")
 
@@ -149,7 +152,8 @@ def test_live_set_changes_in_one_transaction_and_only_when_needed(m, web):
     c = cfg(url(web.url))
     m.refresh(c)
     m.apply(c, "a", [])
-    assert m.calls[0][0] == ("-c", "-f", "-")        # no table yet: validated, loaded later by the firewall
+    assert [args for args, _ in m.calls] == [("-c", "-f", "-")]     # no table yet: the firewall loads the file later
+    assert "inet argos " not in m.calls[0][1]        # validated away from the live table
     m.live = True
     m.apply(c, "a", [])
     assert len(m.calls) == 1
@@ -157,8 +161,31 @@ def test_live_set_changes_in_one_transaction_and_only_when_needed(m, web):
     feeds.cache(next(iter(feeds.sources(c.firewall.aliases[0])))).unlink()
     m.refresh(c)
     m.apply(c, "a", [])
-    assert m.calls[1] == (("-f", "-"), "flush set inet argos alias_lista\nflush set inet argos alias6_lista\n"
-                                       "add element inet argos alias_lista { 198.51.100.2 }\n")
+    assert m.calls[1][0] == ("-c", "-f", "-")
+    assert m.calls[2] == (("-f", "-"), "flush set inet argos alias_lista\nflush set inet argos alias6_lista\nflush set inet argos ready_lista\n"
+                                       "add element inet argos alias_lista { 198.51.100.2 }\n"
+                                       "add element inet argos ready_lista { ipv4, ipv6 }\n")
+
+
+def test_ready_only_when_every_source_has_a_copy(m, web):
+    """"All but this list" must not count while part of the list is unknown."""
+    c = cfg(url(web.url, "http://127.0.0.1:9/x"))
+    m.refresh(c)
+    m.apply(c, "a", [])
+    assert "198.51.100.1" in out("lista") and "ready_" not in out("lista")
+    c = cfg(url(web.url))
+    m.apply(c, "a", [])
+    assert "ready_lista" in out("lista")
+
+
+def test_file_is_in_place_before_the_live_swap(m, web, monkeypatch):
+    """A firewall reload in between loads the file, so it must already hold the new content."""
+    seen = []
+    monkeypatch.setattr(feeds, "swap", lambda i, text: seen.append(out(i) == text))
+    c = cfg(url(web.url))
+    m.refresh(c)
+    m.apply(c, "a", [])
+    assert seen == [True]
 
 
 @pytest.mark.parametrize("fault", [{"code": 500}, {"body": b""}, {"body": b"<html>login</html>"}, {"missing": 50}])

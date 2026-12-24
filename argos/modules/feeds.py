@@ -172,13 +172,17 @@ def ranges(a: Alias) -> Dict[int, List[Range]]:
     return out
 
 
-def elements(alias_id: str, found: Dict[int, List[Range]]) -> str:
-    """Only numbers formatted by ipaddress reach the ruleset, never text from a list."""
+def elements(alias_id: str, found: Dict[int, List[Range]], complete: bool) -> str:
+    """Only numbers formatted by ipaddress reach the ruleset, never text from a list.
+    complete: every source has a copy. Until then "all but this list" would hit what is only not known yet."""
     out = ""
     for v, name in ((4, "alias"), (6, "alias6")):
         if found[v]:
             items = ", ".join(str(IP[v](lo)) if lo == hi else f"{IP[v](lo)}-{IP[v](hi)}" for lo, hi in found[v])
             out += f"add element inet argos {name}_{alias_id} {{ {items} }}\n"
+    if out and complete:
+        # Both families even if only one has entries: no IPv6 address is on an IPv4 list, so "all but" includes them all.
+        out += f"add element inet argos ready_{alias_id} {{ ipv4, ipv6 }}\n"
     return out
 
 
@@ -187,17 +191,29 @@ def nft(*args: str, text: str = "") -> subprocess.CompletedProcess:
     return subprocess.run(["nft", *args], input=text, capture_output=True, text=True, timeout=120)
 
 
-def load(alias_id: str, text: str) -> None:
-    """Swap the live sets in one transaction: a packet sees the old content or the new, and no connection is touched.
-    Without live sets yet, only validate: the firewall loads the file together with its rules."""
-    sets = {f"alias_{alias_id}": "ipv4_addr", f"alias6_{alias_id}": "ipv6_addr"}
-    if all(nft("-t", "list", "set", "inet", "argos", s).returncode == 0 for s in sets):
-        r = nft("-f", "-", text="".join(f"flush set inet argos {s}\n" for s in sets) + text)
-    else:
-        declare = "".join(f"set {s} {{ type {t}; flags interval; auto-merge; }}\n" for s, t in sets.items())
-        r = nft("-c", "-f", "-", text=f"table inet argos {{\n{declare}}}\n{text}")
+def set_types(alias_id: str) -> Dict[str, str]:
+    """The sets of one alias, declared by the firewall module."""
+    return {f"alias_{alias_id}": "ipv4_addr; flags interval; auto-merge", f"alias6_{alias_id}": "ipv6_addr; flags interval; auto-merge",
+            f"ready_{alias_id}": "nf_proto"}
+
+
+def refused(r: subprocess.CompletedProcess) -> None:
     if r.returncode:
         raise RuntimeError(f"o nftables recusou os endereços: {r.stderr.strip()[:300]}")
+
+
+def validate(alias_id: str, text: str) -> None:
+    """In a table of its own that is never loaded, so what is live does not matter."""
+    declare = "".join(f"set {s} {{ type {t}; }}\n" for s, t in set_types(alias_id).items())
+    refused(nft("-c", "-f", "-", text=f"table inet argos_check {{\n{declare}}}\n" + text.replace("inet argos ", "inet argos_check ")))
+
+
+def swap(alias_id: str, text: str) -> None:
+    """Live sets change in one transaction: a packet sees the old content or the new, and no connection is touched.
+    Without them there is nothing to do: the firewall loads the file together with its rules."""
+    sets = set_types(alias_id)
+    if all(nft("-t", "list", "set", "inet", "argos", s).returncode == 0 for s in sets):
+        refused(nft("-f", "-", text="".join(f"flush set inet argos {s}\n" for s in sets) + text))
 
 
 class FeedsModule:
@@ -249,9 +265,11 @@ class FeedsModule:
                 continue
             try:
                 found = ranges(a)
-                text = elements(a.id, found)
-                load(a.id, text)
+                text = elements(a.id, found, all(t for _, t in stamps))
+                validate(a.id, text)
+                # The file first: if the firewall reloads right now, it loads this same content.
                 write(OUT / f"{a.id}.nft", [text])
+                swap(a.id, text)
             except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as e:
                 self.failed[a.id] = (time.time(), str(e))
                 continue
