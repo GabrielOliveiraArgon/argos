@@ -24,6 +24,7 @@ MAX_QUEUE = 200_000      # rows kept in memory, per table, while the disk does n
 MAX_ROWS = 5_000_000     # per log table, whatever the retention in days says
 ROW_BYTES = 150          # used to shrink MAX_ROWS on small disks
 CHUNK = 5000             # rows removed at a time, so that cleaning never blocks writing for long
+PRUNE_S = 0.5            # and for this long per batch; the rest goes with the next one
 LIVE_PER_S = 100         # items per second and kind handed to subscribers; the database gets them all
 HOUR_KEYS = 1000         # keys kept per hour and ranking
 MAX_DEVICES = 10_000     # forged MAC addresses must not fill the disk
@@ -92,6 +93,7 @@ class Store:
         self._ended: List[Tuple[int, Dict[str, Counter]]] = []
         self._devices = {r[0]: list(r) for r in self._db.execute("SELECT * FROM devices")}
         self._dirty = set()                           # MAC addresses to write
+        self._unpruned = 0                            # log rows written since the last cleaning
         self._hourly_due = self._prune_due = self._roll_due = 0.0
         self._thread = threading.Thread(target=self._writer, name="store", daemon=True)
         self._thread.start()
@@ -265,6 +267,7 @@ class Store:
                                           for key, n in c.most_common(HOUR_KEYS)])
                 self._db.executemany("INSERT OR REPLACE INTO devices VALUES(?,?,?,?,?)", devices)
                 self._db.execute("COMMIT")
+                self._unpruned += sum(len(buf[t]) for t in FILTER)
             except sqlite3.Error:
                 if self._db.in_transaction:
                     self._db.execute("ROLLBACK")
@@ -282,16 +285,19 @@ class Store:
             self._prune(now)
 
     def _prune(self, now):
-        if now < self._prune_due:
+        if now < self._prune_due and self._unpruned < CHUNK:
             return
         logs = now - self._log_days * 86400
-        more = False
-        for t in FILTER:
-            # Lowest ids are the oldest rows, so no index on ts is needed.
-            c = self._db.execute(f"DELETE FROM {t} WHERE id IN (SELECT id FROM {t} ORDER BY id LIMIT {CHUNK}) "
-                                 "AND (ts < ? OR id <= ?)", (logs, self._ids[t] - self._max_rows))
-            more |= c.rowcount == CHUNK
+        stop, more = time.monotonic() + PRUNE_S, set(FILTER)
+        while more and time.monotonic() < stop:
+            for t in sorted(more):
+                # Lowest ids are the oldest rows, so no index on ts is needed.
+                c = self._db.execute(f"DELETE FROM {t} WHERE id IN (SELECT id FROM {t} ORDER BY id LIMIT {CHUNK}) "
+                                     "AND (ts < ? OR id <= ?)", (logs, self._ids[t] - self._max_rows))
+                if c.rowcount < CHUNK:
+                    more.discard(t)
         self._prune_due = 0.0 if more else now + 60
+        self._unpruned = 0
         if now < self._roll_due:
             return
         gone = now - self._metric_days * 86400

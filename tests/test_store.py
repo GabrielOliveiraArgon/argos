@@ -106,6 +106,20 @@ def test_retention_by_age_and_by_count(st):
     assert st._read("SELECT count(*) FROM fw") == [(30,)]
 
 
+def test_flood_stays_within_the_row_limit(st):
+    st._max_rows = 20_000
+    st.flush()                                                                   # the next cleaning is a minute away
+    for _ in range(8):
+        st.add_fw([fw()] * 30_000)
+        st.flush()
+        assert st._read("SELECT count(*) FROM fw")[0][0] <= 20_000 + S.CHUNK
+    size = os.path.getsize(st.path)
+    for _ in range(4):
+        st.add_fw([fw()] * 30_000)
+        st.flush()
+    assert os.path.getsize(st.path) <= size * 1.1                                # freed pages are reused
+
+
 def test_metric_rollup_and_series(st):
     now = time.time()
     base = (now - 2 * 86400) // 300 * 300
