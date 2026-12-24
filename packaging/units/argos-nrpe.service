@@ -1,0 +1,24 @@
+[Unit]
+Description=ARGOS: verificações do Nagios (NRPE)
+After=network.target argos-firewall.service
+ConditionPathExists=/etc/argos/rendered/nrpe.cfg
+StartLimitIntervalSec=0
+
+[Service]
+User=nagios
+Group=nagios
+ExecStart=/usr/sbin/nrpe -c /etc/argos/rendered/nrpe.cfg -f
+Restart=always
+RestartSec=5
+CapabilityBoundingSet=
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelModules=yes
+ProtectKernelTunables=yes
+ProtectControlGroups=yes
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+RestrictSUIDSGID=yes
+LockPersonality=yes
