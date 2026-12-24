@@ -32,6 +32,8 @@ https://docs.suricata.io/en/latest/security.html https://docs.suricata.io/en/lat
 - The archive of that day: 53,291 active rules, 53,285 taken by our filter, unpacked and filtered in 3 s with 122 MB.
 
 ## To prove in a VM with Debian 13
+
+`lab/test_ids.sh` covers this list. It has not run yet.
 1. `suricata -T` accepts the generated file, and warns of no unknown key. Several keys come from the source's example file, read in part.
 2. The unit starts with DynamicUser and only CAP_NET_ADMIN, opens the four queues and writes to /run/argos/ids.sock, also when
    the daemon starts later or restarts.
