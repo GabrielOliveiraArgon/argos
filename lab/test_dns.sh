@@ -265,7 +265,7 @@ is "DNS over HTTPS for clients" "$(lab ssh "$N" client "dig +https -p 8053 +shor
 is "extra client network" "$(lab ssh "$N" isp "dig +time=2 +tries=1 +short -b 198.51.100.9 @10.10.1.2 www.example.net")" "203.0.113.80"
 is "log without client addresses" "$(lab ssh "$N" fw1 "sleep 1; grep -c . /tmp/rows; grep -c 192.168.50 /tmp/rows")" "[1-9]*?0"
 
-if [ -f "$HERE/argos/modules/firewall.py" ]; then
+if grep -qs set4 "$HERE/argos/modules/firewall.py"; then
 echo "--- only what is allowed"
 base ',"danger_domains":["golpe.gov.br"]' | sed 's/"name":"Bad",/"name":"Bad","beats_allowed":true,/; s/"clients":\["192.168.50.5"\],/&"default_action":"deny","allowed_domains":["gov.br","example.org","www.google.com","orgao.example.net"],/; s/"192.168.50.2\/24"\]}}\]/"192.168.50.2\/24"]}},{"id":"wan1","device":"wan0","role":"wan"},{"id":"mgmt","device":"mgmt0","role":"sync"}],"firewall":{"rules":[{"id":"lan_out","action":"allow","interfaces":["lan"]}]}/' > /tmp/argos-deny-$$; put < /tmp/argos-deny-$$
 lab ssh "$N" fw1 "ip route replace 203.0.113.0/24 via 10.10.1.1"
@@ -302,7 +302,7 @@ is "a standby node loads them" "$(lab ssh "$N" fw1 "nft flush set inet argos ok4
 base | put; apply
 is "its resolver stops with the restriction" "$(lab ssh "$N" fw1 "systemctl is-active argos-locked@balcao; nft delete table inet argos; echo standalone > /run/argos/role")" "inactive"
 else
-  echo "SKIP restricted group: needs the firewall module"
+  echo "SKIP restricted group: needs a firewall module with the address lock"
 fi
 
 echo "--- 200 thousand domains"
