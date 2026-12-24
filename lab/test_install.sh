@@ -132,6 +132,7 @@ check "regras corrompidas: bloqueio total" fw "cd /etc/argos/rendered; cp -p arg
     ! /opt/argos/current/packaging/argos-firewall-load && test \$(cat /proc/sys/net/ipv4/ip_forward) = 0 && test \$($rules | grep -c 'policy drop') = 2; r=\$?
     cat /root/ok.nft >argos.nft; /opt/argos/current/packaging/argos-firewall-load; systemctl enable --now argos; exit \$r"
 check "um serviço acerta a hora" fw "systemctl is-active argos-chrony chrony; systemctl is-active -q argos-chrony || systemctl is-active -q chrony"
+echo "     ativo: $(fw 'for u in argos-chrony chrony systemd-timesyncd; do systemctl is-active -q $u && echo $u; done' | tr '\n' ' ')"
 check "aparelhos bloqueados e portal entram no boot, e com defeito não derrubam o resto" fw "cd /etc/argos/rendered; load=/opt/argos/current/packaging/argos-firewall-load; bad=0
     up() { test \$(cat /proc/sys/net/ipv4/ip_forward) = 1 && $rules | grep -q 'hook forward'; }
     for p in devices portal; do
