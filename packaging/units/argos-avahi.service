@@ -1,0 +1,17 @@
+[Unit]
+Description=ARGOS: descoberta entre redes (mDNS)
+After=network.target argos-firewall.service
+ConditionPathExists=/etc/argos/rendered/avahi.conf
+StartLimitIntervalSec=0
+
+[Service]
+ExecStart=/usr/sbin/avahi-daemon -s -f /etc/argos/rendered/avahi.conf
+Restart=always
+RestartSec=5
+ProtectSystem=full
+ProtectHome=yes
+PrivateTmp=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes

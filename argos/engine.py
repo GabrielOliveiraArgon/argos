@@ -1,0 +1,567 @@
+"""Turns a Config into a running system, and back again when something goes wrong.
+
+On disk:
+  /etc/argos/config.json            the confirmed document: {revision, ts, user, comment, config}
+  /etc/argos/node.json              {"node": "a"}
+  /var/lib/argos/revisions/N.json   every confirmed document, same envelope
+  /var/lib/argos/pending.json       applied but not confirmed yet, same envelope + expires_at
+  /var/lib/argos/rendered.json      generated files we own, {path: module}
+
+State lives in these files, guarded by one flock, so the CLI and the daemon can both use an Engine.
+"""
+import contextlib
+import fcntl
+import functools
+import importlib
+import json
+import logging
+import os
+import re
+import shutil
+import tempfile
+import threading
+import time
+from pathlib import Path, PurePosixPath
+from typing import Any, Callable, Dict, List, Optional, Tuple
+
+from pydantic.v1 import ValidationError
+
+from .contracts import ETC, RENDERED, RUN, VAR, File
+from .migrate import migrate
+from .model import Config
+
+log = logging.getLogger("argos.engine")
+MODULE_NAMES = ("network", "feeds", "firewall", "devices", "wan", "qos", "dns", "dhcp", "vpn", "ids", "portal", "services", "extras",
+                "ha")                                # apply order
+ESSENTIAL = {"network", "firewall", "wan", "dns", "dhcp", "ha", "logs"}
+CONFIRM_S = 60
+LOCK_WAIT_S = 30
+KEEP_REVISIONS = 200
+
+
+class ApplyError(Exception):
+    """errors: [{"path", "message"}]. code: invalid | failed | stale | pending | busy."""
+
+    def __init__(self, errors: List[Dict[str, str]], code: str = "invalid"):
+        super().__init__("; ".join(e["message"] for e in errors))
+        self.errors, self.code = errors, code
+
+
+def _err(path: str, message: str) -> Dict[str, str]:
+    return {"path": path, "message": message}
+
+
+def load_modules() -> list:
+    names = [f"argos.modules.{n}" for n in MODULE_NAMES] + ["argos.logs"]    # logs owns ulogd.conf
+    return [m.module for m in map(load_part, names) if m]
+
+
+def load_part(name: str):
+    """None if the part is not in this version yet. The essential ones must exist, and any other import error is an error."""
+    try:
+        return importlib.import_module(name)
+    except ModuleNotFoundError as e:
+        if e.name != name or name.rpartition(".")[2] in ESSENTIAL:
+            raise
+        log.warning("%s is not part of this version", name)
+        return None
+
+
+def as_dict(cfg: Config) -> Dict[str, Any]:
+    return json.loads(cfg.json())
+
+
+def load_document(doc: Dict[str, Any]) -> Config:
+    """Any document that was ever saved, whatever the version that wrote it."""
+    return Config.parse_obj(migrate(doc))
+
+
+# The model speaks English; the interface does not. First pydantic's own types, then our messages.
+_PT = {
+    "value_error.missing": "campo obrigatório",
+    "value_error.extra": "campo desconhecido",
+    "type_error.none.not_allowed": "campo obrigatório",
+    "type_error.integer": "informe um número inteiro",
+    "type_error.float": "informe um número",
+    "type_error.bool": "informe verdadeiro ou falso",
+    "type_error.str": "informe um texto",
+    "type_error.list": "informe uma lista",
+    "type_error.dict": "informe um objeto",
+    "value_error.str.regex": "formato inválido",
+    "value_error.const": "opção inválida",
+    "value_error.jsondecode": "JSON inválido",
+    "value_error.any_str.min_length": "use ao menos {} caracteres",
+    "value_error.any_str.max_length": "use no máximo {} caracteres",
+    "value_error.list.min_items": "a lista precisa de ao menos {} item(ns)",
+    "value_error.list.max_items": "a lista aceita no máximo {} item(ns)",
+    "value_error.number.not_ge": "o mínimo é {}",
+    "value_error.number.not_le": "o máximo é {}",
+    # the same from pydantic 2, which reads the bodies of the API
+    "missing": "campo obrigatório",
+    "extra_forbidden": "campo desconhecido",
+    "int_type": "informe um número inteiro",
+    "int_parsing": "informe um número inteiro",
+    "int_from_float": "informe um número inteiro",
+    "float_type": "informe um número",
+    "float_parsing": "informe um número",
+    "bool_type": "informe verdadeiro ou falso",
+    "bool_parsing": "informe verdadeiro ou falso",
+    "string_type": "informe um texto",
+    "list_type": "informe uma lista",
+    "dict_type": "informe um objeto",
+    "model_attributes_type": "informe um objeto",
+    "string_pattern_mismatch": "formato inválido",
+    "literal_error": "opção inválida",
+    "json_invalid": "JSON inválido",
+    "string_too_short": "use ao menos {} caracteres",
+    "string_too_long": "use no máximo {} caracteres",
+    "too_short": "a lista precisa de ao menos {} item(ns)",
+    "too_long": "a lista aceita no máximo {} item(ns)",
+    "greater_than_equal": "o mínimo é {}",
+    "less_than_equal": "o máximo é {}",
+}
+_LIMITS = ("limit_value", "ge", "le", "min_length", "max_length")
+_NOUNS = {"rule": "regra", "gateway": "link", "route": "rota", "load balancer": "balanceador", "blocklist": "lista de bloqueio",
+          "DNS policy": "política de DNS", "DNS record": "registro de DNS", "port forward": "redirecionamento de porta",
+          "outbound NAT": "NAT de saída", "virtual IP": "IP virtual", "DHCP scope": "faixa de DHCP",
+          "device": "dispositivo", "person": "pessoa"}
+_NOUN = re.compile(rf"(^|\(|por |a )({'|'.join(_NOUNS)})(?=[ )])")
+_MODEL = [(re.compile(a), b) for a, b in (
+    (r"invalid domain(?:: (.*))?", r"domínio inválido: \1"),
+    (r"invalid address: (.*)", r"endereço inválido: \1"),
+    (r"invalid host: (.*)", r"nome ou endereço inválido: \1"),
+    (r"invalid port: (.*)", r"porta inválida: \1"),
+    (r"invalid country code: (.*)", r"código de país inválido: \1"),
+    (r"invalid URL", "endereço da web inválido"),
+    (r"invalid MAC", "endereço MAC inválido"),
+    (r"invalid e-mail", "e-mail inválido"),
+    (r"invalid device", "nome de porta de rede inválido"),
+    (r"control characters are not allowed", "use uma única linha, sem caracteres de controle"),
+    (r"vlan_parent and vlan_id go together", "a VLAN precisa da porta e do número"),
+    (r"pppoe needs a user and an id of up to 11 characters", "o PPPoE precisa de usuário e de um id de até 11 caracteres"),
+    (r"members are for bridge and bond, which need at least one", "portas-membro servem só para bridge e bond, que precisam de ao menos uma"),
+    (r"day must be 0\.\.6", "o dia deve ser de 0 (segunda) a 6 (domingo)"),
+    (r"ports need protocol tcp, udp or tcp_udp", "portas exigem o protocolo TCP, UDP ou ambos"),
+    (r"out_interfaces and gateway are for forward rules", "interface de saída e link só valem em regras de passagem"),
+    (r"wildcards are not allowed here", "curinga não é permitido aqui"),
+    (r"use ip, ip@port or ip@port#tls-name", "use ip, ip@porta ou ip@porta#nome-tls"),
+    (r"network too small", "rede pequena demais"),
+    (r"min_pct is above max_pct", "o mínimo está acima do máximo"),
+    (r"use networks of up to 1024 addresses", "use redes de até 1024 endereços"),
+    (r"the guaranteed shares add up to more than 100%", "as garantias somam mais de 100%"),
+    (r"the panel or SSH port is already used by another ARGOS service", "a porta do painel ou do SSH já é usada por outro serviço do ARGOS"),
+    (r"(.+): port (\S+) is already used by (.+)", r"\1: a porta \2 já é usada por \3"),
+    (r"(.+): network (\S+) overlaps (.+)", r"\1: a rede \2 se sobrepõe a \3"),
+    (r"duplicate (.+) id: \[?(.+?)\]?", r"id repetido (\1): \2"),
+    (r"(.+): unknown \[?(.+?)\]?", r"\1: não existe \2"),
+    (r"VPN interfaces are created by the VPN section", "interfaces de VPN são criadas na seção VPN"),
+    (r"a device is used twice .*", "uma porta de rede é usada duas vezes (interfaces, membros de bridge ou bond, VPNs)"),
+    (r'a DNS policy with id "default" is required', 'é preciso manter a política de DNS "default"'),
+    (r"HA needs both nodes with a sync_address", "a alta disponibilidade precisa do endereço de sincronização dos dois firewalls"),
+    (r"HA needs a secret of at least 32 characters", "a alta disponibilidade precisa de um segredo de ao menos 32 caracteres"),
+    (r"two virtual IPs on one interface share a vrid", "dois IPs virtuais da mesma interface usam o mesmo VRID"),
+    (r"not the MAC of a device", "este endereço MAC não é de um dispositivo"),
+    (r"a device needs a MAC or an address", "o dispositivo precisa de um MAC ou de um endereço"),
+    (r"a MAC or address belongs to two devices", "o mesmo MAC ou endereço está em dois dispositivos"),
+    (r"a group has two sets of limits", "o mesmo grupo tem limites repetidos"),
+    (r"two VPN clients have the same address", "dois clientes da VPN usam o mesmo endereço"),
+    (r"a VPN client's address must be a free one inside the server's network", "o endereço do cliente da VPN precisa estar livre e dentro da rede do servidor"),
+    (r"choose tls_auth or tls_crypt, not both", "escolha tls_auth ou tls_crypt, não os dois"),
+    (r"a VPN login needs both user and password", "o login da VPN precisa de usuário e senha"),
+    (r"an IPv6 gateway needs an IPv6 address to monitor", "um link IPv6 precisa de um endereço IPv6 para monitorar"),
+    (r"two networks take the same part of the IPv6 prefix", "duas redes usam a mesma parte do prefixo IPv6"),
+    (r"automatic IPv6 is for WAN links, and its prefix for LAN and OPT networks", "o IPv6 automático é para links de internet, e o prefixo dele para as redes LAN e OPT"),
+    (r"duplicate username", "nome de usuário repetido"),
+)]
+
+
+def _portuguese(text: str) -> str:
+    for pattern, pt in _MODEL:
+        m = pattern.fullmatch(text)
+        if m:
+            return _NOUN.sub(lambda n: n[1] + _NOUNS[n[2]], m.expand(pt))
+    return f"valor inválido: {text}"
+
+
+def explain(e: Exception) -> List[Dict[str, str]]:
+    own = getattr(e, "errors", None)
+    if not callable(own):                            # wizard.AnswerError carries its own list
+        return own if isinstance(own, list) else [_err("", str(e))]
+    out = []
+    for x in own():
+        known = _PT.get(x["type"])                   # only these are templates: the others may quote what was typed
+        msg = known.format(next((x["ctx"][k] for k in _LIMITS if k in x.get("ctx", {})), "")) if known else _portuguese(x["msg"])
+        out.append(_err(".".join(str(p) for p in x["loc"] if p != "__root__"), msg))
+    return out
+
+
+def write_atomic(path: Path, data: bytes, mode: int, owner: Optional[str] = None) -> None:
+    """Old content or new content after a power cut, never a mix."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp = tempfile.mkstemp(dir=path.parent, prefix=f".{path.name}.")
+    try:
+        with os.fdopen(fd, "wb") as f:
+            f.write(data)
+            f.flush()
+            if owner and os.geteuid() == 0:
+                user, _, group = owner.partition(":")
+                shutil.chown(tmp, user, group or None)
+            os.fchmod(f.fileno(), mode)
+            os.fsync(f.fileno())
+        os.replace(tmp, path)
+    except BaseException:
+        with contextlib.suppress(FileNotFoundError):
+            os.unlink(tmp)
+        raise
+    d = os.open(path.parent, os.O_RDONLY)
+    try:
+        os.fsync(d)
+    finally:
+        os.close(d)
+
+
+def _dump(doc: Any) -> bytes:
+    return json.dumps(doc, ensure_ascii=False).encode()
+
+
+@functools.lru_cache(maxsize=8)
+def _read_cached(path: str, _stamp: Tuple[int, int, int]) -> Tuple[Dict[str, Any], Config, str]:
+    doc = json.loads(Path(path).read_bytes())
+    cfg = load_document(doc["config"])
+    return doc, cfg, cfg.digest()
+
+
+@functools.lru_cache(maxsize=2 * KEEP_REVISIONS)
+def _meta_cached(path: str, _stamp: Tuple[int, int, int]) -> Dict[str, Any]:
+    doc = json.loads(Path(path).read_bytes())
+    return {k: doc[k] for k in ("revision", "ts", "user", "comment")}
+
+
+def _stamp(path: Path) -> Optional[Tuple[int, int, int]]:
+    try:
+        s = path.stat()
+    except FileNotFoundError:
+        return None
+    return s.st_ino, s.st_mtime_ns, s.st_size
+
+
+def account_changes(old: list, new: list) -> List[str]:
+    """What happened to the accounts, for the audit log. Never a secret, only that it changed."""
+    before, after = {u.username: u for u in old}, {u.username: u for u in new}
+    role = {"admin": "administrador", "viewer": "consulta"}
+    out = [f"Conta {n} removida" for n in before if n not in after]
+    for n, u in after.items():
+        b = before.get(n)
+        if not b:
+            out.append(f"Conta {n} criada, perfil {role[u.role]}" + (", com acesso aos relatórios por pessoa" if u.site_reports else ""))
+            continue
+        out += [f"Conta {n}: {text}" for changed, text in (
+            (b.role != u.role, f"perfil agora é {role[u.role]}"),
+            (b.password_hash != u.password_hash, "senha trocada"),
+            (b.totp_secret != u.totp_secret, "código do autenticador " + ("ligado ou trocado" if u.totp_secret else "desligado")),
+            (b.site_reports != u.site_reports, "acesso aos relatórios por pessoa " + ("liberado" if u.site_reports else "retirado")),
+        ) if changed]
+    return out
+
+
+class Engine:
+    def __init__(self, modules: list, store: Any = None, root: Path = Path("/")):
+        self.modules, self.store, self.root = modules, store, Path(root)
+        self.etc, self.var, self.run_dir = self._at(ETC), self._at(VAR), self._at(RUN)
+        self._config, self._pending = self.etc / "config.json", self.var / "pending.json"
+        self._revisions, self._manifest = self.var / "revisions", self.var / "rendered.json"
+        self._callbacks: List[Callable[[int, Config, str], None]] = []
+        self._deadline = 0.0                         # monotonic: a clock step must not stretch the timer
+        self._notify_lock = threading.Lock()
+        for d, mode in ((self.etc, 0o755), (self.var, 0o755), (self.run_dir, 0o755), (self._revisions, 0o700)):
+            d.mkdir(mode=mode, parents=True, exist_ok=True)
+        node = self.etc / "node.json"
+        self.node: str = json.loads(node.read_text())["node"] if node.exists() else "a"
+        self._seen = self.current()[::2]
+        self._users = self.current()[1].system.users
+
+    def _at(self, path) -> Path:
+        return self.root / str(path).lstrip("/")
+
+    def set_node(self, node: str) -> None:
+        if node not in ("a", "b"):
+            raise ValueError("o nó deve ser a ou b")
+        write_atomic(self.etc / "node.json", _dump({"node": node}), 0o644)
+        self.node = node
+
+    # ---------- reading. Returned Config objects are shared: treat them as read-only ----------
+    def _read(self, path: Path):
+        s = _stamp(path)
+        try:
+            return s and _read_cached(str(path), s)
+        except FileNotFoundError:                    # removed between the two calls
+            return None
+
+    def current(self) -> Tuple[int, Config, str]:
+        got = self._read(self._config)
+        if not got:
+            return 0, Config(), Config().digest()
+        return got[0]["revision"], got[1], got[2]
+
+    def running_config(self) -> Config:
+        """What is loaded right now, confirmed or not."""
+        got = self._read(self._pending)
+        return got[1] if got else self.current()[1]
+
+    def pending(self) -> Optional[Dict[str, Any]]:
+        got = self._read(self._pending)
+        return {"revision": got[0]["revision"], "expires_at": got[0]["expires_at"]} if got else None
+
+    def revisions(self) -> List[Dict[str, Any]]:
+        out = [_meta_cached(str(p), _stamp(p)) for p in self._revisions.glob("[0-9]*.json")]
+        return sorted(out, key=lambda m: -m["revision"])
+
+    def revision(self, n: int) -> Optional[Config]:
+        got = self._read(self._revisions / f"{int(n)}.json")
+        return got[1] if got else None
+
+    def on_confirmed(self, callback: Callable[[int, Config, str], None]) -> None:
+        self._callbacks.append(callback)
+
+    # ---------- the pieces of an apply ----------
+    @contextlib.contextmanager
+    def _lock(self):
+        with open(self.run_dir / "engine.lock", "w") as f:
+            end = time.monotonic() + LOCK_WAIT_S
+            while True:
+                try:
+                    fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    break
+                except BlockingIOError:
+                    if time.monotonic() > end:
+                        raise ApplyError([_err("", "outra alteração está em andamento, tente de novo")], "busy")
+                    time.sleep(0.1)
+            yield
+
+    def render(self, cfg: Config) -> Tuple[Dict[str, Dict[str, File]], List[Dict[str, str]]]:
+        """{module: {path: File}} and the errors found."""
+        files: Dict[str, Dict[str, File]] = {}
+        errors, seen = [], set()
+        for m in self.modules:
+            files[m.name] = {}
+            try:
+                for f in m.render(cfg, self.node):
+                    p = PurePosixPath(f.path)
+                    if PurePosixPath(RENDERED) not in p.parents or ".." in p.parts or f.path in seen:
+                        raise ValueError(f"caminho não permitido: {f.path}")
+                    seen.add(f.path)
+                    files[m.name][f.path] = f
+            except ValueError as e:                  # the module explains it, in Portuguese
+                errors.append(_err(m.name, str(e)))
+            except Exception as e:
+                log.exception("render %s", m.name)
+                errors.append(_err(m.name, f"falha ao gerar os arquivos: {e}"))
+        return files, errors
+
+    def _check(self, files: Dict[str, Dict[str, File]]) -> List[Dict[str, str]]:
+        errors = []
+        with tempfile.TemporaryDirectory(dir=self.run_dir, prefix="stage.") as tmp:   # tmpfs: may hold secrets
+            staged: Dict[str, Dict[str, Path]] = {}
+            for name, fs in files.items():
+                staged[name] = {}
+                for path, f in fs.items():
+                    to = Path(tmp) / PurePosixPath(path).relative_to(RENDERED)
+                    try:
+                        write_atomic(to, f.content.encode(), f.mode, f.owner)
+                    except (OSError, LookupError) as e:
+                        return [_err(name, f"falha ao preparar {path}: {e}")]
+                    staged[name][path] = to
+            for m in self.modules:
+                try:
+                    errors += [_err(m.name, msg) for msg in m.check(staged[m.name])]
+                except Exception as e:
+                    log.exception("check %s", m.name)
+                    errors.append(_err(m.name, f"falha na verificação: {e}"))
+        return errors
+
+    def _install(self, files: Dict[str, Dict[str, File]], prune: bool = True) -> Dict[str, List[str]]:
+        """Write what differs and remove what we wrote before and no longer need. Returns changes per module."""
+        old = json.loads(self._manifest.read_bytes()) if self._manifest.exists() else {}
+        new = {path: name for name, fs in files.items() for path in fs}
+        changed: Dict[str, List[str]] = {m.name: [] for m in self.modules}
+        write_atomic(self._manifest, _dump({**old, **new}), 0o600)
+        for name, fs in files.items():
+            for path, f in fs.items():
+                to, data = self._at(path), f.content.encode()
+                if not to.exists() or to.read_bytes() != data or to.stat().st_mode & 0o7777 != f.mode:
+                    write_atomic(to, data, f.mode, f.owner)
+                    changed[name].append(path)
+        if prune:
+            for path in sorted(set(old) - set(new)):
+                self._at(path).unlink(missing_ok=True)
+                changed.setdefault(old[path], []).append(path)
+            write_atomic(self._manifest, _dump(new), 0o600)
+        return changed
+
+    def _unload(self, begun: list) -> List[Dict[str, str]]:
+        """There is no earlier configuration: take away what the first apply had loaded, last in, first out.
+        Loading an empty configuration instead would shut the door on a remote installer."""
+        errors = []
+        try:
+            self._install({})
+        except OSError as e:
+            errors.append(_err("", f"falha ao remover arquivos: {e}"))
+        for m in reversed(begun):
+            try:
+                if hasattr(m, "unload"):
+                    m.unload()
+            except Exception as e:
+                log.exception("unload %s", m.name)
+                errors.append(_err(m.name, f"falha ao descarregar: {e}"))
+        if errors:
+            self.event("critical", "A instalação não foi desfeita por completo", {"errors": errors})
+        return errors
+
+    def _restore(self, begun: list) -> List[Dict[str, str]]:
+        """Bring back the confirmed configuration. Never stops half way: collects what failed.
+        begun: the modules whose apply() had started."""
+        rev, cfg, _ = self.current()
+        if rev == 0:
+            return self._unload(begun)
+        files, errors = self.render(cfg)
+        changed: Dict[str, List[str]] = {}
+        try:
+            changed = self._install(files, prune=not errors)
+        except Exception as e:
+            log.exception("restore files")
+            errors.append(_err("", f"falha ao gravar os arquivos: {e}"))
+        for m in self.modules:
+            try:
+                m.apply(cfg, self.node, changed.get(m.name, []))
+            except Exception as e:
+                log.exception("restore %s", m.name)
+                errors.append(_err(m.name, f"falha ao restaurar: {e}"))
+        if errors:
+            self.event("critical", f"A revisão {rev} não foi restaurada por completo", {"errors": errors})
+        return errors
+
+    def _commit(self, doc: Dict[str, Any]) -> None:
+        data = _dump({k: v for k, v in doc.items() if k != "expires_at"})
+        write_atomic(self._revisions / f"{doc['revision']}.json", data, 0o600)
+        write_atomic(self._config, data, 0o600)      # the commit point: nothing after it may fail the apply
+        with contextlib.suppress(OSError):
+            for p in sorted(self._revisions.glob("[0-9]*.json"), key=lambda p: int(p.stem))[:-KEEP_REVISIONS]:
+                p.unlink()
+
+    # ---------- public operations ----------
+    def validate(self, cfg: Config) -> List[Dict[str, str]]:
+        """Everything apply() verifies, without loading anything."""
+        try:
+            cfg = Config.parse_obj(as_dict(cfg))
+        except ValidationError as e:
+            return explain(e)
+        had_admin, has_admin = (any(u.role == "admin" for u in c.system.users) for c in (self.current()[1], cfg))
+        if had_admin and not has_admin:              # would lock everyone out and reopen the first-access page
+            return [_err("system.users", "é preciso manter ao menos um administrador")]
+        files, errors = self.render(cfg)
+        return errors or self._check(files)
+
+    def apply(self, config: Config, user: str, comment: str, revision: Optional[int] = None,
+              confirm: bool = True, base: Optional[int] = None) -> int:
+        """base: the revision the caller edited; refused if it is no longer the current one."""
+        with self._lock():
+            if self.pending():
+                raise ApplyError([_err("", "há uma alteração aguardando confirmação")], "pending")
+            rev = self.current()[0]
+            if base is not None and base != rev:
+                raise ApplyError([_err("", "a configuração mudou desde que você a abriu, recarregue a página")], "stale")
+            errors = self.validate(config)
+            if errors:
+                raise ApplyError(errors)
+            config = Config.parse_obj(as_dict(config))
+            doc = {"revision": revision or rev + 1, "ts": time.time(), "user": user, "comment": comment,
+                   "config": config.document()}
+            step, begun = "", []
+            try:
+                changed = self._install(self.render(config)[0])
+                for m in self.modules:
+                    step = m.name
+                    begun.append(m)
+                    m.apply(config, self.node, changed[m.name])
+                step = ""
+                if confirm and rev:                  # the first revision has nothing to roll back to
+                    self._deadline = time.monotonic() + CONFIRM_S
+                    write_atomic(self._pending, _dump({**doc, "expires_at": time.time() + CONFIRM_S}), 0o600)
+                else:
+                    self._commit(doc)
+            except BaseException as e:
+                log.exception("apply failed at %s", step or "files")
+                errors = [_err(step, f"falha ao aplicar: {e}")] + self._restore(begun)
+                self.event("error", "Alteração desfeita: falha ao aplicar", {"user": user, "errors": errors})
+                if not isinstance(e, Exception):
+                    raise
+                raise ApplyError(errors, "failed")
+        self._notify()
+        return doc["revision"]
+
+    def confirm(self) -> Optional[int]:
+        """The confirmed revision, or None if nothing was waiting (it may have expired)."""
+        with self._lock():
+            got = self._read(self._pending)
+            if not got:
+                return None
+            self._commit(got[0])
+            self._pending.unlink()
+        self._notify()
+        return got[0]["revision"]
+
+    def rollback(self, only_expired: bool = False) -> bool:
+        with self._lock():
+            p = self.pending()
+            if not p or (only_expired and time.monotonic() < self._deadline):
+                return False
+            try:
+                self._restore(self.modules)
+            finally:
+                self._pending.unlink(missing_ok=True)
+        self.event("warn", f"Revisão {p['revision']} desfeita: " +
+                   ("não foi confirmada a tempo" if only_expired else "cancelada"))
+        return True
+
+    def start(self) -> List[Dict[str, str]]:
+        """At daemon start: load the confirmed configuration, dropping one left unconfirmed by a crash or reboot."""
+        with self._lock():
+            left = self.pending()
+            # No revision but files of ours: the first apply was cut short.
+            errors = self._restore(self.modules) if self.current()[0] or self._manifest.exists() else []
+            self._pending.unlink(missing_ok=True)
+        if left:
+            self.event("warn", f"Revisão {left['revision']} desfeita: o sistema reiniciou antes da confirmação")
+        return errors
+
+    def tick(self) -> None:
+        """Called every second by the daemon: expires the timer and notices what the CLI did."""
+        if self.pending() and time.monotonic() >= self._deadline:
+            self.rollback(only_expired=True)
+        self._notify()
+
+    def _notify(self) -> None:
+        with self._notify_lock:
+            rev, cfg, sha = self.current()
+            if (rev, sha) == self._seen:
+                return
+            self._seen = (rev, sha)
+            old, self._users = self._users, cfg.system.users
+        got = self._read(self._config)
+        by = got and {k: got[0][k] for k in ("user", "comment")}
+        self.event("info", f"Revisão {rev} em vigor", by)
+        for text in account_changes(old, cfg.system.users):
+            self.event("info", text, by, "audit")
+        for cb in self._callbacks:
+            try:
+                cb(rev, cfg, sha)
+            except Exception:
+                log.exception("on_confirmed callback")
+
+    def event(self, level: str, message: str, data: Any = None, source: str = "config") -> None:
+        log.log({"info": 20, "warn": 30, "error": 40, "critical": 50}[level], "%s", message)
+        if self.store:
+            try:
+                self.store.event(level, source, message, data)
+            except Exception:                        # logging must never decide the fate of an apply
+                log.exception("store.event")

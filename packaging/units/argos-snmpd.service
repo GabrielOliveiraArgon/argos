@@ -1,0 +1,20 @@
+[Unit]
+Description=ARGOS: SNMP
+After=network.target argos-firewall.service
+ConditionPathExists=/etc/argos/rendered/snmpd.conf
+StartLimitIntervalSec=0
+
+[Service]
+Type=notify
+RuntimeDirectory=agentx
+# -C -c: only our file, not Debian's.
+ExecStart=/usr/sbin/snmpd -LOw -u Debian-snmp -g Debian-snmp -I -smux,mteTrigger,mteTriggerConf -f -C -c /etc/argos/rendered/snmpd.conf
+Restart=always
+RestartSec=5
+ProtectSystem=full
+ProtectHome=yes
+PrivateTmp=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes

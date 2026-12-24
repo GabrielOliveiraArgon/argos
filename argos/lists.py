@@ -1,0 +1,178 @@
+"""Blocklists: download, clean, store and search. The content is untrusted data: only valid domain names survive."""
+import json
+import mmap
+import os
+import re
+import tempfile
+import time
+from functools import lru_cache
+from pathlib import Path
+from typing import Any, Dict, Iterable, List, Optional, Tuple
+
+import httpx
+
+from .contracts import VAR
+from .model import Dns, norm_domain
+
+DIR = VAR / "lists"
+MAX_BYTES = 64 * 1024 * 1024
+MAX_ENTRIES = 1_000_000
+RETRY_S = 900
+SINKHOLES = {"0.0.0.0", "127.0.0.1", "::", "::1"}
+ADBLOCK = re.compile(r"(?:\|\|)([^\^/$*|]+)\^?(?:\$important)?\Z")
+
+
+@lru_cache(maxsize=None)
+def data(name: str) -> Any:
+    """Built-in data: services, blocklists (catalog), safe_search, encrypted_dns."""
+    return json.loads((Path(__file__).parent / "data" / f"{name}.json").read_text("utf-8"))
+
+
+def write(path: Path, chunks: Iterable[str], mode: int = 0o644) -> None:
+    """Atomic replacement, so a power cut never leaves half a file."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp = tempfile.mkstemp(dir=path.parent, prefix=".tmp-")
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            f.writelines(chunks)
+            f.flush()
+            os.fsync(f.fileno())
+        os.chmod(tmp, mode)
+        os.replace(tmp, path)
+    except BaseException:
+        os.unlink(tmp)
+        raise
+
+
+def parse(lines: Iterable[str]) -> List[str]:
+    """Hosts files, plain or wildcard domains, and the ||domain^ form. Anything else is skipped."""
+    block, allow = set(), set()
+    for line in lines:
+        line = line.strip()
+        if not line or line[0] in "#![" or "##" in line:
+            continue
+        target = block
+        if line.startswith("@@"):
+            target, line = allow, line[2:]
+        if line.startswith("||"):
+            m = ADBLOCK.match(line)
+            names = [m.group(1)] if m else []
+        elif target is allow:
+            names = []
+        else:
+            names = line.split("#", 1)[0].split()
+            if len(names) > 1:
+                names = names[1:] if names[0] in SINKHOLES else []
+        for n in names:
+            n = n[2:] if n.startswith("*.") else n.lstrip(".")
+            try:
+                n = norm_domain(n)
+            except ValueError:
+                continue
+            # A bare "com" or an address is never a legitimate entry.
+            if "." in n and not n.rsplit(".", 1)[1].isdigit() and "*" not in n:
+                target.add(n)
+                if len(block) > MAX_ENTRIES:
+                    raise ValueError(f"a lista passa do limite de {MAX_ENTRIES} domínios")
+    # shortcut: a list's own exception removes the exact name only, not a name under a blocked parent.
+    return sorted(block - allow)
+
+
+def _download(url: str, etag: str) -> Tuple[Optional[List[str]], str]:
+    """(domains, etag), or (None, etag) when the server says nothing changed."""
+    end = time.monotonic() + 180
+    headers = {"User-Agent": "argos", **({"If-None-Match": etag} if etag else {})}
+    with httpx.stream("GET", url, headers=headers, timeout=20, follow_redirects=True) as r:
+        if r.status_code == 304:
+            return None, etag
+        if r.status_code != 200:
+            raise ValueError(f"o servidor da lista respondeu {r.status_code}")
+        with tempfile.TemporaryFile() as tmp:
+            size = 0
+            for chunk in r.iter_bytes():
+                size += len(chunk)
+                if size > MAX_BYTES:
+                    raise ValueError(f"a lista passa de {MAX_BYTES >> 20} MB")
+                if time.monotonic() > end:
+                    raise ValueError("a lista demorou demais para baixar")
+                tmp.write(chunk)
+            tmp.seek(0)
+            domains = parse(b.decode("utf-8", "replace") for b in tmp)
+    if not domains:
+        raise ValueError("nenhum domínio válido encontrado neste endereço")
+    return domains, r.headers.get("etag", "")
+
+
+def state() -> Dict[str, dict]:
+    try:
+        return json.loads((DIR / "state.json").read_text())
+    except (OSError, ValueError):
+        return {}
+
+
+def update(dns: Dns, force: bool = False) -> Tuple[bool, List[Tuple[str, str]]]:
+    """Refresh the lists that are due. A failed download keeps the previous copy.
+    Returns (content changed, [(list name, new error)])."""
+    old, new, now, changed, errors = state(), {}, time.time(), False, []
+    for bl in (b for b in dns.blocklists if b.enabled):
+        s = dict(old.get(bl.id, {}))
+        if s.get("url") != bl.url:
+            s = {"url": bl.url, "entries": 0, "updated": None, "error": None, "etag": "", "tried": 0}
+            (DIR / f"{bl.id}.txt").unlink(missing_ok=True)
+        new[bl.id] = s
+        age = now - (s["updated"] or 0)
+        if not force and (age < dns.list_update_hours * 3600 or now - s["tried"] < RETRY_S):
+            continue
+        s["tried"] = now
+        try:
+            have = (DIR / f"{bl.id}.txt").exists()
+            domains, s["etag"] = _download(bl.url, s["etag"] if have else "")
+            if domains is not None:
+                write(DIR / f"{bl.id}.txt", (d + "\n" for d in domains))
+                s["entries"], changed = len(domains), True
+            s["updated"], s["error"] = now, None
+        except (httpx.HTTPError, httpx.InvalidURL, ValueError, OSError) as e:
+            msg = str(e) if isinstance(e, ValueError) else f"falha ao baixar ({type(e).__name__})"
+            if msg != s["error"]:
+                errors.append((bl.name, msg))
+            s["error"] = msg
+    for gone in set(old) - set(new):
+        (DIR / f"{gone}.txt").unlink(missing_ok=True)
+    if new != old:
+        write(DIR / "state.json", [json.dumps(new)])
+    return changed, errors
+
+
+def read(list_id: str) -> Iterable[str]:
+    try:
+        with open(DIR / f"{list_id}.txt", encoding="ascii") as f:
+            for line in f:
+                yield line.rstrip("\n")
+    except FileNotFoundError:                        # not downloaded yet
+        return
+
+
+class Index:
+    """domain -> ids of the lists that hold it. A sorted file searched in place, so it costs no process memory."""
+
+    def __init__(self, path: Path):
+        self.map = None
+        if path.exists() and path.stat().st_size:
+            with open(path, "rb") as f:
+                self.map = mmap.mmap(f.fileno(), 0, access=mmap.ACCESS_READ)
+
+    def get(self, name: str) -> List[str]:
+        if self.map is None:
+            return []
+        key, m, lo, hi = name.encode(), self.map, 0, len(self.map)
+        while lo < hi:                               # lo and hi always sit at the start of a line
+            start = m.rfind(b"\n", lo, (lo + hi) // 2) + 1 or lo
+            end = m.find(b"\n", start)
+            k, _, ids = m[start:end].partition(b"\t")
+            if k == key:
+                return ids.decode().split(",")
+            if k < key:
+                lo = end + 1
+            else:
+                hi = start
+        return []

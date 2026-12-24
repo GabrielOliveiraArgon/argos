@@ -1,0 +1,577 @@
+"""DNS: unbound with blocklists, policies per client group, safe search, own records and the query log.
+
+How filtering works: every filtered name is one unbound local-zone carrying tags, and every client
+network carries the tags of its policy, so a name that ten policies block is still stored once.
+Tags: b_<policy> blocks, s_<engine> answers with the safe-search alias, a_<policy> resolves normally
+(needed only when an allowed name sits under a blocked one). unbound picks the closest zone that
+shares a tag with the client; within one zone tags count in the order they were defined: b, s, a.
+
+unbound.conf is rendered from the configuration. The filters depend on downloaded lists as well, so
+they are compiled into /var/lib/argos/lists/filters.conf, which unbound.conf includes. That file ends
+in a private TXT record with a hash of everything loaded, which proves a reload really took effect."""
+import asyncio
+import hashlib
+import ipaddress
+import logging
+import os
+import re
+import shutil
+import socket
+import struct
+import subprocess
+import tempfile
+import threading
+import time
+from datetime import datetime
+from functools import lru_cache
+from pathlib import Path
+from typing import Any, Dict, Iterator, List, Optional, Set, Tuple
+from zoneinfo import ZoneInfo
+
+from .. import lists
+from ..contracts import ETC, RENDERED, Context, File
+from ..model import Config, Dns, Schedule
+
+log = logging.getLogger("argos.dns")
+UNIT = "argos-unbound"
+CONF = str(RENDERED / "unbound.conf")
+FILTERS = lists.DIR / "filters.conf"
+INDEX = lists.DIR / "index"
+MARKER = "argos-check.invalid"
+# Names unbound answers by itself unless told otherwise.
+BUILTIN = {"10.in-addr.arpa", "168.192.in-addr.arpa", "254.169.in-addr.arpa", "d.f.ip6.arpa", "home.arpa", "test",
+           *(f"{n}.172.in-addr.arpa" for n in range(16, 32))}
+PRIVATE = ["10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "fc00::/7", "fe80::/10"]
+REPLY = re.compile(r"reply: (\S+) (\S+) (\S+) IN (\S+) ([\d.]+) ([01]) \d+\s*$")
+
+
+def run(*args: str, timeout: float = 60) -> subprocess.CompletedProcess:
+    return subprocess.run(args, capture_output=True, text=True, timeout=timeout)
+
+
+def tool_errors(r: subprocess.CompletedProcess, what: str) -> List[str]:
+    if r.returncode == 0:
+        return []
+    text = (r.stderr + r.stdout).strip().splitlines()
+    return [f"{what}: {line.strip()[:300]}" for line in text[:5]] or [f"{what}: código {r.returncode}"]
+
+
+def suffixes(name: str) -> Iterator[str]:
+    """a.b.c -> a.b.c, b.c, c and "", the root"""
+    while name:
+        yield name
+        name = name.partition(".")[2]
+    yield ""
+
+
+def parents(name: str) -> Iterator[str]:
+    return suffixes(name.partition(".")[2]) if name else iter(())
+
+
+def local_now(cfg: Config) -> datetime:
+    return datetime.now(ZoneInfo(cfg.system.timezone))
+
+
+def in_schedule(s: Optional[Schedule], now: datetime) -> bool:
+    if s is None:
+        return True
+    t, day = now.strftime("%H:%M"), now.weekday()
+    if s.start <= s.end:
+        return day in s.days and s.start <= t <= s.end
+    return (day in s.days and t >= s.start) or ((day - 1) % 7 in s.days and t <= s.end)   # crosses midnight
+
+
+def active(cfg: Config, now: datetime) -> Tuple[str, ...]:
+    """Policies that filter at this moment."""
+    return tuple(p.id for p in cfg.dns.policies if p.enabled and p.filtering and in_schedule(p.schedule, now))
+
+
+# ---------- what the configuration means ----------
+class Policy:
+    """A DnsPolicy ready to be asked about names. The compiler and the log reader both use it.
+    Order: danger lists, then allowed names, then blocks, then the group's default."""
+
+    def __init__(self, p, dns: Dns, on: bool):
+        self.id = p.id
+        self.nets = [ipaddress.ip_network(c) for c in p.clients] if p.enabled else []
+        used = [b for b in dns.blocklists if on and b.enabled and b.id in p.blocklists]
+        self.danger: Set[str] = {b.id for b in used if b.beats_allowed}
+        self.lists: Set[str] = {b.id for b in used} - self.danger
+        self.danger_names: Set[str] = set(dns.danger_domains) if on else set()
+        self.deny = on and p.default_action == "deny"
+        # A domain with servers of its own is always meant to resolve.
+        self.allowed: Set[str] = set(p.allowed_domains) | {z.domain for z in dns.forward_zones if z.enabled} if on else set()
+        self.safe = on and p.safe_search
+        self.own: Dict[str, str] = {}                # name -> reason
+        if on and dns.block_encrypted_dns:
+            self.own.update({d: "encrypted_dns" for d in lists.data("encrypted_dns")["domains"]})
+        for s in lists.data("services") if on else []:
+            if s["id"] in p.blocked_services:
+                self.own.update({d: f"service:{s['id']}" for d in s["domains"]})
+        if on:
+            self.own.update({d: "rule" for d in p.blocked_domains})
+
+
+class View:
+    """The policies at one moment plus the list index: what happens to a name for a client, and why."""
+
+    def __init__(self, cfg: Config, now: datetime, index: Optional[lists.Index] = None):
+        self.active = active(cfg, now)
+        self.records = {r.name for r in cfg.dns.records if r.enabled}
+        self.policies = [Policy(p, cfg.dns, p.id in self.active) for p in cfg.dns.policies]
+        self.default = next(p for p in self.policies if p.id == "default")
+        self.index = index
+        self.policy = lru_cache(4096)(self._policy)
+
+    def _policy(self, net: str) -> Policy:
+        """Policy of an address or network: the most specific client entry that contains it."""
+        n, best, size = ipaddress.ip_network(net), self.default, -1
+        for p in self.policies:
+            for c in p.nets:
+                if c.version == n.version and c.prefixlen > size and n.subnet_of(c):
+                    best, size = p, c.prefixlen
+        return best
+
+    def verdict(self, name: str, client: str) -> Tuple[str, str, str]:
+        """(allowed|blocked, reason, policy id). Reasons: "", record, allowed, safe_search, rule,
+        danger, encrypted_dns, service:<id>, list:<id>, not_allowed."""
+        p, names = self.policy(client), list(suffixes(name.lower().rstrip(".")))
+        allow = any(n in p.allowed for n in names)
+        return (*self._walk(p, names, allow), p.id)
+
+    def _walk(self, p: Policy, names: List[str], allow: bool) -> Tuple[str, str]:
+        for i, n in enumerate(names):
+            if n in self.records:
+                return "allowed", "record"
+            if n in p.danger_names:
+                return "blocked", "danger"
+            found = self.index.get(n) if n and self.index and (p.lists or p.danger) else []
+            hit = next((x for x in found if x in p.danger or not allow and x in p.lists), None)
+            if not allow and n in p.own:
+                return "blocked", p.own[n]
+            if hit:
+                return "blocked", f"list:{hit}"
+            if not n and p.deny and not allow:
+                return "blocked", "not_allowed"
+            if p.safe and n in safe_hosts():         # its alias answers, unless a parent is blocked
+                above = self._walk(p, names[i + 1:], allow)
+                return above if above[0] == "blocked" else ("allowed", "safe_search")
+        return "allowed", "allowed" if allow else ""
+
+
+@lru_cache(maxsize=1)
+def safe_hosts() -> Dict[str, dict]:
+    return {h: e for e in lists.data("safe_search") for h in e["hosts"]}
+
+
+@lru_cache(maxsize=1)
+def safe_targets() -> Set[str]:
+    return {e["target"] for e in lists.data("safe_search")}
+
+
+def networks(cfg: Config) -> List[str]:
+    """Who may ask: private ranges and whatever is configured on the inside interfaces."""
+    nets = {ipaddress.ip_network(n) for n in PRIVATE + cfg.dns.extra_clients}
+    for i in cfg.by_role("lan", "opt", "vpn"):
+        for a in [a for lst in i.addresses.values() for a in lst] + [v.address for v in cfg.vips_on(i.id)]:
+            nets.add(ipaddress.ip_interface(a).network)
+    return [str(n) for n in sorted(nets, key=lambda n: (n.version, n))]
+
+
+# ---------- filters ----------
+def compile_filters(cfg: Config, view: View) -> Tuple[List[str], Dict[str, List[str]]]:
+    """(lines of filters.conf, list index). Pure except for reading the downloaded lists."""
+    pols = [p for p in view.policies if p.lists or p.danger or p.danger_names or p.deny or p.own or p.safe]
+    used = sorted({i for p in pols for i in p.lists | p.danger})
+    owners: Dict[str, int] = {}                      # name -> bit per list
+    for n, lid in enumerate(used):
+        for d in lists.read(lid):
+            owners[d] = owners.get(d, 0) | 1 << n
+
+    @lru_cache(maxsize=None)                         # few combinations of lists, many names
+    def masks(m: int) -> Tuple[int, int]:
+        ids = {lid for n, lid in enumerate(used) if m >> n & 1}
+        return (sum(1 << i for i, p in enumerate(pols) if ids & p.danger), sum(1 << i for i, p in enumerate(pols) if ids & p.lists))
+
+    # name -> bit per policy
+    danger: Dict[str, int] = {}
+    blocks: Dict[str, int] = {}
+    allows: Dict[str, int] = {}
+    for d, m in owners.items():
+        bad, block = masks(m)
+        if bad:
+            danger[d] = bad
+        blocks[d] = block
+    for i, p in enumerate(pols):
+        for d in p.danger_names:
+            danger[d] = danger.get(d, 0) | 1 << i
+        for d in list(p.own) + ([""] if p.deny else []):
+            blocks[d] = blocks.get(d, 0) | 1 << i
+        for d in p.allowed:
+            allows[d] = allows.get(d, 0) | 1 << i
+
+    def over(table: Dict[str, int], names) -> int:
+        m = 0
+        for s in names if table else ():
+            m |= table.get(s, 0)
+        return m
+
+    def blocked(name: str) -> int:
+        m = blocks.get(name, 0)
+        return danger.get(name, 0) | (m & ~over(allows, suffixes(name)) if m else 0)
+
+    def above(name: str, stop: bool = False) -> int:
+        m = 0
+        for s in parents(name):
+            if stop and s in view.records:           # an own record starts a zone of its own
+                break
+            m |= blocked(s)
+        return m
+
+    zones: Dict[str, List[int]] = {}                 # name -> [block bits, allow bits]
+    for d in blocks.keys() | danger.keys():
+        m = blocked(d)
+        # Already covered by a parent, unless an allowed name in between opens it again.
+        if m and d not in view.records and m & ~(above(d, True) & ~over(allows, suffixes(d))):
+            zones[d] = [m, 0]
+    for d, m in allows.items():
+        m &= above(d) & ~over(danger, suffixes(d))
+        if m and d not in view.records:
+            zones.setdefault(d, [blocked(d), 0])[1] = m
+    safe = any(p.safe for p in pols)
+    engine = {h: e["engine"] for h, e in safe_hosts().items() if safe and h not in view.records}
+    for h in engine:
+        zones.setdefault(h, [0, 0])[0] |= over(danger, suffixes(h)) | (blocked(h) | above(h)) & ~over(allows, suffixes(h))
+
+    engines = [e for e in lists.data("safe_search") if safe]
+    tags = [f"b_{p.id}" for p in pols] + [f"s_{e['engine']}" for e in engines] + [f"a_{p.id}" for p in pols]
+    block = "always_null" if cfg.dns.block_mode == "zero" else "always_nxdomain"
+    out = ["server:\n"]
+    if tags:
+        out.append(f'define-tag: "{" ".join(tags)}"\n')
+
+    base = [ipaddress.ip_network(n) for n in networks(cfg)]
+    nets = set(base) | {c for p in view.policies for c in p.nets
+                        if any(c.version == b.version and c.subnet_of(b) for b in base)}
+    for net in sorted(nets, key=lambda n: (n.version, n)):
+        p = view.policy(str(net))
+        out.append(f"access-control: {net} allow\n")
+        if p not in pols:
+            continue
+        mine = [f"b_{p.id}"] + [f"s_{e['engine']}" for e in engines if p.safe] + [f"a_{p.id}"]
+        out.append(f'access-control-tag: {net} "{" ".join(mine)}"\n')
+        out.append(f"access-control-tag-action: {net} b_{p.id} {block}\n")
+        out.append(f"access-control-tag-action: {net} a_{p.id} always_transparent\n")
+        for e in engines if p.safe else []:
+            out.append(f"access-control-tag-action: {net} s_{e['engine']} redirect\n")
+            out.append(f'access-control-tag-data: {net} s_{e["engine"]} "CNAME {e["target"]}."\n')
+
+    names: Dict[Tuple[int, int, str], str] = {}      # few combinations, many zones
+    for d in sorted(zones):
+        b, a = zones[d]
+        key = (b, a, engine.get(d, ""))
+        if key not in names:
+            names[key] = " ".join([f"b_{p.id}" for i, p in enumerate(pols) if b >> i & 1] + ([f"s_{key[2]}"] if key[2] else [])
+                                  + [f"a_{p.id}" for i, p in enumerate(pols) if a >> i & 1])
+        out.append(f'local-zone: "{d}." {block}\nlocal-zone-tag: "{d}." "{names[key]}"\n')
+    return out, {d: [lid for n, lid in enumerate(used) if m >> n & 1] for d, m in owners.items()}
+
+
+def marker() -> str:
+    """The hash unbound has loaded, or "" if it does not answer."""
+    q = struct.pack(">6H", os.getpid() & 0xffff, 0x100, 1, 0, 0, 0)
+    q += b"".join(bytes([len(p)]) + p.encode() for p in MARKER.split(".")) + b"\0" + struct.pack(">2H", 16, 1)
+    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
+        s.settimeout(1)
+        try:
+            s.connect(("127.0.0.1", 53))
+            s.send(q)
+            m = re.search(rb"[0-9a-f]{32}", s.recv(1500))
+        except OSError:
+            return ""
+    return m.group().decode() if m else ""
+
+
+# ---------- module ----------
+class DnsModule:
+    name = "dns"
+
+    def __init__(self) -> None:
+        self.lock = threading.Lock()
+        self.cfg: Optional[Config] = None
+        self.node = "a"
+        self.view: Optional[View] = None
+        self.blocked_names = 0
+        self.force = False
+        self.updating = False
+        self.error = ""
+        self.listening: Optional[Tuple[bool, bool]] = None
+
+    def render(self, cfg: Config, node: str) -> List[File]:
+        dns = cfg.dns
+        ports = ["53"] + ["853"] * dns.serve_dot + ["8053"] * dns.serve_doh
+        out = ["# Written by ARGOS. Changes here are lost.", "server:",
+               'username: "unbound"', 'chroot: ""', 'directory: "/etc/unbound"', 'pidfile: ""', "use-syslog: no", 'logfile: ""',
+               # Replies leave from the address that was asked, so virtual IPs work as they move.
+               "interface-automatic: yes", f'interface-automatic-ports: "{" ".join(ports)}"', "ip-freebind: yes", "prefer-ip4: yes",
+               "num-threads: 2", "msg-cache-size: 16m", "rrset-cache-size: 32m", "key-cache-size: 8m", "neg-cache-size: 2m",
+               "hide-identity: yes", "hide-version: yes", "harden-glue: yes", "harden-dnssec-stripped: yes",
+               "harden-below-nxdomain: yes", "aggressive-nsec: yes", "deny-any: yes", "prefetch: yes",
+               # A link that fails over must not take name resolution with it.
+               "serve-expired: yes", "serve-expired-ttl: 86400", "serve-expired-client-timeout: 1800", "infra-keep-probing: yes",
+               f"module-config: \"{'validator ' if dns.dnssec else ''}iterator\"",
+               'root-hints: "/usr/share/dns/root.hints"', 'tls-cert-bundle: "/etc/ssl/certs/ca-certificates.crt"']
+        if dns.dnssec:
+            out.append('trust-anchor-file: "/usr/share/dns/root.key"')
+        if dns.log_queries:
+            out += ["log-replies: yes", "log-tag-queryreply: yes"]
+        if dns.serve_dot or dns.serve_doh:           # the panel's certificate
+            out += [f'tls-service-key: "{ETC}/tls.key"', f'tls-service-pem: "{ETC}/tls.crt"', "tls-port: 853", "https-port: 8053",
+                    'http-endpoint: "/dns-query"']
+        forwards = [z for z in dns.forward_zones if z.enabled]
+        for z in forwards:                           # internal domains are rarely signed
+            out.append(f'domain-insecure: "{z.domain}."')
+        for d in sorted({s for z in forwards for s in suffixes(z.domain) if s in BUILTIN}):
+            out.append(f'local-zone: "{d}." nodefault')
+        # Everyone outside the networks that filters.conf allows is refused, which is unbound's default.
+        out += self._records(dns)
+        out += [f'include: "{FILTERS}*"']            # with a wildcard, a missing file is not an error
+        if dns.upstream_mode != "recursive":
+            tls = dns.upstream_mode == "forward_tls"
+            out += ["forward-zone:", 'name: "."', f"forward-tls-upstream: {'yes' if tls else 'no'}"]
+            for u in dns.upstreams:
+                address, _, host = u.partition("#")
+                address, _, port = address.partition("@")
+                if tls:
+                    out.append(f"forward-addr: {address}@{port or 853}" + (f"#{host}" if host else ""))
+                else:                                # an upstream written for TLS still works without it
+                    out.append(f"forward-addr: {address}@{port if port and port != '853' else 53}")
+        for z in forwards:
+            out += ["forward-zone:", f'name: "{z.domain}."'] + [f"forward-addr: {a}" for a in z.servers]
+        # Group unbound: a reload reads the file again without root.
+        return [File(CONF, "\n".join(out) + "\n", 0o640, "root:unbound")]
+
+    @staticmethod
+    def _records(dns: Dns) -> List[str]:
+        recs = [r for r in dns.records if r.enabled]
+        alias = {r.name: r.value for r in recs if r.type == "CNAME"}
+        hosts = {r.name for r in recs if r.type != "CNAME"}
+        out = []
+        for name in sorted({r.name for r in recs}):
+            target, seen = name, set()
+            while target in alias and target not in seen:
+                seen.add(target)
+                target = alias[target]
+            # unbound follows an alias to the outside only in a redirect zone, and never into its own
+            # local data, so an alias of an own record is written with that record's addresses.
+            outside = target not in hosts
+            wild = outside or any(r.wildcard for r in recs if r.name == name)
+            out.append(f'local-zone: "{name}." {"redirect" if wild else "transparent"}')
+            if outside:
+                out.append(f'local-data: "{name}. 300 IN CNAME {target}."')
+            else:
+                out += [f'local-data: "{name}. 300 IN {r.type} {r.value}"' for r in recs if r.name == target and r.type != "CNAME"]
+        return out
+
+    def check(self, staged: Dict[str, Path]) -> List[str]:
+        if CONF not in staged:
+            return []
+        text = Path(staged[CONF]).read_text()
+        errors = []
+        main = text.partition('name: "."\n')[2].partition("forward-zone:")[0]
+        if main and "forward-addr:" not in main:
+            errors.append("DNS: informe ao menos um servidor DNS externo ou use o modo recursivo")
+        if "forward-tls-upstream: yes" in main:
+            errors += [f"DNS: o servidor {a} precisa do nome TLS (ip@853#nome), sem ele a identidade não é conferida"
+                       for a in re.findall(r"^forward-addr: ([^#\n]+)$", main, re.M)]
+        # The filters on disk belong to the previous configuration; apply checks the new ones.
+        return errors or self._checkconf(text, "/dev/null")
+
+    @staticmethod
+    def _checkconf(text: str, filters: str) -> List[str]:
+        with tempfile.NamedTemporaryFile("w", suffix=".conf") as f:
+            f.write(text.replace(f'include: "{FILTERS}*"', f'include: "{filters}"'))
+            f.flush()
+            return tool_errors(run("unbound-checkconf", f.name), "DNS")
+
+    def apply(self, cfg: Config, node: str, changed: List[str]) -> None:
+        with self.lock:
+            same = (self.view and self.cfg and cfg.dns == self.cfg.dns and networks(cfg) == networks(self.cfg)
+                    and active(cfg, local_now(cfg)) == self.view.active)
+            self.cfg, self.node = cfg, node
+            if changed or not same or not marker():
+                self.view = None                     # until it loads, a retry must not take the short way
+                self._load()
+
+    def unload(self) -> None:
+        with self.lock:
+            run("systemctl", "stop", UNIT)
+            FILTERS.unlink(missing_ok=True)
+            INDEX.unlink(missing_ok=True)
+            self.cfg = self.view = self.listening = None
+
+    def _load(self) -> None:
+        """Compile, check and load the filters for self.cfg. Does nothing if unbound already runs them."""
+        cfg = self.cfg
+        if not cfg.dns.enabled:
+            self.view, self.blocked_names = None, 0
+            run("systemctl", "stop", UNIT)
+            return
+        view = View(cfg, local_now(cfg))
+        lines, index = compile_filters(cfg, view)
+        text = self.render(cfg, self.node)[0].content
+        h = hashlib.sha256(text.encode())
+        for line in lines:
+            h.update(line.encode())
+        want = h.hexdigest()[:32]
+        lines += [f'local-zone: "{MARKER}." static\n', f'local-data: "{MARKER}. 0 IN TXT {want}"\n']
+        listen = (cfg.dns.serve_dot, cfg.dns.serve_doh)
+        if marker() != want:
+            new = FILTERS.with_name("new-filters")
+            lists.write(new, lines)
+            errors = self._checkconf(text, str(new))
+            if errors:
+                new.unlink()
+                raise RuntimeError("; ".join(errors))
+            previous = FILTERS.with_name("previous-filters")
+            if FILTERS.exists():
+                os.replace(shutil.copyfile(FILTERS, previous.with_suffix(".tmp")), previous)
+            os.replace(new, FILTERS)
+            del lines
+            if not self._reload(want, listen == self.listening):
+                why = [x for x in run("journalctl", "--namespace=*", "-u", UNIT, "-n30", "-o", "cat").stdout.splitlines() if "error:" in x]
+                if previous.exists():                # a bad list must not leave the network without DNS
+                    os.replace(previous, FILTERS)
+                    os.chmod(FILTERS, 0o644)
+                    run("systemctl", "restart", UNIT)
+                raise RuntimeError("DNS: o unbound não carregou a nova configuração. " + (why[-1][-300:] if why else ""))
+        self.listening = listen
+        lists.write(INDEX, (f"{d}\t{','.join(index[d])}\n" for d in sorted(index)))
+        self.blocked_names = len(index)
+        view.index = lists.Index(INDEX)
+        self.view = view
+
+    @staticmethod
+    def _reload(want: str, same_ports: bool) -> bool:
+        # New ports and the TLS key need root, which unbound gives up after it starts. A restart also
+        # covers a process that died on the way.
+        for verb in ("reload", "restart") if same_ports else ("restart",):
+            if run("systemctl", verb, UNIT).returncode:
+                continue
+            end = time.monotonic() + 25
+            while time.monotonic() < end:
+                if marker() == want:
+                    return True
+                if run("systemctl", "is-active", "--quiet", UNIT).returncode:
+                    break
+                time.sleep(0.2)
+        return False
+
+    async def run(self, ctx: Context) -> None:
+        await asyncio.gather(self._updates(ctx), self._tail(ctx))
+
+    async def _updates(self, ctx: Context) -> None:
+        """Keep the lists fresh and unbound loaded with them."""
+        dirty = True
+        while True:
+            try:
+                force, self.force = self.force, False
+                self.updating = True
+                cfg = ctx.get_config()
+                dns = cfg.dns
+                if dns.enabled:
+                    changed, errors = await asyncio.to_thread(lists.update, dns, force)
+                    dirty = dirty or changed
+                    for name, msg in errors:
+                        ctx.store.event("warn", "dns", f"Lista de bloqueio {name}: {msg}")
+                if self.view and active(cfg, local_now(cfg)) != self.view.active:
+                    dirty = True                     # a policy's schedule starts or ends
+                if dirty:
+                    await asyncio.to_thread(self._sync, ctx)
+                    dirty = False
+                self.error = ""
+            except Exception as e:                   # keep serving with what is loaded, try again
+                log.exception("list update")
+                if str(e) != self.error:
+                    self.error = str(e)
+                    ctx.store.event("error", "dns", f"Falha ao atualizar o filtro de DNS: {e}")
+            finally:
+                self.updating = False
+            for _ in range(60):
+                await asyncio.sleep(1)
+                if self.force:
+                    break
+
+    def _sync(self, ctx: Context) -> None:
+        with self.lock:
+            if self.cfg is None:                     # daemon start: nothing applied yet
+                self.cfg, self.node = ctx.get_config(), ctx.node
+            self._load()
+
+    async def _tail(self, ctx: Context) -> None:
+        """Query log: unbound writes to the journal, which bounds its size even if this daemon is dead."""
+        while True:
+            proc = await asyncio.create_subprocess_exec(
+                "journalctl", "--namespace=*", "-u", UNIT, "-f", "-n0", "-o", "cat",
+                stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.DEVNULL)
+            try:
+                rest = b""
+                while chunk := await proc.stdout.read(65536):
+                    *done, rest = (rest + chunk).split(b"\n")
+                    rows = [r for r in (self.row(x.decode("utf-8", "replace")) for x in done) if r]
+                    if rows:
+                        ctx.store.add_dns(rows)
+            except Exception:
+                log.exception("query log")
+            finally:
+                if proc.returncode is None:
+                    proc.kill()
+            await asyncio.sleep(5)
+
+    def row(self, line: str) -> Optional[Dict[str, Any]]:
+        m = REPLY.search(line)
+        if not m or not self.view:
+            return None
+        client, name, qtype, rcode, took, cached = m.groups()
+        name = name.lower().rstrip(".")
+        if name == MARKER:
+            return None
+        status, reason, policy = self.check_domain(name, client).values()
+        if self.cfg and policy in self.cfg.devices.unrecorded_policies:
+            return None
+        if status == "allowed":
+            # unbound logs the alias it followed, not the search site that was asked.
+            if name in safe_targets() and next(p for p in self.view.policies if p.id == policy).safe:
+                reason = "safe_search"
+            if rcode not in ("NOERROR", "NXDOMAIN"):
+                status, reason = "error", rcode.lower()
+            elif cached == "1":
+                status = "cached"
+        if self.cfg and self.cfg.dns.anonymize_clients:
+            client = ""
+        return {"ts": time.time(), "client": client, "name": name, "qtype": qtype, "status": status,
+                "reason": reason, "policy": policy, "ms": round(float(took) * 1000, 1)}
+
+    # ---------- for the API ----------
+    def check_domain(self, domain: str, client: str) -> Dict[str, str]:
+        """The firewall itself (loopback) is never filtered."""
+        if not self.view or ipaddress.ip_address(client).is_loopback:
+            return {"status": "allowed", "reason": "", "policy": ""}
+        return dict(zip(("status", "reason", "policy"), self.view.verdict(domain, client)))
+
+    def services(self) -> List[Dict[str, str]]:
+        return [{k: s[k] for k in ("id", "name", "category")} for s in lists.data("services")]
+
+    def lists_status(self) -> List[Dict[str, Any]]:
+        return [{"id": i, "entries": s["entries"], "updated": s["updated"], "error": s["error"]} for i, s in lists.state().items()]
+
+    def update_lists(self) -> None:
+        self.force = True
+
+    def status(self) -> Dict[str, Any]:
+        warnings = [f"Lista de bloqueio com falha: {s['error']}" for s in lists.state().values() if s["error"]]
+        return {"domains_blocked": self.blocked_names, "updating": self.updating,
+                "warnings": warnings + ([self.error] if self.error else [])}
+
+
+module = DnsModule()

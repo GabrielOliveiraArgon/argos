@@ -1,0 +1,18 @@
+[Unit]
+Description=ARGOS: vizinhos de rede (LLDP)
+After=network.target
+ConditionPathExists=/etc/argos/rendered/lldpd/argos.conf
+StartLimitIntervalSec=0
+
+[Service]
+Type=notify
+NotifyAccess=main
+# Its AppArmor profile knows only the usual path.
+BindReadOnlyPaths=/etc/argos/rendered/lldpd:/etc/lldpd.d
+ExecStart=/usr/sbin/lldpd
+Restart=always
+RestartSec=5
+PrivateTmp=yes
+ProtectHome=yes
+ProtectControlGroups=yes
+ProtectKernelModules=yes
