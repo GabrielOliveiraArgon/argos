@@ -423,14 +423,17 @@ class _Ruleset:
             out.append(f'oifname "{self.device[n.interface]}" {key} saddr {n.internal} snat {key} to {n.external}')
         # The node's own traffic keeps its address: a backup does not hold the virtual one.
         routed = "fib saddr type != local"
-        if self.fw.outbound_mode == "automatic":
+        automatic = self.fw.outbound_mode == "automatic"
+        if automatic:
             for i in self.cfg.by_role("wan"):
                 # The virtual address, when there is one, so connections survive a node switch.
                 vip = next((v.address.split("/")[0] for v in self.cfg.vips_on(i.id) if _net(v.address).version == 4), None)
                 out.append(f'oifname "{i.l3_device}" meta nfproto ipv4 {routed} ' + (f"snat ip to {vip}" if vip else "masquerade"))
-            return out
         for n in self.fw.outbound:
             if not n.enabled or n.interface not in self.device:
+                continue
+            # Automatic mode speaks for the WANs only: a VPN whose far side does not know the LAN needs its own rule.
+            if automatic and self.device[n.interface] in self.wan:
                 continue
             versions = {_net(s).version for s in n.source} or {4}
             if n.to:

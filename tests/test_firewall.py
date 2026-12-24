@@ -186,6 +186,11 @@ def test_outbound_nat():
     assert lines(chains(ha=HA)["nat_out"], 'oifname "wan0" meta nfproto ipv4 fib saddr type != local snat ip to 10.10.1.10')
     c = chains({"outbound_mode": "manual", "outbound": [{"id": "o", "interface": "wan1", "source": ["192.168.50.0/24"], "to": "10.10.1.9"}]})
     assert c["nat_out"][1:] == ['oifname "wan0" meta nfproto ipv4 fib saddr type != local ip saddr { 192.168.50.0/24 } snat ip to 10.10.1.9']
+    # Automatic answers for the WANs; a VPN link still gets its rule.
+    pem = "-----BEGIN CERTIFICATE-----\nAA==\n-----END CERTIFICATE-----\n"
+    c = chains({"outbound": [{"id": "o", "interface": "wan1", "to": "10.10.1.9"}, {"id": "v", "interface": "vpn_mon"}]}, packages=["openvpn"],
+               vpn={"openvpn_links": [{"id": "mon", "server": "vpn.example.com", "ca_cert": pem, "cert": pem, "key": pem}]})
+    assert "10.10.1.9" not in c["text"] and lines(c["nat_out"], 'oifname "wan0"') and lines(c["nat_out"], 'oifname "oc_mon"')[0].endswith("masquerade")
 
 
 def test_ha_accepts_only_the_peer():
