@@ -76,7 +76,8 @@ table inet argos {
 }
 E2
 
-driver() { fw 'systemctl reset-failed drv 2>/dev/null; systemctl stop drv 2>/dev/null; systemd-run -q --unit=drv python3 /root/drv.py run'; }
+driver() { fw 'systemctl reset-failed drv 2>/dev/null; systemctl stop drv 2>/dev/null; rm -f /run/done; systemd-run -q --unit=drv python3 /root/drv.py run
+  for i in $(seq 200); do [ -s /run/done ] && break; sleep .1; done'; }       # its first apply is over: the next answer is of the next one
 apply() { fw "rm -f /run/done; python3 /root/drv.py conf $1; for i in \$(seq 150); do [ -s /run/done ] && break; sleep .1; done; cat /run/done; echo"; }
 client() { lab ssh "$LAB" client "$@"; }
 # wait_event TEXT SECONDS: seconds until fw1 logs the text, counted from $T0; fails on timeout
@@ -185,7 +186,7 @@ for f in glob.glob("/etc/netplan/*.yaml"):
     yaml.safe_dump(d, open(f, "w"))
 E2
 fw 'printf "auto sync0\nallow-hotplug sync0\niface sync0 inet static\n  address 172.31.0.1/30\nauto wan0\niface wan0 inet static\n  address 10.10.1.2/24\n  gateway 10.10.1.1\n" > /etc/network/interfaces; systemctl daemon-reload; networkctl reload; ip addr flush dev sync0; ip addr flush dev wan0; ifup sync0 wan0; sleep 1; ip route show default | grep -q "via 10.10.1.1 dev wan0"'; check "ifupdown owns the cards" $?
-r=$(fw 'python3 /root/drv.py conf ifupdown; python3 /root/drv.py unload'); [ "$r" = ok ]; check "unload gives cards, addresses and default route back" $?; [ "$r" = ok ] || echo "$r"
+r=$(fw 'python3 /root/drv.py conf ifupdown; for i in 1 2 3 4 5 6 7 8; do r=$(python3 /root/drv.py unload); [ "$r" = ok ] || break; done; echo "$r"'); [ "$r" = ok ]; check "unload gives cards, addresses and default route back" $?; [ "$r" = ok ] || echo "$r"
 fw 'ifquery --state sync0 >/dev/null'; check "ifupdown has its card back" $?
 driver; r=$(apply ifupdown); [ "$r" = ok ]; check "apply again ($r)" $?
 fw 'cmd() { ifup -a "$@" -n -v 2>&1 | grep -q 172.31.0.1; }
