@@ -649,19 +649,23 @@ class Services:
 
     # ---------- API, under /api/services ----------
     def router(self, engine, ctx):
-        from fastapi import APIRouter, Depends, HTTPException
+        from fastapi import APIRouter, Depends, HTTPException, Request
         from fastapi.responses import FileResponse
         from ..auth import require_admin
         api = APIRouter()
+
+        def audit(request, text):
+            ctx.store.event("info", "audit", f"{request.scope['argos_user'][0]} {text}")
 
         @api.get("/status")
         def _status():
             return self.status()
 
         @api.post("/notifications/test")
-        def _test():
+        def _test(request: Request):
             if not self.notifier:
                 raise HTTPException(503, "o ARGOS ainda está iniciando")
+            audit(request, "pediu um aviso de teste")
             try:
                 self.notifier.test()
             except OSError as e:
@@ -669,13 +673,14 @@ class Services:
             return {"ok": True}
 
         @api.post("/ddns/{id}/update")
-        def _update(id: str):
+        def _update(id: str, request: Request):
             cfg = ctx.get_config()
             d = next((d for d in cfg.services.ddns if d.id == id and d.enabled), None)
             if not d:
                 raise HTTPException(404, "este nome não existe na configuração em vigor")
             if not self.ctx or not self._is_active():
                 raise HTTPException(409, "só o firewall principal atualiza o DDNS")
+            audit(request, f"pediu a atualização do DDNS {d.hostname}")
             error = self._ddns_one(cfg, d, now=True)
             if error:
                 raise HTTPException(502, error)
@@ -696,9 +701,10 @@ class Services:
             return self.backups()
 
         @api.get("/backups/{name}", dependencies=[Depends(require_admin)])
-        def _download(name: str):
+        def _download(name: str, request: Request):
             if name not in {b["name"] for b in self.backups()}:
                 raise HTTPException(404, "cópia não encontrada")
+            audit(request, f"baixou a cópia {name}")
             return FileResponse(BACKUPS / name, media_type="application/octet-stream", filename=name)
 
         return api

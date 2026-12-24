@@ -734,6 +734,11 @@ def test_api(box, provider, monkeypatch):
             raise HTTPException(403)
     monkeypatch.setitem(sys.modules, "argos.auth", SimpleNamespace(require_admin=require_admin))
     app = FastAPI()
+
+    @app.middleware("http")
+    async def session(request, call_next):
+        request.scope["argos_user"] = ("ana", "admin")
+        return await call_next(request)
     app.include_router(box.m.router(None, box.m.ctx), prefix="/api/services")
     web = TestClient(app)
     box.m.cfg = box.cfg = config(services=dict(ddns=[WINCO], notifications=CHAT))
@@ -758,6 +763,8 @@ def test_api(box, provider, monkeypatch):
     assert web.get("/api/services/backups/argos-r3-2026-01-31.argos").status_code == 403
     who["admin"] = True
     assert web.get("/api/services/backups/argos-r3-2026-01-31.argos").text == "cifrado"
+    assert ("info", "audit", "ana baixou a cópia argos-r3-2026-01-31.argos") in box.store.seen
+    assert ("info", "audit", "ana pediu a atualização do DDNS fw.example.org") in box.store.seen
     assert web.get("/api/services/backups/..%2Fshared").status_code == 404
     assert web.get("/api/services/neighbors").json() == {}
 
