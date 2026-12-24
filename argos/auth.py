@@ -223,7 +223,9 @@ class Auth:
                      if u.username == s.username and u.password_hash == s.password_hash), None)
 
     def sees_clients(self, token: str) -> bool:
-        """May tie a site to who asked for it: administrators, and local viewers with site_reports."""
+        """May tie a site to who asked for it: administrators, and local viewers with site_reports.
+        Decided: an administrator needs the client in the DNS log to solve problems; only the report per person
+        asks site_reports of everyone."""
         s, user = self._sessions.get(token), self.user(token)
         return bool(user) and (user[1] == "admin" or not s.ldap and any(
             u.username == user[0] and u.site_reports for u in self._config().system.users))

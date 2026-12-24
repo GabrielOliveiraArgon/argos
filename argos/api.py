@@ -627,6 +627,7 @@ def create_app(engine: Engine, ctx: Context, *, metrics, wizard, setup_cli, sync
     def logs(request: Request, kind: Literal["events", "dns", "fw"], q: Optional[str] = None, status: Optional[str] = None,
              client: Optional[str] = None, rule: Optional[str] = None, before: Optional[int] = None, limit: int = 100):
         given = {"q": q, "status": status, "client": client, "rule": rule, "before": before}
+        # Decided: the firewall log keeps its addresses for every user, since it names no site.
         hide = kind == "dns" and not auth.sees_clients(request.scope["argos_token"])
         if hide and client:                          # the filters would answer what the rows leave out
             raise HTTPException(403, NO_CLIENTS)
