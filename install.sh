@@ -1,5 +1,5 @@
 #!/bin/bash
-# ARGOS installer for Debian 12. On a machine that has it, looks for a newer signed version:
+# ARGOS installer for Debian 13. On a machine that has it, looks for a newer signed version:
 #   curl -fsSL https://raw.githubusercontent.com/GabrielOliveiraArgon/argos/main/install.sh | sudo bash
 #
 # Options (after "bash -s --"):
@@ -22,7 +22,7 @@ PACKAGES="nftables unbound dns-root-data keepalived conntrackd conntrack dnsmasq
 python3-fastapi python3-uvicorn python3-pydantic python3-httpx python3-cryptography python3-ldap3 iproute2 iputils-ping iputils-arping
 traceroute bind9-dnsutils tcpdump ethtool ppp curl ca-certificates openssl openssh-client"
 # ARGOS runs these programs with its own units. Debian's nftables.service flushes every rule when it stops.
-DISTRO_UNITS="nftables unbound unbound-resolvconf keepalived conntrackd ulogd2 chrony"
+DISTRO_UNITS="nftables unbound unbound-resolvconf keepalived conntrackd ulogd2 chrony chronyd-restricted"
 
 say() { printf '\033[1;34m==>\033[0m %s\n' "$*"; }
 die() { printf '\033[1;31mErro:\033[0m %s\n' "$*" >&2; exit 1; }
@@ -216,10 +216,10 @@ main() {
     [ "$(id -u)" = 0 ] || die "Rode como administrador: ... | sudo bash"
     if [ -n "$remove" ]; then uninstall "$purge"; return; fi
     # shellcheck disable=SC1091
-    [ "$(. /etc/os-release && echo "$ID $VERSION_ID")" = "debian 12" ] || die "O ARGOS precisa do Debian 12."
+    [ "$(. /etc/os-release && echo "$ID $VERSION_ID")" = "debian 13" ] || die "O ARGOS precisa do Debian 13."
     [ -d /run/systemd/system ] || die "O ARGOS precisa do systemd."
     if systemctl is-active -q NetworkManager; then
-        die "Esta máquina usa o NetworkManager, que disputa as placas com o ARGOS. Use um Debian 12 sem ambiente gráfico."
+        die "Esta máquina usa o NetworkManager, que disputa as placas com o ARGOS. Use um Debian 13 sem ambiente gráfico."
     fi
     if [ -n "$answers" ] && [ ! -r "$answers" ]; then die "Não encontrei o arquivo $answers."; fi
     if [ -n "$source" ] && [ ! -e "$source" ]; then die "Não encontrei $source."; fi

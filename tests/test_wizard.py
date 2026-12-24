@@ -1,4 +1,6 @@
 import copy
+import pathlib
+import re
 
 import pytest
 
@@ -173,3 +175,11 @@ def test_monitored_address_that_does_not_answer(monkeypatch):
     monkeypatch.setattr(setup_cli.subprocess, "run", ping)
     assert [g.monitor for g in setup_cli.silent_links(build(FULL), wait_s=0)] == ["8.8.8.8"]
     assert ["eth0", "1.1.1.1"] in asked
+
+
+def test_installer_asks_for_the_debian_the_lab_runs():
+    root = pathlib.Path(__file__).parent.parent
+    asked = re.findall(r'"debian (\d+)"', (root / "install.sh").read_text())
+    assert asked == re.findall(r"debian-(\d+)-genericcloud", (root / "lab/lab.py").read_text())
+    for name in ("install.sh", "README.md"):
+        assert set(re.findall(r"Debian (\d+)", (root / name).read_text())) == set(asked), name
