@@ -292,6 +292,17 @@ def test_live_state_is_copied_by_its_owner(pair):
         assert b.peer.store_shared({"name": name, "text": "1"})[0] == 422
 
 
+def test_a_node_that_has_not_probed_does_not_claim_a_working_link(pair):
+    a, b = pair
+    b.eng.apply(a.eng.current()[1], "p", "", revision=1, confirm=False)
+    down = {"g": {"up": False, "latency_ms": None}}
+    for state, claim in (({}, False), ({"g": {"up": True, "latency_ms": None}}, False), (down, False),
+                         ({"g": {"up": True, "latency_ms": 8.0}}, True)):
+        b.ctx.state["gateways"] = state
+        a.peer.tick()
+        assert ha.should_yield(a.eng.current()[1], False, down, a.ctx.state["peer"]) is claim
+
+
 def test_refusal_backs_off_and_pending_retries(pair):
     a, b = pair
     b.eng.apply(a.eng.current()[1], "p", "", revision=1, confirm=False)

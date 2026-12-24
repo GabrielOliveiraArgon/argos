@@ -175,9 +175,11 @@ class Peer:
     def me(self) -> Dict[str, Any]:
         rev, cfg, sha = self.engine.current()
         st = self.ctx.state
-        gws = st.get("gateways") or {}
+        # A gateway starts as "up" before its first probe. Only an answered probe is proof: the peer hands the
+        # addresses over because of it, and a node that has just joined knows nothing yet.
+        proven = any(g["up"] and g.get("latency_ms") is not None for g in (st.get("gateways") or {}).values())
         return {"node": self.engine.node, "name": cfg.ha.nodes[self.engine.node].name, "version": __version__,
-                "revision": rev, "sha256": sha, "role": st.get("ha_role", "backup"), "wan_up": not gws or any(g["up"] for g in gws.values()),
+                "revision": rev, "sha256": sha, "role": st.get("ha_role", "backup"), "wan_up": proven,
                 "yielding": st.get("ha_yielding", False), "released": RELEASED.exists()}
 
     def _mark(self, rev: int, sha: str) -> None:

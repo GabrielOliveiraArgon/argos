@@ -106,7 +106,8 @@ def main():
             while True:
                 await asyncio.to_thread(eng.tick)
                 if os.path.exists("/run/argos/test-gw"):
-                    ctx.state["gateways"] = {"g": {"up": open("/run/argos/test-gw").read().strip() == "up"}}
+                    up = open("/run/argos/test-gw").read().strip() == "up"
+                    ctx.state["gateways"] = {"g": {"up": up, "latency_ms": 5.0 if up else None}}
                 await asyncio.sleep(0.5)
         app.state.tasks = [asyncio.create_task(ticks()), asyncio.create_task(ha.module.run(ctx))]
     uvicorn.run(app, host="0.0.0.0", port=8443, ssl_certfile="/etc/argos/tls.crt", ssl_keyfile="/etc/argos/tls.key", access_log=False)
@@ -220,7 +221,9 @@ within 60 "resume: fw1 is master" role fw1 MASTER
 sleep 3; gap "resume" 3
 
 echo "== every link of the master down"
-on fw2 "echo up >/run/argos/test-gw"; on fw1 "echo down >/run/argos/test-gw"
+on fw1 "echo down >/run/argos/test-gw"; sleep 6
+role fw1 MASTER && role fw2 BACKUP; ok $? "fw1 stays while fw2 has not proved its own links"
+on fw2 "echo up >/run/argos/test-gw"
 within 15 "fw2 takes over" role fw2 MASTER
 on fw2 "echo down >/run/argos/test-gw"
 within 60 "provider down for both: someone still serves the LAN" role fw1 MASTER
