@@ -19,6 +19,7 @@ NodeId = Literal["a", "b"]
 # Optional parts, installed from the panel (argos/data/packages.json). Everything else is always there.
 PackageId = Literal["wireguard", "openvpn", "ipsec", "ids", "qos", "portal", "haproxy", "mdns", "snmp", "acme",
                     "lldp", "ups", "upnp", "igmp", "frr", "radius", "nrpe", "node_exporter"]
+NOT_YET = frozenset({"wireguard", "openvpn", "ipsec"})   # refused in this version: see docs/VPN.md
 VPN_ID = r"^[a-z0-9]{1,10}\Z"                     # becomes a device name
 KEY32 = r"^[A-Za-z0-9+/]{43}=\Z"                  # WireGuard keys
 PEM = r"^(-----BEGIN [A-Z0-9 ]+-----\n[A-Za-z0-9+/=\n]+-----END [A-Z0-9 ]+-----\n?)+\Z"
@@ -139,6 +140,9 @@ class Interface(Item):
     pppoe_user: str = Field("", max_length=128, regex=r"^[A-Za-z0-9@._+-]*\Z")
     pppoe_password: str = Field("", max_length=128, regex=r"^[!#-\[\]-~]*\Z", secret=True)   # printable, no space " or backslash
     ipv6_ra: bool = False                            # announce its IPv6 prefix and the DNS to clients
+    ipv6: Literal["none", "auto"] = "none"           # WAN. auto: address by RA or DHCPv6, and ask for a prefix for the inside
+    ipv6_from: Optional[str] = None                  # LAN or OPT: take a /64 of the prefix this WAN receives
+    ipv6_subnet: int = Field(0, ge=0, le=255)        # which /64 of it
     addresses: Dict[NodeId, List[str]] = {}          # node -> ["192.168.0.2/24"], static only
     vlan_parent: Optional[str] = Field(None, regex=IFNAME)
     vlan_id: Optional[int] = Field(None, ge=1, le=4094)
@@ -172,7 +176,7 @@ class Interface(Item):
 
 class Gateway(Item):
     interface: str = Field(..., regex=ID)
-    address: str                                     # next hop, or "dhcp": from the lease or the PPPoE session
+    address: str                                     # next hop, or "dhcp": from the lease or the PPPoE session, or "ra": IPv6, from the router's announcement
     monitor: str                                     # address to ping through this link
     interval_s: float = Field(1.0, ge=0.5, le=60)
     loss_down_pct: int = Field(40, ge=5, le=100)     # over the last 10 probes
@@ -182,7 +186,13 @@ class Gateway(Item):
 
     @validator("address", "monitor")
     def _ip(cls, v, field):
-        return v if v == "dhcp" and field.name == "address" else ip(v)
+        return v if v in ("dhcp", "ra") and field.name == "address" else ip(v)
+
+    @root_validator(skip_on_failure=True)
+    def _family(cls, v):
+        if v["address"] == "ra" and ":" not in v["monitor"]:
+            raise ValueError("an IPv6 gateway needs an IPv6 address to monitor")
+        return v
 
 
 class StaticRoute(Item):
@@ -726,8 +736,7 @@ class Devices(M):
     quarantine_allow: List[str] = []                 # networks an unapproved device may reach
     site_reports: bool = False                       # sites per device and person: only after the office confirms it told its staff
     unrecorded_policies: List[str] = []              # groups whose sites are never recorded, such as visitors
-    sites_days: int = Field(30, ge=1, le=90)
-    flows_days: int = Field(7, ge=1, le=90)
+    sites_days: int = Field(30, ge=1, le=90)         # after it, the DNS log keeps the names without the client
     usage_months: int = Field(12, ge=1, le=60)
 
     @validator("quarantine_allow", each_item=True)
@@ -739,10 +748,10 @@ class Devices(M):
 class Ids(M):
     mode: Literal["detect", "block"] = "detect"
     interfaces: List[str] = []                       # empty: every WAN
-    rule_urls: List[str] = ["https://rules.emergingthreats.net/open/suricata-6.0/emerging.rules.tar.gz"]
+    rule_urls: List[str] = ["https://rules.emergingthreats.net/open/suricata-7.0.3/emerging.rules.tar.gz"]
     disabled_sids: List[int] = Field([], max_items=5000)
     block_severity: int = Field(1, ge=1, le=3)       # block mode: drop alerts up to this severity
-    update_hours: int = Field(24, ge=1, le=720)
+    update_hours: int = Field(24, ge=6, le=720)      # the source asks for once a day
 
     @validator("rule_urls", each_item=True)
     def _u(cls, v):
@@ -837,11 +846,13 @@ class Services(M):
     exporter_clients: List[str] = []                 # package node_exporter: Prometheus servers
     lldp_interfaces: List[str] = []                  # package lldp
     ups_host: Optional[str] = None                   # package ups: None = USB, else a remote NUT server
+    ups_driver: Literal["usbhid-ups", "nutdrv_qx"] = "usbhid-ups"   # nutdrv_qx: Megatec/Q1, common in Brazil
     ups_shutdown_pct: int = Field(20, ge=5, le=90)
     acme_domain: Optional[str] = None                # package acme: certificate for the panel
     acme_email: str = Field("", max_length=200, regex=r"^([^\s@<>,;]+@[^\s@<>,;]+)?\Z")
     load_balancers: List[LoadBalancer] = []          # package haproxy
-    auto_backup: bool = True                         # one encrypted copy a day in /var/lib/argos/backups
+    auto_backup: bool = True                         # one encrypted copy a day in /var/lib/argos/backups, once there is a passphrase
+    auto_backup_passphrase: Optional[str] = Field(None, min_length=12, max_length=128, secret=True)   # opens the copy on any machine
     auto_backup_keep: int = Field(14, ge=1, le=365)
 
     @validator("ntp_upstreams", each_item=True)
@@ -851,6 +862,10 @@ class Services(M):
     @validator("snmp_clients", "nrpe_clients", "exporter_clients", each_item=True)
     def _c(cls, v):
         return norm_net(v)
+
+    @validator("auto_backup_passphrase")
+    def _phrase(cls, v):
+        return one_line(v) if v is not None else v
 
     @validator("ups_host")
     def _uh(cls, v):
@@ -1001,6 +1016,7 @@ class System(M):
     web_interfaces: List[str] = []                   # interface ids allowed to open the UI; empty = lan and sync
     ssh_port: int = Field(22, ge=1, le=65535)
     log_retention_days: int = Field(30, ge=1, le=3650)
+    audit_retention_days: int = Field(1825, ge=30, le=3650)   # who changed what, and who opened reports
     metrics_retention_days: int = Field(90, ge=1, le=3650)
     syslog_remote: Optional[str] = None              # "ip:port", UDP
     users: List[User] = []
@@ -1020,6 +1036,20 @@ class ServiceInput(NamedTuple):
     sources: List[str] = []                          # empty: any
 
 
+class LockedPolicy(NamedTuple):
+    policy: DnsPolicy
+    port: int                                        # its dnsmasq
+    source: str                                      # the address that dnsmasq asks unbound from
+    set4: str                                        # nftables sets of the addresses given out
+    set6: str
+
+
+def locked_policies(dns: Dns) -> List[LockedPolicy]:
+    """Restricted groups that only reach addresses the DNS gave out. Numbered by position, disabled ones included."""
+    return [LockedPolicy(p, 5400 + n, f"127.0.1.{n + 1}", f"ok4_{p.id}", f"ok6_{p.id}") for n, p in enumerate(dns.policies)
+            if dns.enabled and p.enabled and p.filtering and p.default_action == "deny" and p.only_resolved]
+
+
 def _no_clashes(v) -> None:
     """Two listeners on one port, or two tunnels on one network, would only fail at apply time."""
     sysm, vpn, svc = v["system"], v["vpn"], v["services"]
@@ -1028,6 +1058,7 @@ def _no_clashes(v) -> None:
         own.append(5000)
     if svc.acme_domain:
         own.append(80)
+    own += [p.port for p in locked_policies(v["dns"])]
     own += [port for id_, port in (("nrpe", 5666), ("node_exporter", 9100)) if id_ in v["packages"]]
     if len(set(own)) != len(own):
         raise ValueError("the panel or SSH port is already used by another ARGOS service")
@@ -1084,6 +1115,8 @@ class Config(M):
 
     @validator("packages")
     def _pk(cls, v):
+        if NOT_YET & set(v):
+            raise ValueError("this version of ARGOS has no VPN yet")
         return sorted(set(v))
 
     @root_validator(skip_on_failure=True)
@@ -1120,8 +1153,16 @@ class Config(M):
         if len(set(devices)) != len(devices):
             raise ValueError("a device is used twice (interfaces, bridge or bond members, VPNs)")
         _no_clashes(v)
+        auto6 = {i.id for i in v["interfaces"] if i.role == "wan" and i.ipv6 == "auto"}
         for g in v["gateways"]:
             need([g.interface], ifs, f"gateway {g.id}")
+            need([g.interface] if g.address == "ra" else [], auto6, f"gateway {g.id}")
+        parts = [(i.ipv6_from, i.ipv6_subnet) for i in v["interfaces"] if i.ipv6_from]
+        need([p[0] for p in parts], auto6, "ipv6_from")
+        if len(parts) != len(set(parts)):
+            raise ValueError("two networks take the same part of the IPv6 prefix")
+        if any(i.ipv6_from and i.role not in ("lan", "opt") or i.ipv6 == "auto" and i.role != "wan" for i in v["interfaces"]):
+            raise ValueError("automatic IPv6 is for WAN links, and its prefix for LAN and OPT networks")
         for r in fw.rules:
             w = f"rule {r.id}"
             need(r.interfaces + r.out_interfaces, ifs, w)
