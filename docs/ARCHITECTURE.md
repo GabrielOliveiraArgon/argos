@@ -1,5 +1,7 @@
 # ARGOS architecture
 
+Details settled while building are in INTERFACES.md; where the two differ, INTERFACES.md wins.
+
 A firewall, DNS filter and high-availability gateway for Debian 12, driven by a web
 interface on one port (8443 by default). Clean-room: features of pfSense, AdGuard Home
 and Pi-hole, none of their code, text, lists of theirs, icons or look.
@@ -95,8 +97,6 @@ gw_latency_ms/gw_loss_pct (label gateway id), dns_qps, dns_blocked_pct, fw_drops
     POST /api/setup                            {token, username, password, answers} only while there are no users; token printed by the installer
     POST /api/setup/preview {token, answers}   {ok, errors, config}
     POST /api/login {username,password,totp?}  POST /api/logout
-    POST /api/users/hash {password}            {password_hash}; admin only, 422 if weak. The hash and the totp_secret
-                                               (made in the browser) enter through a normal apply
     GET  /api/config                           {revision, config, pending: null|{revision, expires_at}, writable, writable_reason}
     POST /api/config/validate {config}         {ok, errors:[{path,message}]}
     POST /api/config/apply {base_revision, config, comment}   409 if base_revision is stale; {revision, confirm_by}
