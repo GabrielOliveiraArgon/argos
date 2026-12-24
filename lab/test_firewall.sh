@@ -17,8 +17,12 @@ bad() { echo "FAIL  $1 -- got: ${2:0:300}"; FAILED=1; }
 is() { if [[ "$3" == $2 ]]; then ok "$1"; else bad "$1" "$3"; fi; }        # name, glob, actual
 # try NAME GLOB COMMAND...: like `is`, in the background; `gather` waits and prints in order.
 N=0
-try() { local f; f=$TMP/try$(printf %03d $((N++))); { local name=$1 want=$2; shift 2; is "$name" "$want" "$("$@" 2>&1)" >"$f"; } & }
-gather() { wait; cat "$TMP"/try* 2>/dev/null; grep -q ^FAIL "$TMP"/try* 2>/dev/null && FAILED=1; rm -f "$TMP"/try*; }
+try() { local f; printf -v f '%s/try%03d' "$TMP" $((N += 1)); { local name=$1 want=$2; shift 2; is "$name" "$want" "$("$@" 2>&1)" >"$f"; } & }
+gather() {
+  wait; cat "$TMP"/try* 2>/dev/null
+  [ "$(cat "$TMP"/try* 2>/dev/null | grep -c '^PASS')" = "$N" ] || FAILED=1     # a lost result is a failure too
+  rm -f "$TMP"/try*; N=0
+}
 isnt() { if [[ "$3" != $2 ]]; then ok "$1"; else bad "$1" "$3"; fi; }
 
 lab up "$LAB" fw1 client isp || exit 2
@@ -229,23 +233,21 @@ try "a forward cannot take the panel from the LAN" "192.168.50.100 on 8443" clie
 
 gather
 echo "# links"
-on fw1 "timeout 5 tcpdump -nn -i wan0 'src host 10.10.2.2' 2>/dev/null; true" >"$TMP/leak" & P=$!
+on fw1 "timeout 5 tcpdump -nn -i wan0 'src host 10.10.2.2' 2>/dev/null; true" >"$TMP/leak" &
 sleep 1.5
 try "WAN2 forward answers a remote client" "203.0.113.10 on 8080" isp 10.10.2.2 3390 --from 203.0.113.10
 is "WAN2 ping answers a remote client" "0" "$(on isp 'ping -c1 -W1 -I 203.0.113.10 10.10.2.2 >/dev/null; echo $?')"
 gather
-wait $P
 is "neither answer leaves by WAN1" "" "$(cat "$TMP/leak")"
 is "pinned rule loads" "applied in*" "$(apply '{"rules":[{"id":"pin","action":"allow","protocol":"tcp","destination":{"ports":["8081"]},"gateway":"gw2"}]}')"
 try "rule pinned to link 2" "10.10.2.2 on 8081" client 203.0.113.10 8081
 try "the rest stays on link 1" "10.10.1.2 on 80" client 203.0.113.10 80
 gather
-client 203.0.113.10 9000 stream 400 >"$TMP/s1" & P=$!
+client 203.0.113.10 9000 stream 400 >"$TMP/s1" &
 sleep 1.5
 on fw1 "ip route replace default via 10.10.2.1 dev wan1"
 try "a new connection follows the new default route" "10.10.2.2 on 80" client 203.0.113.10 80
 gather
-wait $P
 is "an open connection stays on its link" "received 400 of 400*" "$(cat "$TMP/s1")"
 on fw1 "ip route replace default via 10.10.1.1 dev wan0"
 
@@ -314,7 +316,6 @@ isp 10.10.1.2 3390 stream 1200 >"$TMP/in" & P2=$!
 sleep 1
 on fw1 "for i in \$(seq 12); do python3 /root/t/apply.py '{$FWD,\"rules\":[{\"id\":\"n'\$i'\",\"action\":\"drop\",\"protocol\":\"tcp\",\"destination\":{\"ports\":[\"25\"]}}]}'; done" >"$TMP/swaps" 2>&1
 is "transfers still running after the last change" "2" "$(jobs -r | wc -l)"
-gather
 wait $P1 $P2
 is "12 rule changes applied" "12" "$(grep -c '^applied' "$TMP/swaps")"
 is "outgoing transfer survived" "received 1200 of 1200*" "$(cat "$TMP/out")"
