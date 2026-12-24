@@ -19,7 +19,6 @@ NodeId = Literal["a", "b"]
 # Optional parts, installed from the panel (argos/data/packages.json). Everything else is always there.
 PackageId = Literal["wireguard", "openvpn", "ipsec", "ids", "qos", "portal", "haproxy", "mdns", "snmp", "acme",
                     "lldp", "ups", "upnp", "igmp", "frr", "radius", "nrpe", "node_exporter"]
-NOT_YET = frozenset({"wireguard", "openvpn", "ipsec"})   # refused in this version: see docs/VPN.md
 VPN_ID = r"^[a-z0-9]{1,10}\Z"                     # becomes a device name
 KEY32 = r"^[A-Za-z0-9+/]{43}=\Z"                  # WireGuard keys
 PEM = r"^(-----BEGIN [A-Z0-9 ]+-----\n[A-Za-z0-9+/=\n]+-----END [A-Z0-9 ]+-----\n?)+\Z"
@@ -1115,8 +1114,6 @@ class Config(M):
 
     @validator("packages")
     def _pk(cls, v):
-        if NOT_YET & set(v):
-            raise ValueError("this version of ARGOS has no VPN yet")
         return sorted(set(v))
 
     @root_validator(skip_on_failure=True)

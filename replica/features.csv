@@ -31,8 +31,8 @@ Installer from one link,install,must,yes,no,module installer
 Diagnostics ping traceroute dns connections,tools,must,yes,no,module core
 VLAN interfaces,network,must,yes,no,module wan
 Remote syslog,logs,must,yes,no,module logs
-WireGuard VPN,vpn,must,yes,later,"left for a later version: docs/VPN.md"
-OpenVPN and IPsec,vpn,must,yes,later,"left for a later version: docs/VPN.md"
+WireGuard VPN,vpn,must,yes,no,module vpn
+OpenVPN and IPsec,vpn,must,yes,no,module vpn
 Traffic shaping,qos,must,yes,no,module qos
 Intrusion detection,ids,must,yes,later,"no maintained Suricata for Debian 12: docs/IDS_RESEARCH.md"
 Captive portal,portal,must,yes,no,module portal
@@ -41,8 +41,8 @@ Block by country and address reputation lists,firewall,must,yes,no,module feeds
 1:1 NAT,nat,must,yes,no,module firewall
 Aliases fed from a URL,firewall,must,yes,no,module feeds
 Limit connections per source,firewall,must,yes,no,module firewall
-Site-to-site VPN with other brands,vpn,must,yes,later,"left for a later version: docs/VPN.md"
-VPN profiles with QR code,vpn,must,yes,later,"left for a later version: docs/VPN.md"
+Site-to-site VPN with other brands,vpn,must,yes,no,module vpn
+VPN profiles with QR code,vpn,must,yes,no,module vpn
 Limits per client,qos,must,yes,no,module qos
 PPPoE links,wan,must,yes,no,module wan
 Bridge and link aggregation,network,must,yes,no,module wan
