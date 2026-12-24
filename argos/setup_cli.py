@@ -268,8 +268,16 @@ def _admin(username: str, password: str) -> User:
     return User(username=username, password_hash=hash_password(password), role="admin")
 
 
+def check_kernel(cfg: Config) -> None:
+    """Debian's cloud kernel has no PPPoE, and installed side by side it is the one that boots."""
+    if "-cloud-" in os.uname().release and any(i.mode == "pppoe" for i in cfg.interfaces):
+        raise RuntimeError("Este Debian usa o kernel \"cloud\", que não tem PPPoE. Instale o pacote linux-image-amd64, "
+                           "remova os linux-image com \"cloud\" no nome, reinicie e rode de novo.")
+
+
 def install_first(answers: Dict[str, Any], admin: User, engine) -> None:
     cfg = wizard.build(answers)
+    check_kernel(cfg)
     engine.set_node(answers.get("node", "a"))
     cfg.system.users = [admin]
     engine.apply(cfg, "setup", "Instalação", confirm=False)
@@ -290,6 +298,7 @@ def install_second(answers: Dict[str, Any], engine) -> None:
     if absent:
         raise RuntimeError(f"O firewall 1 usa as placas {', '.join(absent)}, que não existem aqui. "
                            "As placas precisam ter os mesmos nomes nos dois firewalls.")
+    check_kernel(cfg)
     engine.set_node(node)                # "a" when this machine replaces a dead first firewall
     engine.apply(cfg, "setup", "Entrada no par", revision=revision, confirm=False)
 

@@ -70,6 +70,13 @@ def test_pppoe():
     assert c.iface("wan2").l3_device == "ppp_wan2" and c.gateways[1].address == "dhcp"
 
 
+def test_cloud_kernel_has_no_pppoe(monkeypatch):
+    monkeypatch.setattr(setup_cli.os, "uname", lambda: type("U", (), {"release": "6.1.0-59-cloud-amd64"}))
+    setup_cli.check_kernel(build(FULL))
+    with pytest.raises(RuntimeError, match="PPPoE"):
+        setup_cli.check_kernel(build(changed("wans.1", {"device": "eth1", "mode": "pppoe", "pppoe_user": "u", "pppoe_password": "p"})))
+
+
 @pytest.mark.parametrize("path,value,where", [
     ("site_name", " ", "site_name"),
     ("lan.address", "192.168.0.2", "lan.address"),
