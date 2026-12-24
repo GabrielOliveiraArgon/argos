@@ -1035,6 +1035,20 @@ class ServiceInput(NamedTuple):
     sources: List[str] = []                          # empty: any
 
 
+class LockedPolicy(NamedTuple):
+    policy: DnsPolicy
+    port: int                                        # its dnsmasq
+    source: str                                      # the address that dnsmasq asks unbound from
+    set4: str                                        # nftables sets of the addresses given out
+    set6: str
+
+
+def locked_policies(dns: Dns) -> List[LockedPolicy]:
+    """Restricted groups that only reach addresses the DNS gave out. Numbered by position, disabled ones included."""
+    return [LockedPolicy(p, 5400 + n, f"127.0.1.{n + 1}", f"ok4_{p.id}", f"ok6_{p.id}") for n, p in enumerate(dns.policies)
+            if dns.enabled and p.enabled and p.filtering and p.default_action == "deny" and p.only_resolved]
+
+
 def _no_clashes(v) -> None:
     """Two listeners on one port, or two tunnels on one network, would only fail at apply time."""
     sysm, vpn, svc = v["system"], v["vpn"], v["services"]
@@ -1043,6 +1057,7 @@ def _no_clashes(v) -> None:
         own.append(5000)
     if svc.acme_domain:
         own.append(80)
+    own += [p.port for p in locked_policies(v["dns"])]
     own += [port for id_, port in (("nrpe", 5666), ("node_exporter", 9100)) if id_ in v["packages"]]
     if len(set(own)) != len(own):
         raise ValueError("the panel or SSH port is already used by another ARGOS service")

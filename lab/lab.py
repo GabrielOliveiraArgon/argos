@@ -263,7 +263,7 @@ def up(name, *vms):
                 if seg not in NET[vm]:
                     continue
                 m = mac(name, vm, seg)
-                e = {"match": {"macaddress": m}, "set-name": seg, "addresses": [NET[vm][seg]], "link-local": []}
+                e = {"match": {"macaddress": m}, "set-name": seg, "addresses": [NET[vm][seg]]}
                 if vm == "client":
                     e["routes"] = [{"to": "0.0.0.0/0", "via": "192.168.50.1"}]
                 eth[seg] = e
