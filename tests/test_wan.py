@@ -209,7 +209,7 @@ class Kernel:
         fam = a[1] if a[1] in ("-4", "-6") else "-4"
         a = [x for x in a[1:] if x not in ("-4", "-6")]
         if a == ["rule"]:
-            return "".join(f"{p}:\t{t}\n" for (f, p), t in sorted(self.rules.items()) if f == fam)
+            return "".join(f"{p}:\t{t.replace('oif eth1 ', 'oif eth1 [detached] ')}\n" for (f, p), t in sorted(self.rules.items()) if f == fam)
         if a[0] == "-j":
             out = []
             for (f, t), (proto, hop) in self.routes.items():

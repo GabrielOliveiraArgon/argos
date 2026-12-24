@@ -255,7 +255,7 @@ class Wan:
             for line in cmd(*ip, "rule", check=False).splitlines():
                 pref, _, text = line.partition(":")
                 if pref.isdigit() and 1000 <= int(pref) < 1400:
-                    existing.setdefault(int(pref), []).append(text.replace("[detached]", "").strip())
+                    existing.setdefault(int(pref), []).append(" ".join(text.replace("[detached]", "").split()))
             for pref, text in rules.items():
                 if text not in existing.get(pref, []):
                     cmd(*ip, "rule", "add", "pref", pref, *text.split())
@@ -317,6 +317,7 @@ class Wan:
         ctx.state["gateways"] = self.status()
 
     async def _tick(self, ctx, now):
+        """One look at every link; true when the kernel was brought up to date."""
         links = self.links
         for l in set(self.socks) - set(links):
             self._close(l)
@@ -334,7 +335,8 @@ class Wan:
                 down.append(l)
             if r is not None:
                 news.append((l, r))
-        if before != [(l.up, l.hop) for l in links] or now >= self.recheck_at:
+        due = before != [(l.up, l.hop) for l in links] or now >= self.recheck_at
+        if due:
             self.recheck_at = now + RECHECK_S
             await asyncio.to_thread(self._change, down)
         self._publish(ctx)
@@ -349,6 +351,7 @@ class Wan:
         active = [l for l in links if l.active]
         if was_active and {l.id for l in active} != was_active and active:
             ctx.store.event("info", "wan", "Internet saindo por " + ", ".join(l.name for l in active) + ".")
+        return due
 
     async def run(self, ctx):
         self.recheck_at, failing = 0.0, None
@@ -358,8 +361,8 @@ class Wan:
                     if not self.loaded:
                         with self.lock:
                             self._load(ctx.get_config())
-                    await self._tick(ctx, time.monotonic())
-                    failing = None
+                    if await self._tick(ctx, time.monotonic()):
+                        failing = None
                 except Exception as e:
                     if str(e) != failing:    # once, not four times a second
                         failing = str(e)
