@@ -15,8 +15,9 @@ DEST=/opt/argos
 UNITS=/etc/systemd/system
 JOURNAL=/etc/systemd/journald@argos-dns.conf
 TMPFILES=/etc/tmpfiles.d/argos.conf
+RESOLV_OLD=/etc/resolv.conf.before-argos
 APPARMOR=/etc/apparmor.d/local/usr.sbin.unbound
-PACKAGES="nftables unbound dns-root-data keepalived conntrackd conntrack dnsmasq-base ulogd2
+PACKAGES="nftables unbound dns-root-data keepalived conntrackd conntrack dnsmasq-base ulogd2 ulogd2-json
 python3-fastapi python3-uvicorn python3-pydantic python3-httpx iproute2 iputils-ping iputils-arping
 traceroute dnsutils ethtool curl ca-certificates openssl"
 # ARGOS runs these programs with its own units. Debian's nftables.service flushes every rule when it stops.
@@ -37,6 +38,10 @@ uninstall() {
     nft delete table inet argos 2>/dev/null || true
     rm -rf "$DEST" "$DEST.old" "$DEST.new" /usr/local/bin/argos /run/argos "$JOURNAL" "$TMPFILES"
     if [ -f "$APPARMOR" ]; then sed -i '/# BEGIN ARGOS/,/# END ARGOS/d' "$APPARMOR"; fi
+    if [ -e "$RESOLV_OLD" ] || [ -L "$RESOLV_OLD" ]; then
+        mv -f "$RESOLV_OLD" /etc/resolv.conf
+        case $(readlink /etc/resolv.conf) in */systemd/resolve/*) systemctl enable --now systemd-resolved >/dev/null 2>&1 ;; esac
+    fi
     # What the network module took over goes back to Debian at the next boot.
     rm -f /etc/systemd/network/05-argos-* /etc/systemd/networkd.conf.d/argos.conf
     if [ -f /etc/default/networking ]; then sed -i '/^# ARGOS$/,/^EXCLUDE_INTERFACES=/d' /etc/default/networking; fi
@@ -116,6 +121,18 @@ enable_units() {
     systemctl enable argos-firewall argos argos-unbound argos-conntrackd argos-keepalived >/dev/null 2>&1
 }
 
+# ARGOS answers on port 53. The machine itself asks ARGOS first and a public server if it is off.
+take_dns() {
+    if [ ! -e "$RESOLV_OLD" ] && [ ! -L "$RESOLV_OLD" ]; then
+        if [ -e /etc/resolv.conf ] || [ -L /etc/resolv.conf ]; then mv /etc/resolv.conf "$RESOLV_OLD"; fi
+        printf 'nameserver 127.0.0.1\nnameserver 1.1.1.1\noptions timeout:2\n' >/etc/resolv.conf
+    fi
+    if systemctl is-active -q systemd-resolved; then systemctl disable --now systemd-resolved >/dev/null 2>&1; fi
+    local other
+    other=$(ss -Hlnup 'sport = :53' | grep -v '"unbound"' || true)
+    [ -z "$other" ] || die "Outro programa já usa a porta 53 (DNS). Remova-o antes de instalar: $other"
+}
+
 make_tls() {
     if [ -s /etc/argos/tls.key ] && [ -s /etc/argos/tls.crt ]; then return 0; fi
     (umask 077 && openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes -days 3650 \
@@ -167,6 +184,7 @@ main() {
     mv "$DEST.new" "$DEST"
     place_files
     make_tls
+    take_dns
 
     if [ -e /etc/argos/config.json ]; then
         say "Atualizando"

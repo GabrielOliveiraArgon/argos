@@ -245,11 +245,22 @@ def _admin(username: str, password: str) -> User:
     return User(username=username, password_hash=hash_password(password), role="admin")
 
 
+def _apply(engine, cfg: Config, comment: str, revision: Optional[int] = None) -> None:
+    fresh = not engine.current()[0]
+    try:
+        engine.apply(cfg, "setup", comment, revision=revision, confirm=False)
+    except BaseException:
+        if fresh:                        # rules of an install that failed would lock a remote installer out
+            subprocess.run(["sysctl", "-qw", "net.ipv4.ip_forward=0"], check=False)
+            subprocess.run(["nft", "delete", "table", "inet", "argos"], check=False, capture_output=True)
+        raise
+
+
 def install_first(answers: Dict[str, Any], admin: User, engine) -> None:
     cfg = wizard.build(answers)
     engine.set_node(answers.get("node", "a"))
     cfg.system.users = [admin]
-    engine.apply(cfg, "setup", "Instalação", confirm=False)
+    _apply(engine, cfg, "Instalação")
 
 
 def install_second(answers: Dict[str, Any], engine) -> None:
@@ -265,7 +276,7 @@ def install_second(answers: Dict[str, Any], engine) -> None:
     if absent:
         raise RuntimeError(f"O firewall 1 usa as placas {', '.join(absent)}, que não existem aqui. "
                            "As placas precisam ter os mesmos nomes nos dois firewalls.")
-    engine.apply(cfg, "setup", "Entrada no par", revision=revision, confirm=False)
+    _apply(engine, cfg, "Entrada no par", revision)
 
 
 def _finish(engine) -> None:
