@@ -16,6 +16,7 @@ import ipaddress
 import json
 import os
 import re
+import signal
 import subprocess
 import tempfile
 import threading
@@ -188,7 +189,8 @@ def elements(alias_id: str, found: Dict[int, List[Range]], complete: bool) -> st
 
 # ---------- nftables ----------
 def nft(*args: str, text: str = "") -> subprocess.CompletedProcess:
-    return subprocess.run(["nft", *args], input=text, capture_output=True, text=True, timeout=120)
+    # nft needs about 1.5 MB per 1000 ranges. If memory runs out it must be the one to go, not the DNS or the daemon.
+    return subprocess.run(["choom", "-n", "1000", "--", "nft", *args], input=text, capture_output=True, text=True, timeout=120)
 
 
 def set_types(alias_id: str) -> Dict[str, str]:
@@ -198,6 +200,8 @@ def set_types(alias_id: str) -> Dict[str, str]:
 
 
 def refused(r: subprocess.CompletedProcess) -> None:
+    if r.returncode == -signal.SIGKILL:
+        raise RuntimeError("faltou memória no servidor para carregar uma lista deste tamanho")
     if r.returncode:
         raise RuntimeError(f"o nftables recusou os endereços: {r.stderr.strip()[:300]}")
 
