@@ -9,6 +9,9 @@ Two layers on disk:
   /var/lib/argos/feeds/<source>.txt    last good copy of each source, one "tag version first last" per line
   /etc/argos/rendered/feeds/<id>.nft   the elements of one alias, included by the firewall's ruleset
 Downloads only touch the first. The second is built from it, so changing countries or rolling back needs no internet.
+
+Names (aliases of kind host) are resolved every few minutes. Each node writes what it saw to shared/hosts-<node>.json, which
+ha copies to the other one, and both use the two files: they match the same addresses, whatever answer each one got.
 """
 import asyncio
 import hashlib
@@ -21,6 +24,7 @@ import subprocess
 import tempfile
 import threading
 import time
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Any, Collection, Dict, Iterable, Iterator, List, Set, Tuple
 
@@ -31,12 +35,15 @@ from ..model import Alias, Config
 
 DIR = VAR / "feeds"
 OUT = RENDERED / "feeds"
+SHARED = VAR / "shared"                         # ha copies it to the other node
 COUNTRIES = "countries"
 COUNTRY_URL = "https://ftp.ripe.net/pub/stats/ripencc/nro-stats/latest/nro-delegated-stats"
 MB = 1024 * 1024
 MAX_ENTRIES = 300_000                            # per URL and per alias: the kernel keeps them in memory
 RETRY_S, FIRST_RETRY_S = 900, 60                 # after a failure: with and without a good copy
 UNUSED_S = 7 * 86400                             # a source nobody uses is kept this long, for a rollback
+NAME_S, NAME_RETRY_S = 300, 60                   # between lookups of a name: after a good one and after a failed one
+NAME_KEEP_S = 3600                               # big sites rotate their addresses: each stays this long after it was last seen
 IP = {4: ipaddress.IPv4Address, 6: ipaddress.IPv6Address}
 Range = Tuple[int, int]
 
@@ -115,18 +122,33 @@ def sources(a: Alias) -> Dict[str, str]:
     """Source name -> URL. The name is a file name; a URL may hold a token, so it is never shown."""
     if a.kind == "country":
         return {COUNTRIES: COUNTRY_URL} if a.values else {}
+    if a.kind == "host":
+        return {}
     return {hashlib.sha256(u.encode()).hexdigest()[:24]: u for u in a.values}
 
 
 def fed(cfg: Config) -> List[Alias]:
-    return [a for a in cfg.firewall.aliases if a.enabled and a.kind in ("country", "url")]
+    return [a for a in cfg.firewall.aliases if a.enabled and a.kind in ("country", "url", "host")]
+
+
+def is_name(value: str) -> bool:
+    try:
+        ipaddress.ip_network(value)
+        return False
+    except ValueError:
+        return True
+
+
+def hostnames(a: Alias) -> List[str]:
+    """What has to be resolved. Addresses and networks may be mixed in, and are used as they are."""
+    return [v for v in a.values if is_name(v)] if a.kind == "host" else []
 
 
 def cache(source: str) -> Path:
     return DIR / f"{source}.txt"
 
 
-def write(path: Path, chunks: Iterable[str]) -> None:
+def write(path: Path, chunks: Iterable[str], mode: int = 0o640) -> None:
     """Atomic: a power cut or a refused download leaves the previous file."""
     path.parent.mkdir(parents=True, exist_ok=True)
     fd, tmp = tempfile.mkstemp(dir=path.parent, prefix=".tmp-")
@@ -134,7 +156,7 @@ def write(path: Path, chunks: Iterable[str]) -> None:
         with os.fdopen(fd, "w", encoding="utf-8") as f:
             f.writelines(chunks)
             f.flush()
-            os.fchmod(f.fileno(), 0o640)
+            os.fchmod(f.fileno(), mode)
             os.fsync(f.fileno())
         os.replace(tmp, path)
     except BaseException:
@@ -149,8 +171,59 @@ def load_state() -> Dict[str, Dict[str, Any]]:
         return {}
 
 
-def ranges(a: Alias) -> Dict[int, List[Range]]:
-    """Everything the alias stands for, sorted and merged, from the copies on disk."""
+# ---------- names ----------
+def usable(address: str) -> bool:
+    """A blocked name may answer 0.0.0.0. Private addresses are fine: a name may be of a server in the office."""
+    try:
+        ip = ipaddress.ip_address(address)
+    except ValueError:
+        return False
+    return not (ip.is_unspecified or ip.is_loopback or ip.is_multicast or ip.is_link_local or ip.is_reserved)
+
+
+def lookup(name: str, own: bool) -> List[str]:
+    """Its A and AAAA, from ARGOS's own resolver or from the system's. Empty if it does not resolve."""
+    ask = ["dig", "-r", *(["@127.0.0.1"] if own else []), "+time=3", "+tries=1", "+noall", "+answer"]
+    try:
+        r = subprocess.run(ask + ["-q", name, "-t", "A", "-q", name, "-t", "AAAA"], capture_output=True, text=True, timeout=30)
+    except (OSError, subprocess.SubprocessError):
+        return []
+    rows = [line.split() for line in r.stdout.splitlines()]
+    return [w[4] for w in rows if len(w) == 5 and w[3] in ("A", "AAAA") and usable(w[4])]
+
+
+def recent(seen: Dict[str, float]) -> Dict[str, float]:
+    """Counted from the last good answer and not from now: a name that stops resolving keeps its last addresses."""
+    newest = max(seen.values(), default=0)
+    return {a: t for a, t in seen.items() if t >= newest - NAME_KEEP_S}
+
+
+def names_file(node: str) -> Path:
+    return SHARED / f"hosts-{node}.json"
+
+
+def saved(node: str) -> Dict[str, Dict[str, Any]]:
+    """{name: {"seen": {address: when}, "tried", "error"}} as that node wrote it. A damaged file counts as absent."""
+    try:
+        return {n: {"seen": {a: float(t) for a, t in h["seen"].items() if usable(a)}, "tried": float(h["tried"]), "error": h["error"]}
+                for n, h in json.loads(names_file(node).read_text()).items()}
+    except (OSError, ValueError, TypeError, KeyError, AttributeError):
+        return {}
+
+
+def resolved() -> Dict[str, Dict[str, float]]:
+    """{name: {address: when last seen}}, from what the two nodes saw."""
+    now, seen = time.time(), {}
+    for node in "ab":
+        for n, h in saved(node).items():
+            for a, t in h["seen"].items():           # min: the other clock may be ahead
+                seen.setdefault(n, {})[a] = max(seen.get(n, {}).get(a, 0), min(t, now))
+    return {n: recent(s) for n, s in seen.items()}
+
+
+# ---------- from the copies to the sets ----------
+def ranges(a: Alias, known: Dict[str, Dict[str, float]]) -> Dict[int, List[Range]]:
+    """Everything the alias stands for, sorted and merged, from the copies on disk. known: from resolved()."""
     tags = set(a.values) if a.kind == "country" else {"-"}
     found: Dict[int, List[Range]] = {4: [], 6: []}
     for source in sources(a):
@@ -161,6 +234,9 @@ def ranges(a: Alias) -> Dict[int, List[Range]]:
                 tag, v, lo, hi = line.split()
                 if tag in tags:
                     found[int(v)].append((int(lo), int(hi)))
+    if a.kind == "host":
+        for x in [x for x in a.values if not is_name(x)] + [x for n in hostnames(a) for x in known.get(n, ())]:
+            found[ipaddress.ip_network(x).version].append(_span(x))
     out: Dict[int, List[Range]] = {4: [], 6: []}
     for v, items in found.items():
         for lo, hi in sorted(items):
@@ -234,6 +310,7 @@ class FeedsModule:
         self.done: Dict[str, Any] = {}               # alias id -> what its loaded content was built from
         self.count: Dict[str, int] = {}              # alias id -> ranges loaded
         self.failed: Dict[str, Tuple[float, str]] = {}   # alias id -> (when, why) its content was not loaded
+        self.unresolved: Set[str] = set()            # names without a good answer for some time, on either node
 
     def render(self, cfg: Config, node: str) -> List[File]:
         return []                                    # the content is downloaded, not a function of cfg
@@ -264,14 +341,16 @@ class FeedsModule:
         for d in self.done, self.count, self.failed:
             for gone in set(d) - want:
                 del d[gone]
+        known = resolved() if any(a.kind == "host" for a in self.aliases) else {}
         for a in self.aliases:
             stamps = [(s, cache(s).stat().st_mtime_ns if cache(s).exists() else 0) for s in sources(a)]
+            stamps += [(n, sorted(known.get(n, ()))) for n in hostnames(a)]
             made_from = (a.kind, a.values, stamps)
             tried = self.failed.get(a.id, (0, ""))[0]
             if self.done.get(a.id) == made_from or 0 <= time.time() - tried < RETRY_S:
                 continue
             try:
-                found = ranges(a)
+                found = ranges(a, known)
                 text = elements(a.id, found, all(t for _, t in stamps))
                 validate(a.id, text)
                 # The file first: if the firewall reloads right now, it loads this same content.
@@ -351,10 +430,44 @@ class FeedsModule:
             write(DIR / "state.json", [json.dumps(state)])
         return news
 
-    def _follow(self, ctx: Context) -> List[Tuple[str, str]]:
-        asked = set(self.asked)
+    # ----- names -----
+    def resolve(self, cfg: Config, node: str, now_ids: Collection[str] = ()) -> List[Tuple[str, str]]:
+        """Look up the names that are due, and all of now_ids. Returns [(alias name, new error)]."""
+        want: Dict[str, List[str]] = {}
+        for a in fed(cfg):
+            for n in hostnames(a):
+                want.setdefault(n, []).append(a.description or a.id)
+        forced = {n for a in fed(cfg) if a.id in now_ids for n in hostnames(a)}
+        mine, now = saved(node), time.time()
+        due = [n for n in want if n in forced or n not in mine
+               or not 0 <= now - mine[n]["tried"] < (NAME_RETRY_S if mine[n]["error"] else NAME_S)]
+        gone = [n for n in mine if n not in want and now - mine[n]["tried"] > UNUSED_S]
+        if due:
+            with ThreadPoolExecutor(16) as pool:
+                answers = list(pool.map(lambda n: [] if self.stop.is_set() else lookup(n, cfg.dns.enabled), due))
+            if self.stop.is_set():
+                return []
+            now = time.time()
+            for n, answer in zip(due, answers):
+                seen = {a: min(t, now) for a, t in mine.get(n, {"seen": {}})["seen"].items()}
+                mine[n] = {"seen": recent({**seen, **dict.fromkeys(answer, now)}), "tried": now,
+                           "error": None if answer else f"o nome {n} não resolve"}
+        for n in gone:
+            del mine[n]
+        if due or gone:
+            # shortcut: ha refuses a shared file over 1 MB, about 25 000 addresses; split the file if anyone gets there.
+            write(names_file(node), [json.dumps(mine)], 0o600)
+        known, before = resolved() if want else {}, self.unresolved
+        # One lost answer is not news, and neither is a failure here while the other node still resolves it.
+        self.unresolved = {n for n in want if mine[n]["error"] and now - max(known.get(n, {}).values(), default=0) > 2 * NAME_S}
+        return [(label, mine[n]["error"]) for n in sorted(self.unresolved - before) for label in want[n]]
+
+    # ----- background work -----
+    def _follow(self, ctx: Context, hosts: bool = False) -> List[Tuple[str, str]]:
+        cfg = ctx.get_config()
+        asked = self.asked & {a.id for a in fed(cfg) if (a.kind == "host") == hosts}
         try:
-            news = self.refresh(ctx.get_config(), asked)
+            news = self.resolve(cfg, ctx.node, asked) if hosts else self.refresh(cfg, asked)
             with self.lock:
                 before = dict(self.failed)
                 for i in asked:                      # asked by hand: do not wait to load it again either
@@ -365,29 +478,36 @@ class FeedsModule:
         finally:
             self.asked -= asked
 
+    async def _loop(self, ctx: Context, hosts: bool) -> None:
+        said = ""
+        while True:
+            try:
+                for name, why in await asyncio.to_thread(self._follow, ctx, hosts):
+                    ctx.store.event("warn", "feeds", f"Lista de endereços {name}: {why}")
+                said = ""
+            except Exception as e:
+                if said != str(e):
+                    said = str(e)
+                    ctx.store.event("error", "feeds", f"Falha ao atualizar as listas de endereços: {e}")
+            await asyncio.sleep(5)
+
     async def run(self, ctx: Context) -> None:
         self.stop.clear()
-        said = ""
-        try:
-            while True:
-                try:
-                    for name, why in await asyncio.to_thread(self._follow, ctx):
-                        ctx.store.event("warn", "feeds", f"Lista de endereços {name}: {why}")
-                    said = ""
-                except Exception as e:
-                    if said != str(e):
-                        said = str(e)
-                        ctx.store.event("error", "feeds", f"Falha ao atualizar as listas de endereços: {e}")
-                await asyncio.sleep(5)
+        try:                                         # apart, so that a long download does not hold the names back
+            await asyncio.gather(self._loop(ctx, False), self._loop(ctx, True))
         finally:
             self.stop.set()                          # ends a download still running in its thread
 
     def status(self) -> Dict[str, Any]:
-        """{"lists": [{id, entries, updated, error, updating}], "warnings"}. updated: the oldest of its sources, None if one is missing."""
+        """{"lists": [{id, entries, updated, error, updating}], "warnings"}. updated: the oldest of its sources or names, None if one is missing."""
+        known = resolved() if any(a.kind == "host" for a in self.aliases) else {}
         state, lists, warnings = load_state(), [], []
         for a in list(self.aliases):
             used = [state.get(s, {}) for s in sources(a)]
-            updated = min((s.get("updated") or 0 for s in used), default=0) or None
+            used += [{"updated": max(known.get(n, {}).values(), default=0),
+                      "error": f"o nome {n} não resolve" if n in self.unresolved else None} for n in hostnames(a)]
+            # Only typed addresses: nothing to wait for, always up to date.
+            updated = min((s.get("updated") or 0 for s in used), default=time.time() if a.kind == "host" else 0) or None
             error = self.failed.get(a.id, (0, None))[1] or next((s["error"] for s in used if s.get("error")), None)
             entries, name = self.count.get(a.id, 0), a.description or a.id
             lists.append({"id": a.id, "entries": entries, "updated": updated, "error": error, "updating": a.id in self.asked})

@@ -48,22 +48,32 @@ for want, line in enumerate(c.makefile("rb")):
 print("unbroken" if last > end else "closed early", want, "lines, longest pause %.2f s" % longest)
 E
 cat >"$TMP/drive.py" <<'E'
-"""drive.py url URL... | country CODE...: what the daemon does, once. Prints a summary."""
-import resource, sys, time
+"""drive.py url URL... | country CODE... | host NAME_OR_ADDRESS...: what the daemon does, once. Prints a summary.
+SYSTEM_DNS=1: as if the DNS of ARGOS were off."""
+import os, resource, sys, time
 sys.path.insert(0, "/opt/argos")
 from argos.model import Config
 from argos.modules import feeds
-cfg = Config.parse_obj({"firewall": {"aliases": [{"id": "x", "kind": sys.argv[1], "values": sys.argv[2:]}]}})
+cfg = Config.parse_obj({"firewall": {"aliases": [{"id": "x", "kind": sys.argv[1], "values": sys.argv[2:]}]},
+                        "dns": {"enabled": "SYSTEM_DNS" not in os.environ}})
 state = feeds.load_state()                           # due now, whatever the interval says
 for s in state.values(): s["tried"] = 0
 if state: feeds.write(feeds.DIR / "state.json", [feeds.json.dumps(state)])
-t0 = time.time(); feeds.module.refresh(cfg)
+t0 = time.time(); feeds.module.resolve(cfg, "a", ["x"]) if sys.argv[1] == "host" else feeds.module.refresh(cfg)
 t1 = time.time()
 try: feeds.module.apply(cfg, "a", [])
 except RuntimeError as e: sys.exit(f"apply: {e}")
 st = feeds.module.status()["lists"][0]
 print("entries", st["entries"], "error", st["error"], "| fetch %.1f s, build and swap %.1f s, peak %d MB" % (
     t1 - t0, time.time() - t1, resource.getrusage(resource.RUSAGE_SELF).ru_maxrss // 1024))
+E
+cat >"$TMP/age.py" <<'E'
+"""age.py [ADDRESS...]: what node a saw becomes two hours older, all of it or only these addresses."""
+import json, pathlib, sys
+f = pathlib.Path("/var/lib/argos/shared/hosts-a.json"); doc = json.loads(f.read_text())
+for h in doc.values():
+    h["seen"] = {a: t - 7200 * (a in sys.argv[1:] or not sys.argv[1:]) for a, t in h["seen"].items()}
+f.write_text(json.dumps(doc))
 E
 cat >"$TMP/rules.py" <<'E'
 """rules.py list|allbut: the firewall module with one rule, "drop what is on the list" or "drop all but the list"."""
@@ -147,6 +157,38 @@ is "same content in the kernel" 100001 "$(count)"
 on fw1 'nft delete table inet argos && nft -f /etc/argos/rendered/argos.nft'
 is "and after a restart of the rules" 100001 "$(count)"
 lab link "$LAB" fw1 wan0 on
+
+# ---------- names ----------
+# The isp knows the names; a small forwarder stands in for ARGOS's own DNS on fw1.
+SITE=site.example
+names() { on isp "printf '%s $SITE\n' $* >/srv/names; systemctl kill -s HUP names 2>/dev/null; sleep 0.5"; }
+ready() { on fw1 'nft list set inet argos ready_x' | grep -q 'ipv4, ipv6' && echo ready || echo waiting; }
+names 198.51.100.66 2001:db8:66::66
+on isp 'systemd-run -q --unit=names dnsmasq -k -C /dev/null --no-resolv --no-hosts --addn-hosts=/srv/names --bind-interfaces --listen-address=10.10.1.1; sleep 1'
+on fw1 'systemd-run -q --unit=own-dns dnsmasq -k -C /dev/null --no-resolv --no-hosts --cache-size=0 --bind-interfaces --listen-address=127.0.0.1 --server=10.10.1.1; sleep 1'
+r=$(drive host nada.example 203.0.113.0/24)
+is "a name that never resolved: the rest of the group counts, but it is not ready" "entries 1 error o nome nada.example não resolve* waiting" "$r $(ready)"
+r=$(drive host $SITE 203.0.113.0/24)
+is "a name and a network in one group" "entries 3 error None* ready" "$r $(ready)" "${r#*| }"
+is "both are in the set" "yes yes no" "$(has 198.51.100.66) $(has 203.0.113.7) $(has 198.51.100.1)"
+is "the address of the name is blocked, the others are not" "blocked open" "$(reach 66) $(reach 1)"
+names 198.51.100.1
+r=$(drive host $SITE)
+is "the name moved: the new address counts, the old one stays for an hour" "entries 3 error None* blocked blocked" "$r $(reach 1) $(reach 66)"
+on fw1 'python3 /root/t/age.py 198.51.100.66 2001:db8:66::66'
+r=$(drive host $SITE)
+is "after the hour only the new one is left" "entries 1 error None* blocked open" "$r $(reach 1) $(reach 66)"
+on isp 'systemctl stop names'; on fw1 'python3 /root/t/age.py'
+r=$(drive host $SITE)
+is "the name stops resolving: its last address stays, with a warning" "entries 1 error o nome $SITE não resolve* ready blocked" "$r $(ready) $(reach 1)"
+on fw1 'cd /var/lib/argos/shared && mv hosts-a.json hosts-b.json'
+r=$(drive host $SITE)
+is "a node that never resolved it uses what the other one saw" "entries 1 error* ready blocked" "$r $(ready) $(reach 1)"
+on fw1 'rm -f /var/lib/argos/shared/hosts-*.json /etc/resolv.conf; systemctl stop own-dns; echo nameserver 10.10.1.1 >/etc/resolv.conf'
+names 198.51.100.66
+on isp 'systemd-run -q --unit=names dnsmasq -k -C /dev/null --no-resolv --no-hosts --addn-hosts=/srv/names --bind-interfaces --listen-address=10.10.1.1; sleep 1'
+r=$(on fw1 "SYSTEM_DNS=1 python3 /root/t/drive.py host $SITE" 2>&1)
+is "with the DNS of ARGOS off, the system's is used" "entries 1 error None* blocked open" "$r $(reach 66) $(reach 1)"
 
 # ---------- countries, from the real source ----------
 on fw1 'ip route add default via 10.0.2.2 dev mgmt0; rm -f /etc/resolv.conf; echo nameserver 10.0.2.3 >/etc/resolv.conf'
