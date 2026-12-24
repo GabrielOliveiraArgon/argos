@@ -30,6 +30,11 @@ class Mod(Fake):
     def update_lists(self): self.updated = True
     def check_domain(self, d, c): return {"status": "blocked", "reason": d, "policy": c}
     def leases(self): return []
+    def router(self, engine, ctx):
+        r = APIRouter()
+        r.get("/novo", dependencies=[Depends(auth.require_user)])(lambda: {"de": self.name})
+        r.post("/novo")(lambda: pytest.fail("reached"))
+        return r
 
 
 def sync_router(engine, ctx):
@@ -108,10 +113,10 @@ def test_every_route(ready):
             if path == "/api/logout":
                 s.viewer.post("/api/login", json={"username": "ver", "password": PW})
     assert seen >= {("GET", "/api/" + p) for p in (
-        "session config revisions revisions/1 backup status stream metrics/ping logs/dns top/dns rules/counters dns/services "
+        "session config revisions revisions/1 status stream metrics/ping logs/dns top/dns rules/counters dns/services "
         "dns/lists dns/check dhcp/leases system/devices").split()} | {("POST", "/api/" + p) for p in (
         "setup setup/preview login logout config/validate config/apply config/confirm config/rollback revisions/1/restore "
-        "backup/restore dns/lists/update tools/ping").split()}
+        "backup backup/restore tools/capture tools/port tools/wol dns/lists/update tools/ping").split()}
     assert s.anon.post("/api/nao-existe", headers=X).status_code == 401
     assert s.admin.get("/api/nao-existe").status_code == 404
     assert not s.engine.modules[1].__dict__.get("updated")   # the viewer reached nothing
@@ -184,10 +189,21 @@ def test_change_confirm_restore(ready):
     assert cfg.system.site_name == "um" and [u.username for u in cfg.system.users] == ["admin", "ver", "novo"]
     assert c.post("/api/revisions/77/restore").status_code == 404
 
-    saved = c.get("/api/backup")
+
+def test_backup(ready):
+    pytest.importorskip("cryptography")
+    c, phrase = ready.admin, "frase bem longa"
+    assert c.post("/api/backup", json={"passphrase": "curta"}).status_code == 422
+    saved = c.post("/api/backup", json={"passphrase": phrase})
     assert "attachment" in saved.headers["content-disposition"] and HASHED not in saved.text
-    assert c.post("/api/backup/restore", json={"config": saved.json()["config"]}).json()["revision"] == 4
-    assert ready.engine.running_config() == cfg
+    before = ready.engine.current()[1]
+    ready.engine.apply(config("outro", ha={"secret": "n" * 40}), "x", "", confirm=False)
+    r = c.post("/api/backup/restore", json={"file": saved.text, "passphrase": "frase errada"})
+    assert r.status_code == 422 and "senha incorreta" in r.json()["error"]["message"]
+    assert c.post("/api/backup/restore", json={"file": saved.text, "passphrase": phrase}).json()["revision"] == 3
+    got = ready.engine.running_config()
+    assert got.ha.secret == "n" * 40                  # the pairing in use stays
+    assert got.copy(update={"ha": before.ha}) == before
 
 
 def test_invalid_config_is_explained(ready):
@@ -200,7 +216,6 @@ def test_invalid_config_is_explained(ready):
     doc["system"]["web_port"] = 9443
     assert c.post("/api/config/validate", json={"config": doc}).json()["errors"] == [
         {"path": "firewall", "message": "sintaxe inválida"}]
-    assert c.post("/api/backup/restore", json={"config": {"ha": 3}}).status_code == 422
 
 
 def test_backup_node_is_read_only(ready):
@@ -240,6 +255,16 @@ def test_first_access(s, monkeypatch):
     assert c.post("/api/login", json={"username": "chefe", "password": PW}, headers=X).status_code == 200
 
 
+def test_first_access_that_fails_half_way_unloads(s):
+    (s.engine.etc / "setup.token").write_text("abc")
+    s.engine.modules[1].fail = {"apply": 1}
+    body = {"token": "abc", "username": "chefe", "password": PW, "answers": {"site_name": "x"}}
+    r = s.client().post("/api/setup", json=body, headers=X)
+    assert (r.status_code, r.json()["error"]["code"]) == (422, "failed")
+    assert {m.loaded for m in s.engine.modules} == {None} and s.engine.current()[0] == 0
+    assert s.client().post("/api/setup", json=body, headers=X).status_code == 200      # the code still works
+
+
 def test_first_access_after_the_terminal_wizard(s):
     s.engine.apply(Config.parse_obj({"system": {"site_name": "terminal"}}), "setup", "")
     (s.engine.etc / "setup.token").write_text("abc")
@@ -265,6 +290,43 @@ def test_live_data(ready):
 def test_tools_refuse_options(ready, tool, target, monkeypatch):
     monkeypatch.setattr(api, "_run", lambda *a, **k: pytest.fail("ran"))
     assert ready.admin.post(f"/api/tools/{tool}", json={"target": target}).status_code == 422
+
+
+def test_capture_port_and_wol(ready, monkeypatch):
+    ready.engine.apply(config("um", interfaces=[{"id": "lan", "device": "eth9", "role": "lan"}]), "x", "", confirm=False)
+    ran = []
+
+    class P:
+        def __init__(self, args, **k): ran.append(args)
+        def communicate(self, timeout=None): return b"pcap", b""
+    monkeypatch.setattr(api.subprocess, "Popen", P)
+    c = ready.admin
+    body = {"interface": "lan", "host": "10.0.0.1", "port": 53, "protocol": "udp"}
+    assert c.post("/api/tools/capture", json=body).content == b"pcap"
+    assert ran[0][2] == "eth9" and ran[0][-2:] == ["--", "udp and host 10.0.0.1 and port 53"]
+    for bad in ({"interface": "eth9"}, {"host": "x or 1"}, {"host": "-r"}, {"port": "1 or 1"}, {"protocol": "x"}, {"seconds": 99}):
+        assert c.post("/api/tools/capture", json={**body, **bad}).status_code == 422, bad
+    assert len(ran) == 1
+    with api._capturing:
+        assert c.post("/api/tools/capture", json=body).status_code == 409
+
+    import socket
+    with socket.create_server(("127.0.0.1", 0)) as srv:
+        port = srv.getsockname()[1]
+        assert c.post("/api/tools/port", json={"target": "127.0.0.1", "port": port}).json()["ok"]
+    assert "recusou" in c.post("/api/tools/port", json={"target": "127.0.0.1", "port": port}).json()["output"]
+    assert c.post("/api/tools/port", json={"target": "-x y", "port": 1}).status_code == 422
+
+    woken = []
+    monkeypatch.setattr(api, "wake", lambda d, m: woken.append((d, m)))
+    assert c.post("/api/tools/wol", json={"interface": "lan", "mac": "aa:bb:cc:dd:ee:ff"}).json()["ok"]
+    assert c.post("/api/tools/wol", json={"interface": "lan", "mac": "aa:bb"}).status_code == 422
+    assert woken == [("eth9", "aa:bb:cc:dd:ee:ff")]
+
+
+def test_module_router(ready):
+    assert ready.viewer.get("/api/dhcp/novo").json() == {"de": "dhcp"}
+    assert ready.anon.get("/api/dhcp/novo").status_code == 401
 
 
 def test_traceroute(ready, monkeypatch):

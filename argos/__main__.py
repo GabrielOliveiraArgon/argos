@@ -14,7 +14,7 @@ from pathlib import Path
 
 from .auth import hash_password, keep_identity
 from .contracts import RENDERED, Context
-from .engine import ApplyError, Engine, as_dict, explain, load_modules, write_atomic
+from .engine import ApplyError, Engine, as_dict, explain, load_document, load_modules, write_atomic
 from .model import Config
 
 log = logging.getLogger("argos")
@@ -100,7 +100,7 @@ async def supervise(name: str, run, ctx: Context) -> None:
 
 
 async def daemon() -> None:
-    from . import metrics, sync, wizard
+    from . import metrics, packages, sync, updater, wizard
     from .api import create_app
     from .contracts import VAR
     from .store import Store
@@ -112,11 +112,13 @@ async def daemon() -> None:
     store = Store(VAR / "argos.db")
     engine = Engine(load_modules(), store)
     ctx = Context(node=engine.node, get_config=engine.running_config, store=store)
-    app = create_app(engine, ctx, metrics=metrics, wizard=wizard, sync=sync, web=Path(__file__).parent.parent / "web")
+    app = create_app(engine, ctx, metrics=metrics, wizard=wizard, sync=sync, routers=(packages, updater),
+                     web=Path(__file__).parent.parent / "web")
     web = Web(app, ensure_tls(engine.etc), store)
     await loop.run_in_executor(None, engine.start)   # before the web: an apply must not race with it
     tasks = [asyncio.create_task(supervise(n, run, ctx)) for n, run in
-             [(m.name, m.run) for m in engine.modules] + [("metrics", metrics.run)]]
+             [(m.name, m.run) for m in engine.modules] + [("metrics", metrics.run)] +
+             [(p.__name__.split(".")[-1], p.run) for p in (packages, updater) if hasattr(p, "run")]]
     while not stop.is_set():
         try:
             await web.follow({engine.current()[1].system.web_port, engine.running_config().system.web_port})
@@ -146,7 +148,7 @@ def cmd_status(engine: Engine, _args) -> None:
 
 def cmd_apply(engine: Engine, args) -> None:
     doc = json.loads(Path(args.file).read_text())
-    n = engine.apply(Config.parse_obj(doc.get("config", doc)), "terminal", args.comment, confirm=False)
+    n = engine.apply(load_document(doc.get("config", doc)), "terminal", args.comment, confirm=False)
     print(f"Revisão {n} em vigor")
 
 

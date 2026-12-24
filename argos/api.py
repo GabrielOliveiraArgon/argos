@@ -4,6 +4,7 @@ import ipaddress
 import json
 import logging
 import re
+import socket
 import subprocess
 import threading
 import time
@@ -20,9 +21,9 @@ from pydantic import BaseModel, Extra, Field
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from . import __version__
-from .auth import SESSION_S, Auth, Denied, hash_password, keep_identity, mask, unmask, unresolved
+from .auth import SESSION_S, Auth, Denied, hash_password, keep_identity, mask, seal, unmask, unresolved, unseal
 from .contracts import Context
-from .engine import ApplyError, Engine, as_dict, explain
+from .engine import ApplyError, Engine, as_dict, explain, load_document
 from .model import Config, norm_domain
 
 log = logging.getLogger("argos.api")
@@ -163,6 +164,33 @@ class ApplyIn(ConfigIn):
     comment: str = Field("", max_length=200)
 
 
+class BackupIn(B):
+    passphrase: str = Field(..., max_length=200)
+
+
+class RestoreIn(BackupIn):
+    file: str
+
+
+class CaptureIn(B):
+    interface: str
+    host: str = ""
+    port: Optional[int] = Field(None, ge=1, le=65535)
+    protocol: Literal["any", "tcp", "udp", "icmp", "icmp6", "arp"] = "any"
+    seconds: int = Field(10, ge=1, le=60)
+    packets: int = Field(1000, ge=1, le=10000)
+
+
+class PortIn(B):
+    target: str = Field(..., max_length=253)
+    port: int = Field(..., ge=1, le=65535)
+
+
+class WolIn(B):
+    interface: str
+    mac: str = Field(..., regex=r"^([0-9a-fA-F]{2}[:-]){5}[0-9a-fA-F]{2}\Z")
+
+
 class ToolIn(B):
     target: str = Field(..., max_length=253)
     type: Literal["A", "AAAA", "CNAME", "MX", "NS", "PTR", "SOA", "SRV", "TXT"] = "A"   # dns only
@@ -222,6 +250,61 @@ def tool_connections(x: ToolIn):
     return {"ok": all(g["ok"] for g in got), "output": "\n".join(dict.fromkeys(lines[:1000]))}
 
 
+_capturing = threading.Lock()
+
+
+def capture(device: str, x: CaptureIn) -> bytes:
+    """A pcap file: at most 2000 bytes of each of 10000 packets, so it always fits in memory."""
+    want = [[] if x.protocol == "any" else [x.protocol], ["host", str(ipaddress.ip_address(x.host.strip()))] if x.host else [],
+            ["port", str(x.port)] if x.port else []]
+    query = " and ".join(" ".join(w) for w in want if w)
+    if not _capturing.acquire(blocking=False):
+        raise HTTPException(409, "já existe uma captura em andamento")
+    try:
+        p = subprocess.Popen(["tcpdump", "-i", device, "-n", "-U", "-s", "2000", "-c", str(x.packets), "-w", "-", "--", query],
+                             stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        try:
+            out, err = p.communicate(timeout=x.seconds)
+        except subprocess.TimeoutExpired:            # the usual end: time is up
+            p.terminate()
+            try:
+                out, err = p.communicate(timeout=5)
+            except subprocess.TimeoutExpired:
+                p.kill()
+                out, err = p.communicate()
+        if not out:
+            log.warning("tcpdump: %s", err.decode(errors="replace"))
+            raise HTTPException(422, "não foi possível capturar nessa interface com esse filtro")
+        return out
+    except FileNotFoundError:
+        raise HTTPException(503, "tcpdump não está instalado")
+    finally:
+        _capturing.release()
+
+
+def check_port(x: PortIn) -> Dict[str, Any]:
+    host, start = _host(x.target), time.monotonic()
+    try:
+        socket.create_connection((host, x.port), timeout=4).close()
+    except ConnectionRefusedError:
+        return {"ok": False, "output": f"porta {x.port} fechada: {host} recusou a conexão"}
+    except socket.gaierror:
+        return {"ok": False, "output": f"nome não encontrado: {host}"}
+    except socket.timeout:
+        return {"ok": False, "output": f"porta {x.port} sem resposta: bloqueada no caminho ou {host} desligado"}
+    except OSError as e:
+        return {"ok": False, "output": f"sem conexão com {host}: {e.strerror}"}
+    return {"ok": True, "output": f"porta {x.port} aberta em {host}, {(time.monotonic() - start) * 1000:.0f} ms"}
+
+
+def wake(device: str, mac: str) -> None:
+    packet = b"\xff" * 6 + bytes.fromhex(re.sub("[:-]", "", mac)) * 16
+    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
+        s.setsockopt(socket.SOL_SOCKET, socket.SO_BROADCAST, 1)
+        s.setsockopt(socket.SOL_SOCKET, socket.SO_BINDTODEVICE, device.encode())
+        s.sendto(packet, ("255.255.255.255", 9))
+
+
 TOOLS = {"ping": tool_ping, "traceroute": tool_traceroute, "dns": tool_dns, "connections": tool_connections}
 
 
@@ -238,7 +321,7 @@ def services() -> Dict[str, str]:
 
 
 # ---------- application ----------
-def create_app(engine: Engine, ctx: Context, *, metrics, wizard, sync, web: Optional[Path] = None) -> FastAPI:
+def create_app(engine: Engine, ctx: Context, *, metrics, wizard, sync, routers=(), web: Optional[Path] = None) -> FastAPI:
     app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)
     auth = Auth(lambda: engine.current()[1], engine.etc / "setup.token")
     hub, store = Hub(), ctx.store
@@ -414,20 +497,30 @@ def create_app(engine: Engine, ctx: Context, *, metrics, wizard, sync, web: Opti
         rev, cur, _ = engine.current()
         return apply(request, parse(keep_identity(as_dict(old(n)), cur)), f"Restaura a revisão {n}", rev)
 
-    @app.get("/api/backup")
-    def backup():
+    @app.post("/api/backup")
+    def backup(x: BackupIn, request: Request):
         rev, cfg, _ = engine.current()
-        name = time.strftime(f"argos-r{rev}-%Y-%m-%d.json")
-        return JSONResponse({"revision": rev, "ts": time.time(), "config": mask(cfg)},
-                            headers={"Content-Disposition": f'attachment; filename="{name}"'})
+        try:
+            data = seal({"revision": rev, "ts": time.time(), "config": cfg.document()}, x.passphrase)
+        except ValueError as e:
+            raise ApplyError([{"path": "passphrase", "message": str(e)}])
+        store.event("info", "config", f"{who(request)} baixou um backup da revisão {rev}")
+        name = time.strftime(f"argos-r{rev}-%Y-%m-%d.argos")
+        return Response(data, media_type="application/octet-stream",
+                        headers={"Content-Disposition": f'attachment; filename="{name}"'})
 
     @app.post("/api/backup/restore")
-    def restore_backup(x: ConfigIn, request: Request):
+    def restore_backup(x: RestoreIn, request: Request):
+        """Everything comes back, users included. Only a pairing in use stays, or the peer would be cut off."""
         rev, cur, _ = engine.current()
-        for part in ("system", "ha"):
-            if not isinstance(x.config.setdefault(part, {}), dict):
-                raise ApplyError([{"path": part, "message": "informe um objeto"}])
-        return apply(request, parse(keep_identity(x.config, cur)), "Restaura um backup", rev)
+        try:
+            doc = unseal(x.file, x.passphrase)["config"]
+            if cur.ha.secret:
+                doc.setdefault("ha", {})["secret"] = cur.ha.secret
+            cfg = load_document(doc)
+        except ValueError as e:
+            raise ApplyError(explain(e))
+        return apply(request, cfg, "Restaura um backup", rev)
 
     # ----- live state -----
     cache = {"at": -1e9, "value": {}}
@@ -535,6 +628,38 @@ def create_app(engine: Engine, ctx: Context, *, metrics, wizard, sync, web: Opti
 
     app.get(SETUP_DEVICES)(devices)
 
+    def device_of(interface: str) -> str:
+        i = engine.running_config().iface(interface)
+        if not i or not i.enabled:
+            raise HTTPException(422, "interface não encontrada")
+        return i.l3_device
+
+    @app.post("/api/tools/capture")
+    def tool_capture(x: CaptureIn, request: Request):
+        device = device_of(x.interface)
+        store.event("info", "tools", f"{who(request)} capturou pacotes em {x.interface}")   # it can show private data
+        try:
+            data = capture(device, x)
+        except ValueError:
+            raise HTTPException(422, "endereço inválido")
+        return Response(data, media_type="application/vnd.tcpdump.pcap",
+                        headers={"Content-Disposition": f'attachment; filename="{x.interface}.pcap"'})
+
+    @app.post("/api/tools/port")
+    def tool_port(x: PortIn):
+        try:
+            return check_port(x)
+        except ValueError:
+            raise HTTPException(422, "endereço ou nome inválido")
+
+    @app.post("/api/tools/wol")
+    def tool_wol(x: WolIn):
+        try:
+            wake(device_of(x.interface), x.mac)
+        except OSError as e:
+            return {"ok": False, "output": f"não foi possível enviar: {e.strerror}"}
+        return {"ok": True, "output": f"sinal enviado para {x.mac}"}
+
     @app.post("/api/tools/{name}")
     def tool(name: Literal["ping", "traceroute", "dns", "connections"], x: ToolIn):
         try:
@@ -542,7 +667,11 @@ def create_app(engine: Engine, ctx: Context, *, metrics, wizard, sync, web: Opti
         except ValueError:
             raise HTTPException(422, "endereço inválido" if name == "connections" else "endereço ou nome inválido")
 
-    app.include_router(sync.router(engine, ctx))
+    for part in (sync, *routers):                    # these bring their full paths
+        app.include_router(part.router(engine, ctx))
+    for m in engine.modules:
+        if hasattr(m, "router"):
+            app.include_router(m.router(engine, ctx), prefix=f"/api/{m.name}")
     if web and web.is_dir():
         app.mount("/", StaticFiles(directory=web, html=True))
     return app

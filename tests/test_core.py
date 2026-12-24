@@ -1,7 +1,10 @@
 """Engine and auth, with fake modules and a temporary directory in place of /."""
+import ast
 import json
+import sys
 import threading
 import time
+import types
 from pathlib import Path
 
 import pytest
@@ -9,6 +12,11 @@ import pytest
 from argos import auth, engine as eng
 from argos.contracts import File
 from argos.model import Config
+
+try:
+    import argos.migrate  # noqa: F401
+except ImportError:                                  # until its module is merged
+    sys.modules["argos.migrate"] = types.SimpleNamespace(migrate=lambda doc: doc)
 
 PW = "senha-de-teste-1"
 HASHED = auth.hash_password(PW)
@@ -49,6 +57,10 @@ class Fake:
         self.changed = changed
         self._step("apply")
         self.loaded = cfg.system.site_name
+
+    def unload(self):
+        self._step("unload")
+        self.loaded = None
 
     def status(self):
         return {"warnings": [f"aviso de {self.name}"]}
@@ -106,7 +118,7 @@ def test_confirm_and_rollback(e):
         e.apply(config("tres"), "admin", "z")
     assert err.value.code == "pending"
     assert e.confirm() == 2 and e.confirm() is None
-    assert seen == [(2, "dois", eng.digest(config("dois")))]
+    assert seen == [(2, "dois", config("dois").digest())]
     e.apply(config("tres"), "admin", "z")
     assert e.rollback() and not e.rollback()
     assert loaded(e) == {"dois"} and rendered(e)["network.conf"] == "a dois" and e.current()[0] == 2
@@ -178,12 +190,23 @@ def test_failure_while_restoring_is_reported_and_does_not_stop(e):
     assert any(l[0] == "critical" for l in e.store.log)
 
 
-def test_failed_first_apply_leaves_no_files_and_loads_nothing_empty(e):
-    e.modules[2].fail = {"apply": 1}
-    with pytest.raises(eng.ApplyError):
+@pytest.mark.parametrize("who", range(4))
+def test_failed_first_apply_leaves_nothing_loaded(e, who):
+    e.modules[who].fail = {"apply": 1, "unload": who % 2}   # and one that cannot unload does not stop the others
+    with pytest.raises(eng.ApplyError) as err:
         e.apply(config(), "admin", "x")
-    assert rendered(e) == {} and e.current()[0] == 0
-    assert "" not in loaded(e)
+    assert len(err.value.errors) == 1 + who % 2
+    assert rendered(e) == {} and e.current()[0] == 0 and loaded(e) == {None}
+    names = [m.name for m in e.modules]
+    assert [n for n, step in e.calls if step == "unload"] == names[who::-1]   # the ones that began, backwards
+    assert e.apply(config(), "admin", "x") == 1
+
+
+def test_first_apply_cut_short_by_a_crash_is_cleaned_at_start(e, tmp_path):
+    e._install(e.render(config())[0])
+    e.modules[0].loaded = "um"
+    assert eng.Engine(e.modules, None, tmp_path).start() == []
+    assert rendered(e) == {} and loaded(e) == {None}
 
 
 def test_stale_files_are_removed_and_come_back(e):
@@ -262,12 +285,17 @@ def test_one_apply_at_a_time(e, monkeypatch):
     assert err.value.code == "busy"
 
 
-def test_digest_ignores_defaults_of_another_version():
-    class Newer(Config):
-        added_later: int = 7
-    doc = eng.as_dict(config())
-    assert eng.digest(Newer.parse_obj(doc)) == eng.digest(Config.parse_obj(doc))
-    assert eng.digest(Newer.parse_obj({**doc, "added_later": 8})) != eng.digest(config()) != eng.digest(config("dois"))
+def test_every_model_message_is_translated():
+    tree = ast.parse(Path(sys.modules["argos.model"].__file__).read_text())
+    texts = []
+    for n in ast.walk(tree):
+        if isinstance(n, ast.Raise) and isinstance(n.exc, ast.Call) and n.exc.func.id == "ValueError":
+            a = n.exc.args[0]
+            texts.append(a.value if isinstance(a, ast.Constant) else
+                         "".join(v.value if isinstance(v, ast.Constant) else "X" for v in a.values))
+    assert len(texts) > 30
+    assert [t for t in texts if eng._portuguese(t).startswith("valor inválido")] == []
+    assert eng._portuguese("rule r1: unknown ['x']") == "regra r1: não existe ['x']"
 
 
 def test_explain_is_portuguese():
@@ -350,3 +378,51 @@ def test_secret_without_a_stored_value_is_noticed():
                                  {"ha": []}])
 def test_unmask_survives_garbage(doc):
     auth.unmask(doc, Config())
+
+
+# ---------- backup ----------
+def test_backup_file():
+    pytest.importorskip("cryptography")
+    text = auth.seal({"config": {"a": "segredo"}}, "frase bem longa")
+    assert "segredo" not in text and auth.unseal(text, "frase bem longa") == {"config": {"a": "segredo"}}
+    f = json.loads(text)
+    flipped = json.dumps({**f, "data": ("B" if f["data"][0] == "A" else "A") + f["data"][1:]})
+    for bad, phrase in ((text, "outra frase"), (flipped, "frase bem longa"), ("{}", "x"), ("[]", "x"), ("oi", "x"),
+                        (json.dumps({**f, "nonce": ""}), "frase bem longa")):
+        with pytest.raises(ValueError):
+            auth.unseal(bad, phrase)
+    with pytest.raises(ValueError):
+        auth.seal({}, "curta")
+
+
+# ---------- directory ----------
+def test_directory_login(tmp_path, monkeypatch):
+    box, asked = [config()], []
+
+    def role(cfg, name, password):
+        asked.append(name)
+        if password == "fora":
+            raise auth.Denied(503, "directory_unavailable", "x")
+        return {"maria": "admin", "joao@x": "viewer"}.get(name) if password == "certa" else None
+    monkeypatch.setattr(auth, "directory_role", role)
+    a = auth.Auth(lambda: box[0], tmp_path / "t")
+
+    def refused(name, password, ip="10.0.0.1"):
+        with pytest.raises(auth.Denied) as err:
+            a.login(ip, name, password)
+        return err.value.code
+    assert refused("maria", "certa") == "bad_login" and asked == []          # no directory configured
+    box[0] = config("um")
+    box[0] = Config.parse_obj({"system": {"users": USERS, "ldap": {"server": "ad.exemplo", "admin_group": "g"}}})
+    t = a.login("10.0.0.1", "Maria", "certa")
+    assert a.user(t) == ("maria", "admin") and a.user(a.login("10.0.0.1", "joao@x", "certa"))[1] == "viewer"
+    asked.clear()
+    assert refused("admin", "certa") == refused("Admin", "certa") == "bad_login"   # a local name is never asked to the directory
+    assert refused("maria", "") == "bad_login" and refused("a)(uid=*", "certa") == "bad_login" and asked == []
+    assert refused("maria", "fora") == "directory_unavailable"
+    assert a.user(a.login("10.0.0.1", "admin", PW))   # local accounts work with the directory down
+    for _ in range(5):
+        refused("maria", "errada", "10.0.0.9")
+    assert refused("maria", "certa", "10.0.0.9") == "throttled"
+    box[0] = config()                                 # directory turned off: its sessions end
+    assert a.user(t) is None

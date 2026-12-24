@@ -3,8 +3,11 @@ import base64
 import hashlib
 import hmac
 import ipaddress
+import json
+import logging
 import re
 import secrets
+import ssl
 import struct
 import threading
 import time
@@ -15,11 +18,16 @@ from fastapi import HTTPException, Request
 from pydantic import BaseModel
 
 from .engine import as_dict
-from .model import Config
+from .model import Config, Ldap, User
+
+log = logging.getLogger("argos.auth")
 
 SECRET = "__secret__"
 SESSION_S = 12 * 3600
+DIRECTORY_SESSION_S = 4 * 3600                       # the directory is asked again only at sign in
+DIRECTORY_NAME = re.compile(r"^[a-z0-9][a-z0-9._@-]{0,63}\Z")
 MIN_PASSWORD = 10
+BACKUP = b"argos-backup-1"                           # scrypt n=2^16 r=8 p=1, AES-256-GCM
 HASH = re.compile(r"^scrypt\$16384\$8\$1\$[A-Za-z0-9+/=]{24}\$[A-Za-z0-9+/=]{44}\Z")
 
 
@@ -76,6 +84,54 @@ class Session(NamedTuple):
     username: str
     password_hash: str                               # a new password ends the sessions of the old one
     expires: float
+    role: str = ""                                   # directory accounts only, with the settings that let them in
+    ldap: Optional[Ldap] = None
+
+
+# ---------- directory accounts ----------
+def directory_role(cfg: Ldap, username: str, password: str) -> Optional[str]:
+    """The role of a directory account, None if the password is wrong or no group matches.
+    Only over TLS with a certificate the system trusts."""
+    try:
+        import ldap3
+        from ldap3.core.exceptions import LDAPException, LDAPInvalidCredentialsResult
+        from ldap3.utils.conv import escape_filter_chars as esc
+    except ImportError:
+        raise Denied(503, "directory_unavailable", "o suporte a diretório (python3-ldap3) não está instalado")
+    ldaps = cfg.port in (636, 3269)
+    server = ldap3.Server(cfg.server, cfg.port, use_ssl=ldaps, get_info=ldap3.NONE, connect_timeout=5,
+                          tls=ldap3.Tls(validate=ssl.CERT_REQUIRED))
+
+    def connect(user, secret):
+        return ldap3.Connection(server, user or None, secret or None, receive_timeout=5, read_only=True,
+                                auto_referrals=False, raise_exceptions=True,
+                                auto_bind=ldap3.AUTO_BIND_NO_TLS if ldaps else ldap3.AUTO_BIND_TLS_BEFORE_BIND)
+
+    def found(c, base, query, scope):
+        try:
+            c.search(base, query, scope, attributes=ldap3.NO_ATTRIBUTES)
+        except ldap3.core.exceptions.LDAPNoSuchObjectResult:
+            return []
+        return [r["dn"] for r in c.response if r["type"] == "searchResEntry"]
+
+    u = esc(username)
+    try:
+        with connect(cfg.bind_dn, cfg.bind_password) as c:
+            dns = found(c, cfg.base_dn, f"(|(uid={u})(sAMAccountName={u})(userPrincipalName={u}))", ldap3.SUBTREE)
+            if len(dns) != 1:
+                return None
+            try:
+                connect(dns[0], password).unbind()   # callers never pass an empty password: it would "work"
+            except LDAPInvalidCredentialsResult:
+                return None
+            d = esc(dns[0])
+            for group, role in ((cfg.admin_group, "admin"), (cfg.viewer_group, "viewer")):
+                if group and found(c, group, f"(|(member={d})(uniqueMember={d})(memberUid={u}))", ldap3.BASE):
+                    return role
+            return None
+    except (LDAPException, OSError) as e:
+        log.warning("directory: %s", e)
+        raise Denied(503, "directory_unavailable", "o diretório não respondeu, use uma conta local")
 
 
 class Auth:
@@ -87,6 +143,7 @@ class Auth:
         self._fails: Dict[str, Tuple[int, float]] = {}   # source -> (count, time of the last one)
         self._used: Dict[str, int] = {}                  # username -> last one-time code step
         self._lock = threading.Lock()                    # also keeps scrypt (16 MB each) to one at a time
+        self._ldap_lock = threading.Lock()               # apart: a slow directory must not hold local accounts
 
     @staticmethod
     def _source(ip: str) -> str:
@@ -113,24 +170,44 @@ class Auth:
         src = self._source(ip)
         with self._lock:
             self._throttle(src)
-            user = next((u for u in self._config().system.users if u.username == username), None)
-            if not verify_password(password, user.password_hash if user else _DUMMY) or not user:
+            system = self._config().system
+            user = next((u for u in system.users if u.username == username), None)
+            right = verify_password(password, user.password_hash if user else _DUMMY)
+            if user and right:
+                return self._local(src, user, code)
+            if user or not system.ldap.server:       # a local name never falls through to the directory
                 self._fail(src)
                 raise Denied(401, "bad_login", "usuário ou senha incorretos")
-            if user.totp_secret:
-                if not code:
-                    raise Denied(401, "totp_required", "informe o código do aplicativo autenticador")
-                step = totp_step(user.totp_secret, code, self._used.get(username, 0))
-                if step is None:
+        with self._ldap_lock:
+            with self._lock:
+                self._throttle(src)
+            name = username.strip().lower()
+            ask = password and DIRECTORY_NAME.match(name) and name not in {u.username for u in system.users}
+            role = directory_role(system.ldap, name, password) if ask else None
+            with self._lock:
+                if not role:
                     self._fail(src)
-                    raise Denied(401, "bad_totp", "código incorreto ou já usado")
-                self._used[username] = step
-            self._fails.pop(src, None)
-            now = time.monotonic()
-            self._sessions = {k: s for k, s in self._sessions.items() if s.expires > now}
-            token = secrets.token_urlsafe(32)
-            self._sessions[token] = Session(username, user.password_hash, now + SESSION_S)
-            return token
+                    raise Denied(401, "bad_login", "usuário ou senha incorretos")
+                return self._open(src, Session(name, "", time.monotonic() + DIRECTORY_SESSION_S, role, system.ldap))
+
+    def _local(self, src: str, user: User, code: str) -> str:
+        if user.totp_secret:
+            if not code:
+                raise Denied(401, "totp_required", "informe o código do aplicativo autenticador")
+            step = totp_step(user.totp_secret, code, self._used.get(user.username, 0))
+            if step is None:
+                self._fail(src)
+                raise Denied(401, "bad_totp", "código incorreto ou já usado")
+            self._used[user.username] = step
+        return self._open(src, Session(user.username, user.password_hash, time.monotonic() + SESSION_S))
+
+    def _open(self, src: str, session: Session) -> str:
+        self._fails.pop(src, None)
+        now = time.monotonic()
+        self._sessions = {k: s for k, s in self._sessions.items() if s.expires > now}
+        token = secrets.token_urlsafe(32)
+        self._sessions[token] = session
+        return token
 
     def logout(self, token: str) -> None:
         self._sessions.pop(token, None)
@@ -140,6 +217,8 @@ class Auth:
         s = self._sessions.get(token)
         if not s or s.expires <= time.monotonic():
             return None
+        if s.ldap:
+            return (s.username, s.role) if self._config().system.ldap == s.ldap else None
         return next(((u.username, u.role) for u in self._config().system.users
                      if u.username == s.username and u.password_hash == s.password_hash), None)
 
@@ -162,14 +241,19 @@ class Auth:
         self._token_file.unlink(missing_ok=True)
 
 
-def require_admin(request: Request) -> str:
+def require_user(request: Request) -> str:
     """FastAPI dependency. The middleware in api.py identified the user."""
     user = request.scope.get("argos_user")
     if not user:
         raise HTTPException(401, "entre para continuar")
-    if user[1] != "admin":
-        raise HTTPException(403, "apenas administradores podem fazer isso")
     return user[0]
+
+
+def require_admin(request: Request) -> str:
+    name = require_user(request)
+    if request.scope["argos_user"][1] != "admin":
+        raise HTTPException(403, "apenas administradores podem fazer isso")
+    return name
 
 
 # ---------- secrets inside the document: the fields the model declares with secret=True ----------
@@ -248,7 +332,40 @@ def unmask(doc: Dict[str, Any], current: Config) -> List[Dict[str, str]]:
 
 
 def keep_identity(doc: Dict[str, Any], current: Config) -> Dict[str, Any]:
-    """An old revision or a backup must not bring back removed users, old passwords or an old pairing."""
+    """An old revision must not bring back removed users, old passwords or an old pairing."""
     doc.setdefault("system", {})["users"] = [u.dict() for u in current.system.users]
     doc.setdefault("ha", {})["secret"] = current.ha.secret
     return doc
+
+
+# ---------- backup file ----------
+def _backup_key(passphrase: str, salt: bytes) -> bytes:
+    return hashlib.scrypt(passphrase.encode(), salt=salt, n=1 << 16, r=8, p=1, dklen=32, maxmem=128 << 20)
+
+
+def seal(doc: Dict[str, Any], passphrase: str) -> str:
+    from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+    if len(passphrase) < MIN_PASSWORD:
+        raise ValueError(f"a senha do backup precisa de ao menos {MIN_PASSWORD} caracteres")
+    salt, nonce = secrets.token_bytes(16), secrets.token_bytes(12)
+    data = AESGCM(_backup_key(passphrase, salt)).encrypt(nonce, json.dumps(doc).encode(), BACKUP)
+    return json.dumps({"format": BACKUP.decode(), "salt": salt.hex(), "nonce": nonce.hex(),
+                       "data": base64.b64encode(data).decode()})
+
+
+def unseal(text: str, passphrase: str) -> Dict[str, Any]:
+    from cryptography.exceptions import InvalidTag
+    from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+    try:
+        f = json.loads(text)
+        if f["format"] != BACKUP.decode():
+            raise ValueError
+        salt, nonce, data = bytes.fromhex(f["salt"]), bytes.fromhex(f["nonce"]), base64.b64decode(f["data"], validate=True)
+        if len(salt) != 16 or len(nonce) != 12:
+            raise ValueError
+    except (ValueError, KeyError, TypeError):
+        raise ValueError("este arquivo não é um backup do ARGOS")
+    try:
+        return json.loads(AESGCM(_backup_key(passphrase, salt)).decrypt(nonce, data, BACKUP))
+    except InvalidTag:
+        raise ValueError("senha incorreta ou arquivo alterado")

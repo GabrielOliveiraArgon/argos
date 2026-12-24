@@ -12,11 +12,11 @@ State lives in these files, guarded by one flock, so the CLI and the daemon can 
 import contextlib
 import fcntl
 import functools
-import hashlib
 import importlib
 import json
 import logging
 import os
+import re
 import shutil
 import tempfile
 import threading
@@ -30,7 +30,8 @@ from .contracts import ETC, RENDERED, RUN, VAR, File
 from .model import Config
 
 log = logging.getLogger("argos.engine")
-MODULE_NAMES = ("network", "firewall", "wan", "dns", "dhcp", "ha")   # apply order
+MODULE_NAMES = ("network", "feeds", "firewall", "wan", "qos", "dns", "dhcp", "vpn", "ids", "portal", "services", "extras",
+                "ha")                                # apply order
 CONFIRM_S = 60
 LOCK_WAIT_S = 30
 KEEP_REVISIONS = 200
@@ -57,14 +58,13 @@ def as_dict(cfg: Config) -> Dict[str, Any]:
     return json.loads(cfg.json())
 
 
-def digest(cfg: Config) -> str:
-    """Same document, same digest, on either node. Defaults are left out: a version that adds a field
-    must not look like a different configuration to a peer that has not been updated yet."""
-    doc = json.loads(cfg.json(exclude_defaults=True))
-    return hashlib.sha256(json.dumps(doc, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
+def load_document(doc: Dict[str, Any]) -> Config:
+    """Any document that was ever saved, whatever the version that wrote it."""
+    from .migrate import migrate
+    return Config.parse_obj(migrate(doc))
 
 
-# pydantic speaks English; the interface does not.
+# The model speaks English; the interface does not. First pydantic's own types, then our messages.
 _PT = {
     "value_error.missing": "campo obrigatório",
     "value_error.extra": "campo desconhecido",
@@ -78,6 +78,55 @@ _PT = {
     "value_error.str.regex": "formato inválido",
     "value_error.const": "opção inválida",
 }
+_WHO = [(r"^interface ", "interface "), (r"^load balancer ", "balanceador "), (r"^gateway ", "link "), (r"^rule ", "regra "),
+        (r"^DNS policy ", "política de DNS ")]
+_MODEL = [(re.compile(a), b) for a, b in (
+    (r"invalid domain(?:: (.*))?", r"domínio inválido: \1"),
+    (r"invalid address: (.*)", r"endereço inválido: \1"),
+    (r"invalid host: (.*)", r"nome ou endereço inválido: \1"),
+    (r"invalid port: (.*)", r"porta inválida: \1"),
+    (r"invalid country code: (.*)", r"código de país inválido: \1"),
+    (r"invalid URL", "endereço da web inválido"),
+    (r"invalid MAC", "endereço MAC inválido"),
+    (r"invalid e-mail", "e-mail inválido"),
+    (r"invalid device", "nome de porta de rede inválido"),
+    (r"control characters are not allowed", "use uma única linha, sem caracteres de controle"),
+    (r"vlan_parent and vlan_id go together", "a VLAN precisa da porta e do número"),
+    (r"pppoe needs a user and an id of up to 11 characters", "o PPPoE precisa de usuário e de um id de até 11 caracteres"),
+    (r"members are for bridge and bond, which need at least one", "portas-membro servem só para bridge e bond, que precisam de ao menos uma"),
+    (r"day must be 0\.\.6", "o dia deve ser de 0 (segunda) a 6 (domingo)"),
+    (r"ports need protocol tcp, udp or tcp_udp", "portas exigem o protocolo TCP, UDP ou ambos"),
+    (r"out_interfaces and gateway are for forward rules", "interface de saída e link só valem em regras de passagem"),
+    (r"wildcards are not allowed here", "curinga não é permitido aqui"),
+    (r"use ip, ip@port or ip@port#tls-name", "use ip, ip@porta ou ip@porta#nome-tls"),
+    (r"network too small", "rede pequena demais"),
+    (r"min_pct is above max_pct", "o mínimo está acima do máximo"),
+    (r"use networks of up to 1024 addresses", "use redes de até 1024 endereços"),
+    (r"the guaranteed shares add up to more than 100%", "as garantias somam mais de 100%"),
+    (r"the panel or SSH port is already used by another ARGOS service", "a porta do painel ou do SSH já é usada por outro serviço do ARGOS"),
+    (r"(.+): port (\S+) is already used by (.+)", r"\1: a porta \2 já é usada por \3"),
+    (r"(.+): network (\S+) overlaps (.+)", r"\1: a rede \2 se sobrepõe a \3"),
+    (r"duplicate (.+) id: (.+)", r"id repetido (\1): \2"),
+    (r"(.+): unknown (.+)", r"\1: não existe \2"),
+    (r"VPN interfaces are created by the VPN section", "interfaces de VPN são criadas na seção VPN"),
+    (r"a device is used twice .*", "uma porta de rede é usada duas vezes (interfaces, membros de bridge ou bond, VPNs)"),
+    (r'a DNS policy with id "default" is required', 'é preciso manter a política de DNS "default"'),
+    (r"HA needs both nodes with a sync_address", "a alta disponibilidade precisa do endereço de sincronização dos dois firewalls"),
+    (r"HA needs a secret of at least 32 characters", "a alta disponibilidade precisa de um segredo de ao menos 32 caracteres"),
+    (r"two virtual IPs on one interface share a vrid", "dois IPs virtuais da mesma interface usam o mesmo VRID"),
+    (r"duplicate username", "nome de usuário repetido"),
+)]
+
+
+def _portuguese(text: str) -> str:
+    for pattern, pt in _MODEL:
+        m = pattern.fullmatch(text)
+        if m:
+            text = m.expand(pt)
+            for a, b in _WHO:
+                text = re.sub(a, b, text)
+            return text
+    return f"valor inválido: {text}"
 
 
 def explain(e: Exception) -> List[Dict[str, str]]:
@@ -90,7 +139,7 @@ def explain(e: Exception) -> List[Dict[str, str]]:
         if "limit_value" in ctx:
             msg = f"fora do limite permitido ({ctx['limit_value']})"
         else:
-            msg = _PT.get(x["type"]) or f"valor inválido: {x['msg']}"
+            msg = _PT.get(x["type"]) or _portuguese(x["msg"])
         out.append(_err(".".join(str(p) for p in x["loc"] if p != "__root__"), msg))
     return out
 
@@ -127,8 +176,8 @@ def _dump(doc: Any) -> bytes:
 @functools.lru_cache(maxsize=8)
 def _read_cached(path: str, _stamp: Tuple[int, int, int]) -> Tuple[Dict[str, Any], Config, str]:
     doc = json.loads(Path(path).read_bytes())
-    cfg = Config.parse_obj(doc["config"])
-    return doc, cfg, digest(cfg)
+    cfg = load_document(doc["config"])
+    return doc, cfg, cfg.digest()
 
 
 @functools.lru_cache(maxsize=2 * KEEP_REVISIONS)
@@ -180,7 +229,7 @@ class Engine:
     def current(self) -> Tuple[int, Config, str]:
         got = self._read(self._config)
         if not got:
-            return 0, Config(), digest(Config())
+            return 0, Config(), Config().digest()
         return got[0]["revision"], got[1], got[2]
 
     def running_config(self) -> Config:
@@ -278,16 +327,31 @@ class Engine:
             write_atomic(self._manifest, _dump(new), 0o600)
         return changed
 
-    def _restore(self) -> List[Dict[str, str]]:
-        """Bring back the confirmed configuration. Never stops half way: collects what failed."""
+    def _unload(self, begun: list) -> List[Dict[str, str]]:
+        """There is no earlier configuration: take away what the first apply had loaded, last in, first out.
+        Loading an empty configuration instead would shut the door on a remote installer."""
+        errors = []
+        try:
+            self._install({})
+        except OSError as e:
+            errors.append(_err("", f"falha ao remover arquivos: {e}"))
+        for m in reversed(begun):
+            try:
+                if hasattr(m, "unload"):
+                    m.unload()
+            except Exception as e:
+                log.exception("unload %s", m.name)
+                errors.append(_err(m.name, f"falha ao descarregar: {e}"))
+        if errors:
+            self.event("critical", "A instalação não foi desfeita por completo", {"errors": errors})
+        return errors
+
+    def _restore(self, begun: list) -> List[Dict[str, str]]:
+        """Bring back the confirmed configuration. Never stops half way: collects what failed.
+        begun: the modules whose apply() had started."""
         rev, cfg, _ = self.current()
         if rev == 0:
-            # Nothing to go back to. Loading an empty configuration would shut the door on a remote installer.
-            try:
-                self._install({})
-            except OSError as e:
-                return [_err("", f"falha ao remover arquivos: {e}")]
-            return []
+            return self._unload(begun)
         files, errors = self.render(cfg)
         changed: Dict[str, List[str]] = {}
         try:
@@ -340,12 +404,13 @@ class Engine:
                 raise ApplyError(errors)
             config = Config.parse_obj(as_dict(config))
             doc = {"revision": revision or rev + 1, "ts": time.time(), "user": user, "comment": comment,
-                   "config": as_dict(config)}
-            step = ""
+                   "config": config.document()}
+            step, begun = "", []
             try:
                 changed = self._install(self.render(config)[0])
                 for m in self.modules:
                     step = m.name
+                    begun.append(m)
                     m.apply(config, self.node, changed[m.name])
                 step = ""
                 if confirm and rev:                  # the first revision has nothing to roll back to
@@ -355,7 +420,7 @@ class Engine:
                     self._commit(doc)
             except BaseException as e:
                 log.exception("apply failed at %s", step or "files")
-                errors = [_err(step, f"falha ao aplicar: {e}")] + self._restore()
+                errors = [_err(step, f"falha ao aplicar: {e}")] + self._restore(begun)
                 self.event("error", "Alteração desfeita: falha ao aplicar", {"user": user, "errors": errors})
                 if not isinstance(e, Exception):
                     raise
@@ -380,7 +445,7 @@ class Engine:
             if not p or (only_expired and time.monotonic() < self._deadline):
                 return False
             try:
-                self._restore()
+                self._restore(self.modules)
             finally:
                 self._pending.unlink(missing_ok=True)
         self.event("warn", f"Revisão {p['revision']} desfeita: " +
@@ -391,7 +456,8 @@ class Engine:
         """At daemon start: load the confirmed configuration, dropping one left unconfirmed by a crash or reboot."""
         with self._lock():
             left = self.pending()
-            errors = self._restore() if self.current()[0] else []
+            # No revision but files of ours: the first apply was cut short.
+            errors = self._restore(self.modules) if self.current()[0] or self._manifest.exists() else []
             self._pending.unlink(missing_ok=True)
         if left:
             self.event("warn", f"Revisão {left['revision']} desfeita: o sistema reiniciou antes da confirmação")
