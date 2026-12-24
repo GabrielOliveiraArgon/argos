@@ -22,8 +22,7 @@ import uvicorn
 from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse, Response, StreamingResponse
 from fastapi.staticfiles import StaticFiles
-from pydantic import BaseModel
-from pydantic.v1 import ValidationError
+from pydantic.v1 import BaseModel, ValidationError
 
 from argos.model import Config
 
@@ -334,6 +333,32 @@ async def backup_restore(request: Request):
     if b["file"] != "ARGOS1" + b["passphrase"][::-1]:
         return err(422, "A senha não abre este arquivo, ou ele está danificado.")
     return replace_config()
+
+
+@app.post("/api/import/pfsense")
+async def import_pfsense(request: Request):
+    """The answers of argos/pfsense.py to a made-up file with three cards and a pair."""
+    b = await request.json()
+    MODE["import"] = {k: v for k, v in b.items() if k != "file"}
+    if "<pfsense>" not in b["file"]:
+        return err(422, "O arquivo não é um backup completo do pfSense.")
+    dev, other = b.get("devices") or {}, (b.get("peer") or {}).get("lan")
+    ports = [{"name": n, "interfaces": [i], "device": dev.get(n)} for n, i in (("igb0", "FIBRA"), ("igb1", "LAN"), ("igb2", "SYNC"))]
+    errors = [{"path": f"devices.{p['name']}", "message": f"escolha a placa deste computador para {p['interfaces'][0]}"} for p in ports if not p["device"]]
+    note = lambda status, section, text: {"status": status, "section": section, "text": text}
+    notes = [note("imported", "Interfaces", "3: FIBRA (wan), LAN (lan), SYNC (opt1)."), note("imported", "Apelidos", "1: Impressoras."), note("imported", "Regras", "1: Saída da LAN [LAN].")]
+    notes += [note("adapted", "Alta disponibilidade", "Ligada. Pareie o segundo firewall pela tela Alta disponibilidade.")] if other else [
+        note("adapted", "IP virtual", "192.168.50.1/24 em LAN: virou um endereço fixo deste firewall. O outro firewall não pode ter o mesmo endereço."),
+        note("adapted", "Alta disponibilidade", "Ficou desligada: informe o endereço do outro firewall em LAN.")]
+    notes += [note("adapted", "Links", "FIBRA_DHCP: não tinha um endereço de teste. O ARGOS vai testar o link com 1.1.1.1."),
+              note("skipped", "Sistema", "Usuários, senhas, chaves de SSH e certificados do painel do pfSense nunca são importados."), note("skipped", "Pacotes", "ntopng: use Métricas e Dispositivos.")]
+    if not b.get("check", True):
+        return {"notes": notes, **replace_config()}
+    lan = {"a": ["192.168.50.2/24"], "b": [other]} if other else {"a": ["192.168.50.2/24", "192.168.50.1/24"]}
+    cfg = {"interfaces": [{"id": "wan", "description": "FIBRA", "role": "wan", "mode": "dhcp", "addresses": {}}, {"id": "lan", "description": "LAN", "role": "lan", "mode": "static", "addresses": lan},
+                          {"id": "opt1", "description": "SYNC", "role": "sync", "mode": "static", "addresses": {"a": ["172.31.250.1/30"], "b": ["172.31.250.2/30"]}}],
+           "ha": {"enabled": bool(other), "virtual_ips": [{"address": "192.168.50.1/24"}] if other else []}}
+    return {"config": cfg, "notes": notes, "ports": ports, "errors": errors, "revision": S["rev"]}
 
 
 @app.get("/api/update")
@@ -821,4 +846,4 @@ async def stream(request: Request):
 app.mount("/", StaticFiles(directory=ROOT / "web", html=True))
 
 if __name__ == "__main__":
-    uvicorn.run(app, host="127.0.0.1", port=int(sys.argv[1]) if len(sys.argv) > 1 else 8099, log_level="warning")
+    uvicorn.run(app, host="127.0.0.1", port=int(sys.argv[1]) if len(sys.argv) > 1 else 8099, log_level="warning", timeout_graceful_shutdown=1)
