@@ -5,6 +5,7 @@ The file is hostile input and holds secrets: no DTD is accepted, nothing from it
 When something has no exact equivalent the import closes instead of opening, and says so. Its only random output is ha.secret.
 """
 import base64
+import html
 import ipaddress
 import json
 import re
@@ -24,6 +25,7 @@ from .modules.vpn import Refused, read_ovpn
 from .wizard import MONITORS
 
 MAX_BYTES, MAX_ELEMENTS, MAX_DEPTH, MAX_VALUES = 10 << 20, 400_000, 40, 20_000
+TESTED = "23.3"                                      # config revision: docs.netgate.com, "Versions of pfSense software"
 IMPORTED, ADAPTED, SKIPPED = "imported", "adapted", "skipped"
 LZO = ("lzo", "yes", "no", "adaptive", "noadapt")             # every form of comp-lzo changes the packets
 PROTOCOLS = {"": "any", "any": "any", "tcp": "tcp", "udp": "udp", "tcp/udp": "tcp_udp", "icmp": "icmp"}
@@ -48,7 +50,7 @@ PACKAGES = {"squid": "", "squidguard": "", "nrpe": "", "openvpn client export ut
             "node_exporter": "informe os servidores Prometheus em Serviços e instale o pacote",
             "pfblockerng": "escolha as listas de bloqueio em Sites e DNS e os países em Grupos de IPs e portas",
             "suricata": "configure de novo em Detecção de invasões", "snort": "configure de novo em Detecção de invasões", "haproxy": "configure de novo em Serviços",
-            "acme": "configure de novo em Serviços", "lightsquid": "use Registros e Aparelhos", "ntopng": "use Métricas e Aparelhos",
+            "wireguard": "crie de novo os túneis em VPN", "acme": "configure de novo em Serviços", "lightsquid": "use Registros e Aparelhos", "ntopng": "use Métricas e Aparelhos",
             "traffic totals": "use Métricas e Aparelhos", "backup": "use a cópia diária do ARGOS"}
 
 
@@ -65,8 +67,12 @@ def parse(xml: bytes) -> ET.Element:
     if len(xml) > MAX_BYTES:
         raise Refused(f"O arquivo passa de {MAX_BYTES >> 20} MB. Gere o backup sem os dados de gráficos (RRD).")
     if xml.lstrip().startswith(b"----"):
-        raise Refused("O backup está protegido por senha. Gere outro sem a opção de criptografar.")
+        raise Refused("O backup do pfSense está protegido por senha. No pfSense, abra Diagnostics, Backup & Restore, desmarque "
+                      "\"Encrypt this configuration file\", baixe outro e envie aqui.")
+    if xml.lstrip().startswith(b"{") and b'"argos-backup-' in xml[:200]:
+        raise Refused("Este é um backup do próprio ARGOS. Envie em Sistema, Backup, no quadro Restaurar, com a senha dele.")
     tree, seen = ET.TreeBuilder(), [0, 0]            # elements, depth
+    quoted, in_quotes = [], [False]
     parser = expat.ParserCreate("utf-8")             # fixed: the file does not get to choose another encoding
 
     def start(tag, attrs):
@@ -80,9 +86,21 @@ def parse(xml: bytes) -> ET.Element:
         seen[1] -= 1
         tree.end(tag)
 
+    def data(chunk):
+        if in_quotes[0]:
+            quoted.append(chunk)
+        else:
+            tree.data(chunk)
+
+    def quotes_end():                                # pfSense escapes the text and then quotes it as well: "Jos&eacute;"
+        in_quotes[0] = False
+        tree.data(html.unescape("".join(quoted)))
+        quoted.clear()
+
     def doctype(*_):                                 # every entity, internal or external, is declared in a DTD
         raise Refused("O arquivo tem uma declaração DOCTYPE, que um backup do pfSense não tem. Ele não é aceito.")
-    parser.StartElementHandler, parser.EndElementHandler, parser.CharacterDataHandler = start, end, tree.data
+    parser.StartElementHandler, parser.EndElementHandler, parser.CharacterDataHandler = start, end, data
+    parser.StartCdataSectionHandler, parser.EndCdataSectionHandler = lambda: in_quotes.__setitem__(0, True), quotes_end
     parser.StartDoctypeDeclHandler = doctype
     try:
         parser.Parse(xml, True)
@@ -1141,6 +1159,10 @@ class Import:
         return True
 
     def rest(self) -> None:
+        version = text(self.root, "version")
+        if version != TESTED:
+            self.note(ADAPTED, "Arquivo", f"O formato dele é o {clean(version, 10) or 'sem número'}. O importador foi testado com o {TESTED}, do pfSense 2.7.1 "
+                                          "e 2.7.2. Confira tudo com mais atenção.")
         for e in self.root:
             if e.tag in LEFT_OUT and filled(e):
                 self.note(SKIPPED, "Outros", LEFT_OUT[e.tag])

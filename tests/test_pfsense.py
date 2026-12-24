@@ -8,6 +8,7 @@ from types import SimpleNamespace
 import pytest
 
 from argos import api, pfsense
+from argos.auth import unseal
 from argos.model import Config
 from argos.modules import dhcp, dns, firewall, vpn
 from argos.pfsense import Refused, convert
@@ -69,6 +70,7 @@ def said(notes, piece, status=None):
     (b"<pfsense>" + b"<a/>" * (pfsense.MAX_ELEMENTS + 1) + b"</pfsense>", "itens demais"),
     (b"x" * (pfsense.MAX_BYTES + 1), "10 MB"),
     (b"---- BEGIN config.xml ----\nabc", "protegido por senha"),
+    (b'{"format": "argos-backup-1", "salt": ""}', "Envie em Sistema, Backup"),
     (b"<opnsense/>", "backup completo"),
     (b"<pfsense><a></pfsense>", "cortado"),
     (b"", "XML válido"),
@@ -80,6 +82,22 @@ def test_refuses_the_file(xml, why):
 
 def test_almost_empty_file():
     run(b"<pfsense/>")
+
+
+def test_the_format_of_another_version_is_said():
+    assert not said(run(backup())[1], "O formato dele")
+    assert said(run(backup().replace(b"23.3", b"24.0"))[1], "O formato dele é o 24.0", "adapted")
+
+
+def test_quoted_text_is_escaped_only_once():
+    xml = (b"<pfsense><a><![CDATA[Jos&eacute; &amp; Cia]]> x</a><b>&amp;eacute;</b><c><![CDATA[&amp;lt;]]><![CDATA[<d>]]></c></pfsense>")
+    assert [e.text for e in pfsense.parse(xml)] == ["Jos\u00e9 & Cia x", "&eacute;", "&lt;<d>"]
+
+
+@pytest.mark.parametrize("sent", [backup().decode(), "---- BEGIN config.xml ----\nabc"])
+def test_pfsense_file_on_the_restore_screen(sent):
+    with pytest.raises(ValueError, match="Trazer do pfSense"):
+        unseal(sent, "qualquer senha")
 
 
 def test_hostile_text_never_breaks_the_document():

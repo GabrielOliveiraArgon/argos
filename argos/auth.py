@@ -364,6 +364,8 @@ def seal(doc: Dict[str, Any], passphrase: str) -> str:
 def unseal(text: str, passphrase: str) -> Dict[str, Any]:
     from cryptography.exceptions import InvalidTag
     from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+    if "<pfsense>" in text[:1000] or text.lstrip().startswith("---- BEGIN config.xml"):
+        raise ValueError("Este é um arquivo do pfSense. Envie em Sistema, Trazer do pfSense")
     try:
         f = json.loads(text)
         if f["format"] != BACKUP.decode():

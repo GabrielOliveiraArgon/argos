@@ -81,7 +81,7 @@ function backup(body) {
   out.el.addEventListener("submit", async (e) => { e.preventDefault(); const v = out.read(); if (v) await busy(save, async () => {
     await download("backup", { passphrase: v.passphrase }, `argos-${new Date().toISOString().slice(0, 10)}.backup`); out.el.reset(); toast("Backup baixado. Guarde a senha em lugar seguro.");
   }); });
-  const file = h("input.input", { type: "file", id: "bkfile", accept: ".backup" }), back = form([phrase("passphrase")], {}), go = h("button.btn", { type: "submit" }, icon("undo"), "Restaurar");
+  const file = h("input.input", { type: "file", id: "bkfile", accept: ".backup,.argos" }), back = form([phrase("passphrase")], {}), go = h("button.btn", { type: "submit" }, icon("undo"), "Restaurar");
   back.el.style.display = ""; back.el.classList.add("stack"); back.el.prepend(h("div.field", h("label", { for: "bkfile" }, "Arquivo de backup"), file)); back.el.append(h("div", go));
   back.el.addEventListener("submit", async (e) => { e.preventDefault(); const f = file.files[0]; if (!f) { file.focus(); return toast("Escolha o arquivo de backup.", "warn"); } const v = back.read(); if (!v || !(await ask("Restaurar backup", `Toda a configuração atual será trocada pela do arquivo ${f.name}. Você terá 60 segundos para confirmar.`, "Restaurar"))) return;
     await busy(go, async () => { if (await send("backup/restore", { file: await f.text(), passphrase: v.passphrase })) await loadConfig(); }); });
