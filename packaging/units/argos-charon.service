@@ -1,0 +1,19 @@
+[Unit]
+Description=ARGOS: IPsec
+After=network.target argos-firewall.service
+ConditionPathExists=/etc/argos/rendered/vpn/strongswan.conf
+
+[Service]
+Type=notify
+# Debian's AppArmor profiles allow charon and swanctl only their usual paths, so our files are shown there.
+BindReadOnlyPaths=/etc/argos/rendered/vpn/strongswan.conf:/etc/strongswan.conf
+BindReadOnlyPaths=/run/argos/vpn/swanctl:/etc/swanctl
+ExecStart=/usr/sbin/charon-systemd
+ExecStartPost=/usr/sbin/swanctl --load-all --noprompt
+ExecReload=/usr/sbin/swanctl --load-all --noprompt
+Restart=on-failure
+RestartSec=5
+TimeoutStartSec=30
+TimeoutStopSec=10
+ProtectHome=yes
+PrivateTmp=yes
