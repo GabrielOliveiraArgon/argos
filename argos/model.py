@@ -200,7 +200,7 @@ class Alias(Item):
     # country: ISO codes. url: address lists fetched by the feeds module. Both match as addresses.
     kind: Literal["address", "port", "country", "url"]
     values: List[str] = Field([], max_items=20000)
-    update_hours: int = Field(24, ge=1, le=720)      # url and country
+    update_hours: int = Field(24, ge=6, le=720)      # the source asks for once a day      # url and country
 
     @root_validator(skip_on_failure=True)
     def _values(cls, v):
@@ -738,10 +738,10 @@ class Devices(M):
 class Ids(M):
     mode: Literal["detect", "block"] = "detect"
     interfaces: List[str] = []                       # empty: every WAN
-    rule_urls: List[str] = ["https://rules.emergingthreats.net/open/suricata-6.0/emerging.rules.tar.gz"]
+    rule_urls: List[str] = ["https://rules.emergingthreats.net/open/suricata-7.0.3/emerging.rules.tar.gz"]
     disabled_sids: List[int] = Field([], max_items=5000)
     block_severity: int = Field(1, ge=1, le=3)       # block mode: drop alerts up to this severity
-    update_hours: int = Field(24, ge=1, le=720)
+    update_hours: int = Field(24, ge=6, le=720)      # the source asks for once a day
 
     @validator("rule_urls", each_item=True)
     def _u(cls, v):
