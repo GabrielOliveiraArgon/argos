@@ -1,5 +1,5 @@
 #!/bin/bash
-# The guest portal on real Debian 12, with the whole ARGOS daemon: guests on a VLAN of their own (lan0.20), the office on lan0.
+# The guest portal on real Debian, with the whole ARGOS daemon: guests on a VLAN of their own (lan0.20), the office on lan0.
 #   usage: ARGOS_LAB_DIR=... lab/lab.py turn portal lab/test_portal.sh portal
 # PYTHON: interpreter with pycdlib. ARGOS_SRC: tree to test, with every module (default: this one). KEEP=1: leave the lab up.
 # In the client VM, "g1" and "g2" are namespaces with a guest each; the VM itself is a computer of the office.
