@@ -213,6 +213,8 @@ def turn(name, *cmd, wait=3600, limit=1200):
     lock.truncate(0)
     lock.write(f"{name} {time.strftime('%H:%M:%S')}\n")
     lock.flush()
+    for s in signal.SIGTERM, signal.SIGHUP:          # stopped from outside: still clean up below
+        signal.signal(s, lambda *_: sys.exit(143))
     p = subprocess.Popen(cmd, env={**os.environ, "ARGOS_LAB_TURN": name}, start_new_session=True)
     try:
         code = p.wait(limit)
@@ -220,10 +222,12 @@ def turn(name, *cmd, wait=3600, limit=1200):
         code = 124
         print("turn over: 20 minutes", file=sys.stderr)
     finally:
-        try:
-            os.killpg(p.pid, signal.SIGTERM)
-        except ProcessLookupError:
-            pass
+        for s in signal.SIGTERM, signal.SIGKILL:     # nothing of the command may start a VM after down()
+            try:
+                os.killpg(p.pid, s)
+                p.wait(10)
+            except (ProcessLookupError, subprocess.TimeoutExpired):
+                pass
         down(name)
     sys.exit(code)
 
