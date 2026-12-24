@@ -173,6 +173,23 @@ def test_parsers():
     assert vpn.parse_wg("") == vpn.parse_ovpn_clients("") == {} and vpn.parse_sas("") == set()
 
 
+def test_connected_but_mute(monkeypatch, tmp_path):
+    monkeypatch.setattr(vpn, "SYS", tmp_path)
+    stats = tmp_path / "oc_x/statistics"
+    stats.mkdir(parents=True)
+
+    def mute(tx, rx, state="1000,CONNECTED,SUCCESS,10.9.9.2,", now=1100, dropped=0):
+        (stats / "rx_dropped").write_text(f"{dropped}\n")
+        (stats / "tx_packets").write_text(f"{tx}\n"); (stats / "rx_packets").write_text(f"{rx}\n")
+        return vpn.is_mute("oc_x", state, now)
+    assert mute(50, 0) and mute(50, 9, dropped=12) and not mute(5000, 900, dropped=12)
+    assert not mute(50, 1) and not mute(3, 0) and not mute(50, 0, now=1030) and not mute(50, 0, "1000,WAIT,,,") and not mute(50, 0, "")
+    assert not vpn.is_mute("oc_gone", "1000,CONNECTED,SUCCESS,", 1100)
+    m = vpn.Vpn()
+    m.live = {"x": {"up": True, "mute": True}}
+    assert "compressão" in m.status()["warnings"][0]
+
+
 class System:
     """Stands in for cmd(): records what changes something, answers what only looks."""
     def __init__(self, monkeypatch, tmp_path):

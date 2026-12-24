@@ -38,6 +38,7 @@ LIVE = RUN / "vpn"                               # management sockets, and what 
 SWANCTL_LIVE = LIVE / "swanctl" / "swanctl.conf"
 UNIT = "argos-openvpn@{}.service"
 CHARON = "argos-charon.service"
+SYS = Path("/sys/class/net")
 PROTO, METRIC_DOWN = "242", 9999
 RULES = 1400
 SETTLE_S, STATUS_S = 3, 10
@@ -444,6 +445,19 @@ def parse_sas(text):
     return set(re.findall(r"^\s+(xf_[a-z0-9]+): #\d+, reqid \d+, INSTALLED", text, re.M))
 
 
+def is_mute(dev, state, now):
+    """Connected for a minute and useless: it sends, and gets nothing or mostly what is not IP, which the
+    kernel drops. That is what a wrong compression setting looks like."""
+    m = re.search(r"^(\d+),CONNECTED,SUCCESS,", state, re.M)
+    if not m or now - int(m[1]) < 60:
+        return False
+    try:
+        sent, got, dropped = (int((SYS / dev / "statistics" / n).read_text()) for n in ("tx_packets", "rx_packets", "rx_dropped"))
+    except OSError:
+        return False
+    return sent >= 20 and dropped >= got
+
+
 def ask_openvpn(dev, question):
     """One question to the management socket; "" when nobody answers."""
     try:
@@ -696,7 +710,9 @@ class Vpn:
             out[t.id] = {"kind": "openvpn", "up": None, "peers": {
                 c.id: {**seen.get(c.id, nobody), "online": c.id in seen, "address": addresses[c.id]} for c in t.clients}}
         for t in links:
-            out[t.id] = {"kind": "openvpn_link", "up": ",CONNECTED,SUCCESS," in ask_openvpn(device("oc", t), "state"), "peers": {}}
+            state = ask_openvpn(device("oc", t), "state")
+            out[t.id] = {"kind": "openvpn_link", "up": ",CONNECTED,SUCCESS," in state, "peers": {},
+                         "mute": is_mute(device("oc", t), state, now)}
         if ipsec:
             sas = parse_sas(cmd("swanctl", "--list-sas", check=False))
             out.update({t.id: {"kind": "ipsec", "up": device("xf", t) in sas, "peers": {}} for t in ipsec})
@@ -768,6 +784,8 @@ class Vpn:
 
     def status(self):
         down = [f"VPN {id_} sem conexão com o outro lado." for id_, t in self.live.items() if t["up"] is False]
+        down += [f"VPN {id_} está conectada, mas o tráfego não volta direito por ela. Confira a opção de compressão e as regras do outro lado."
+                 for id_, t in self.live.items() if t.get("mute")]
         return {"serving": self.serving, "tunnels": self.live, "warnings": [*self.problems, *down]}
 
     # ---------- API, under /api/vpn ----------
