@@ -273,10 +273,10 @@ dialog.sheet { margin: 0 0 0 auto; height: 100dvh; max-height: none; width: min(
 dialog.box { border-radius: var(--r); width: min(480px, calc(100vw - 32px)); margin: auto; }
 dialog[open].sheet { animation: slide .22s var(--ease); }
 @keyframes slide { from { transform: translateX(32px); opacity: .3; } }
-.dlg { display: grid; grid-template-rows: auto minmax(0, 1fr) auto; height: 100%; }
+.dlg { display: grid; grid-template-columns: minmax(0, 1fr); grid-template-rows: auto minmax(0, 1fr) auto; height: 100%; }
 .dlg > header { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 16px 20px 12px; }
 .dlg > .body { padding: 4px 20px 22px; overflow-y: auto; display: grid; gap: 17px; align-content: start; grid-template-columns: minmax(0, 1fr); }
-.dlg > footer { display: flex; gap: 10px; justify-content: flex-end; padding: 13px 20px; border-top: 1px solid var(--border); background: var(--raised); }
+.dlg > footer { display: flex; flex-wrap: wrap-reverse; gap: 10px; justify-content: flex-end; padding: 13px 20px; border-top: 1px solid var(--border); background: var(--raised); }
 details.more > summary { cursor: pointer; font-weight: 560; color: var(--accent); padding: 4px 0; width: fit-content; }
 details.more > div { display: grid; gap: 17px; padding-top: 12px; }
 .changebar { position: fixed; z-index: 20; bottom: 18px; left: calc(236px + 32px); right: 32px; max-width: 860px; margin-inline: auto; display: flex; flex-wrap: wrap; align-items: center; gap: 10px 18px; justify-content: space-between; padding: 12px 14px 12px 18px; background: var(--side); color: #fff; border: 1px solid #ffffff2b; border-radius: var(--r); box-shadow: var(--shadow); animation: rise .25s var(--ease); }

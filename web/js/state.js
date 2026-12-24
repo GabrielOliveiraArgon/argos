@@ -45,7 +45,7 @@ export async function send(path, body, back = "Voltar sem aplicar") {
     if (e.code !== "self_lockout") throw e;
     const yes = await new Promise((done) => {
       let go = false;
-      const d = dialog("box", "Este computador perderia o acesso", [h("p", e.message), h("p.muted", "Nada mudou ainda.")], [btn("Continuar mesmo assim", () => { go = true; d.close(); }, { kind: "danger" }), btn(back, () => d.close(), { kind: "primary", k: "back" })]);
+      const d = dialog("box", "Este computador perderia o acesso", [h("p", e.message), h("p.muted", "Nada mudou ainda.")], [btn("Continuar mesmo assim", () => { go = true; d.close(); }), btn(back, () => d.close(), { kind: "primary", k: "back" })]);
       d.querySelector('[data-k="back"]').focus();
       d.addEventListener("close", () => done(go));
     });
