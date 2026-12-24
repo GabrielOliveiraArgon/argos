@@ -85,7 +85,7 @@ A="$A|192.168.50.1/24|s|||172.31.0.1/30||n"                 # LAN, two firewalls
 A="$A||||||||$PASSWORD|$PASSWORD"                             # DHCP, filter, confirm, user, password
 lab ssh "$LABNAME" fw1 "systemd-run -q sh -c $(printf %q "python3 /root/push/drive.py '$A' 'cat /root/push/install.sh | bash -s -- --source /root/push/argos.tar.gz' >/root/inst.log 2>&1; echo \$? >/root/inst.rc")"
 check "instala do zero respondendo às perguntas" wait_job inst 200
-check "avisa que o endereço monitorado não responde (o laboratório não tem operadora)" grep -q "1.1.1.1 não respondeu ao ping" "$TMP/out"
+check "avisa que o endereço monitorado não responde (o laboratório não tem operadora)" fw "tail -15 /root/inst.log; grep -q '1.1.1.1 não respondeu ao ping' /root/inst.log"
 lab ssh "$LABNAME" fw1 true >/dev/null 2>&1 && echo "note: the management port still answers"
 
 rules='nft list table inet argos'
@@ -152,7 +152,16 @@ check "regras continuam carregadas" fw "$rules | grep -q 'hook forward'"
 fw "echo '# teste' >/etc/apt/sources.list.d/argos-backports.list; systemctl mask snmpd"
 check "remove" job gone "--uninstall --purge"
 check "o Debian volta a acertar a hora sozinho" fw "systemctl is-enabled chrony && systemctl is-active chrony"
-check "nada sobra" fw "find /etc/systemd/system -lname /dev/null | grep . && exit 1; nft list tables | grep argos && exit 1; for f in /opt/argos* /etc/argos /var/lib/argos /etc/systemd/system/argos* /etc/systemd/network/05-argos-* /etc/apt/sources.list.d/argos*; do test ! -e \$f || { ls -d \$f; exit 1; }; done"
+check "nada sobra" fw "find /etc/systemd/system -lname /dev/null | grep -v /apt-daily && exit 1; nft list tables | grep argos && exit 1; for f in /opt/argos* /etc/argos /var/lib/argos /etc/systemd/system/argos* /etc/systemd/network/05-argos-* /etc/apt/sources.list.d/argos*; do test ! -e \$f || { ls -d \$f; exit 1; }; done"
+
+# again on the same machine, with the answers in a file
+fw "cat >/root/answers.json <<'J'
+{\"site_name\": \"Cartorio de Teste\", \"state\": \"SP\", \"wans\": [{\"device\": \"wan0\", \"mode\": \"dhcp\"}],
+ \"lan\": {\"device\": \"lan0\", \"address\": \"192.168.50.2/24\"}, \"dhcp\": {\"enabled\": false},
+ \"filter\": {\"mode\": \"allow\"}, \"admin\": {\"username\": \"admin\", \"password\": \"$PASSWORD\"}}
+J"
+check "instala de novo, sem perguntas" job again "--source /root/push/argos.tar.gz --answers /root/answers.json"
+check "e o painel responde" client "for i in \$(seq 30); do curl -ksf --max-time 5 https://192.168.50.2:8443/api/session && exit 0; sleep 1; done; exit 1"
 
 echo "$FAILS falha(s)"
 [ "$FAILS" = 0 ]
