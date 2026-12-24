@@ -40,7 +40,7 @@ for v in fw1 fw2; do
   lab push "$L" $v argos/ /opt/argos-test/argos/ && lab push "$L" $v lab/vpn_node.py /root/vpn_node.py && lab push "$L" $v packaging/units/ /root/units/
   on $v 'cp /root/units/argos-openvpn@.service /root/units/argos-charon.service /etc/systemd/system/ && systemctl daemon-reload'
 done
-on fw1 'python3 /root/vpn_node.py make'; ok $? "keys, certificates and profiles made on Debian 12"
+on fw1 'python3 /root/vpn_node.py make'; ok $? "keys, certificates and profiles made inside a VM"
 for v in fw2 isp; do on fw1 'tar c -C /root lab' | on $v 'tar x -C /root'; done
 for v in fw1 fw2; do on $v "systemd-run -q --unit=drv python3 /root/vpn_node.py run $([ $v = fw1 ] && echo a || echo b)"; done
 
