@@ -38,6 +38,9 @@ uninstall() {
     done
     sysctl -qw net.ipv4.ip_forward=0
     nft list tables 2>/dev/null | awk '$3 ~ /^argos/ { print "delete", $0 }' | nft -f - || true
+    local optional                                      # the units of the optional packages were masked too
+    optional=$(python3 -c 'import json, sys; print(*{u for p in json.load(open(sys.argv[1])) for u in p["units"]})' \
+        "$DEST/current/argos/data/packages.json" 2>/dev/null || true)
     rm -rf "$DEST" /usr/local/bin/argos /run/argos "$JOURNAL" "$TMPFILES"
     for u in unbound chronyd; do
         if [ -f "$APPARMOR/usr.sbin.$u" ]; then sed -i '/# BEGIN ARGOS/,/# END ARGOS/d' "$APPARMOR/usr.sbin.$u"; fi
@@ -54,6 +57,7 @@ uninstall() {
     done
     if [ -f /etc/default/networking ]; then sed -i '/^# ARGOS$/,/^EXCLUDE_INTERFACES=/d' /etc/default/networking; fi
     for u in $DISTRO_UNITS; do systemctl unmask "$u.service" >/dev/null 2>&1 || true; done
+    for u in $optional; do systemctl unmask "$u" >/dev/null 2>&1 || true; done
     systemctl daemon-reload
     # apt took systemd-timesyncd out when chrony came in, so Debian's own chrony keeps the clock from here on.
     systemctl enable --now chrony >/dev/null 2>&1 || true
