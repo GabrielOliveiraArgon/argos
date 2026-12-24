@@ -26,6 +26,8 @@ Complements ARCHITECTURE.md and wins where they differ. Only the integrator edit
   "__secret__" and restores on write, matching list items by id. Walk the model; do not keep a list by hand.
 
 - network: takes a port away from ifupdown (EXCLUDE_INTERFACES and ifdown) and gives it to systemd-networkd. NetworkManager is not handled.
+- The model refuses two fixed interfaces on overlapping networks. A WAN by DHCP or PPPoE learns its network only when it connects:
+  network puts a text in `status()["warnings"]` when what it received overlaps a LAN, opt or VPN network.
 - dhcp's run() starts and stops argos-dnsmasq from `ctx.state["ha_role"]`, which ha always writes ("standalone" included). Missing: do not start.
 - A WAN with an IPv4 virtual address uses SNAT to it, not masquerade. VRRP packets travel only on LAN and SYNC.
 - ha: `argos.sync.join(address, code, port=8443) -> (revision, Config)`, error `SyncError`; `argos.sync.writable(ctx) -> (bool, reason)`;
@@ -45,6 +47,7 @@ Complements ARCHITECTURE.md and wins where they differ. Only the integrator edit
   (its package is not installed): skip whatever refers to it. Use `interface.l3_device`, never `device`, wherever IP is
   involved: a PPPoE link is `ppp_<id>`.
 - `cfg.service_inputs()` lists the ports ARGOS itself must open; the firewall emits exactly those. Modules never open ports.
+  `interfaces is None` means any; an empty list never appears, and the firewall must raise if it sees one.
 - Aliases of kind "country" and "url" match as addresses. The firewall declares the set `alias_<id>` and does
   `include "/etc/argos/rendered/feeds/<id>.nft"` (always present, maybe empty; a file of `add element` lines written by feeds).
   feeds refreshes a live set in one nft transaction, without reloading the table. A failed download keeps the last good copy.
@@ -54,7 +57,12 @@ Complements ARCHITECTURE.md and wins where they differ. Only the integrator edit
 ## Second stage: modules
 - Order in engine.MODULES: network, feeds, firewall, wan, qos, dns, dhcp, vpn, ids, portal, services, extras, ha.
 - A module may have `package: str`, `packages(cfg) -> set[str]` when it serves several, and `router(engine, ctx) -> APIRouter`,
-  mounted by api at /api/<module name>. Every route uses `argos.auth.require_user` (GET) or `require_admin` (the rest).
+  with relative paths,
+  mounted by api at /api/<module name>. The API already asks for a session everywhere and for an admin on every write. A GET that
+  returns a secret (a VPN profile or QR code) must use `argos.auth.require_admin`.
+- `argos.packages` and `argos.updater` expose `router(engine, ctx)` with full paths (/api/packages..., /api/update...) and may expose `async run(ctx)`.
+- The engine calls `argos.migrate.migrate(document)` on every document read from disk or from a backup. Documents always carry `schema_version`.
+- Tools: `POST /api/tools/capture`, `/api/tools/port`, `/api/tools/wol`.
 - A module whose package is not in cfg.packages, or not yet installed on this node, is called with nothing to do: render()
   returns [] and apply() stops its units. `argos.packages.ready(id) -> bool` tells whether the Debian packages are here.
 - Only while ha_role is standalone or master: dhcp, vpn, ddns, portal, upnp, acme. Both nodes: the rest.
@@ -76,6 +84,10 @@ Complements ARCHITECTURE.md and wins where they differ. Only the integrator edit
   symlink goes back and the version is not tried again. The packet filter stays loaded all the time.
 - In a pair: the BACKUP first; the MASTER only after the peer is healthy on the new version, handing over the role first. Never both.
 - `GET /api/update`, `POST /api/update/check`, `POST /api/update/install`. Settings: cfg.system.update.
+
+- During the update the two nodes run different versions: `/ha/state` carries `version`; while it differs, sync pauses, edits are
+  refused and the panel says "atualização em andamento". That is not a conflict.
+- Store, send and compare documents with `cfg.document()` and `cfg.digest()` (model.py), nowhere another hash.
 
 ## Backup
 - `POST /api/backup {passphrase}` downloads the document, secrets included, encrypted (scrypt + AES-256-GCM, python3-cryptography);

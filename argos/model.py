@@ -7,7 +7,9 @@ Every string that reaches a generated file is constrained here. Renderers may
 trust the shape of these values and must never accept free text except `description`,
 which they must not emit (or must emit only through a quoting helper).
 """
+import hashlib
 import ipaddress
+import json
 import re
 from typing import Dict, List, Literal, NamedTuple, Optional
 
@@ -566,6 +568,12 @@ class QosClass(Item):
     min_pct: int = Field(1, ge=1, le=100)            # guaranteed share of each link
     max_pct: int = Field(100, ge=1, le=100)
 
+    @root_validator(skip_on_failure=True)
+    def _order(cls, v):
+        if v["min_pct"] > v["max_pct"]:
+            raise ValueError("min_pct is above max_pct")
+        return v
+
 
 class QosLimit(Item):
     """Ceiling for each address in `clients`."""
@@ -869,10 +877,52 @@ class System(M):
 
 
 class ServiceInput(NamedTuple):
-    interfaces: List[str]                            # empty: any
+    interfaces: Optional[List[str]]                  # None: any. Never empty
     protocol: str                                    # tcp | udp | esp | ospf | igmp
     port: Optional[int]
     sources: List[str] = []                          # empty: any
+
+
+def _no_clashes(v) -> None:
+    """Two listeners on one port, or two tunnels on one network, would only fail at apply time."""
+    sysm, vpn, svc = v["system"], v["vpn"], v["services"]
+    own = [53, 853, 8053, 8081, sysm.web_port, sysm.ssh_port]
+    if "upnp" in v["packages"]:
+        own.append(5000)
+    if svc.acme_domain:
+        own.append(80)
+    if len(set(own)) != len(own):
+        raise ValueError("the panel or SSH port is already used by another ARGOS service")
+    taken = {("tcp", p): "ARGOS" for p in own}
+    taken.update({("udp", p): "ARGOS" for p in (53, 67, 123, 161, 500, 1812, 1813, 1900, 3780, 4500, 5351, 5353)})
+    for t in vpn.wireguard + vpn.openvpn:
+        key = (getattr(t, "protocol", "udp"), t.port)
+        if t.enabled and key in taken:
+            raise ValueError(f"VPN {t.id}: port {t.port} is already used by {taken[key]}")
+        if t.enabled:
+            taken[key] = f"VPN {t.id}"
+    seen = {}
+    for b in svc.load_balancers:
+        if b.enabled:
+            other = taken.get(("tcp", b.port)) or seen.get((b.interface, b.port))
+            if other:
+                raise ValueError(f"load balancer {b.id}: port {b.port} is already used by {other}")
+            seen[b.interface, b.port] = f"load balancer {b.id}"
+    nets = []
+    for i in v["interfaces"]:
+        mine = {ipaddress.ip_interface(a).network for l in i.addresses.values() for a in l} if i.enabled else set()
+        for net in mine:
+            for who, n in nets:
+                if n.version == net.version and n.overlaps(net):
+                    raise ValueError(f"interface {i.id}: network {net} overlaps {who}")
+        nets += [(f"interface {i.id}", n) for n in mine]
+    for t in vpn.wireguard + vpn.openvpn:
+        if t.enabled:
+            net = ipaddress.ip_network(getattr(t, "network", None) or t.address, strict=False)
+            for who, n in nets:
+                if n.version == net.version and n.overlaps(net):
+                    raise ValueError(f"VPN {t.id}: network {net} overlaps {who}")
+            nets.append((f"VPN {t.id}", net))
 
 
 class Config(M):
@@ -926,8 +976,11 @@ class Config(M):
         ids(fw.outbound, "outbound NAT"); ids(dns.records, "DNS record"); ids(v["dhcp"], "DHCP scope")
         ids(ha.virtual_ips, "virtual IP")
         lists, pols = ids(dns.blocklists, "blocklist"), ids(dns.policies, "DNS policy")
-        if len({i.device for i in v["interfaces"]}) != len(v["interfaces"]):
-            raise ValueError("two interfaces use the same device")
+        devices = [d for i in v["interfaces"] for d in (i.device, *i.members)]
+        devices += [f"{k}_{t.id}" for k, ts in (("wg", vpn.wireguard), ("ov", vpn.openvpn), ("xf", vpn.ipsec)) for t in ts]
+        if len(set(devices)) != len(devices):
+            raise ValueError("a device is used twice (interfaces, bridge or bond members, VPNs)")
+        _no_clashes(v)
         for g in v["gateways"]:
             need([g.interface], ifs, f"gateway {g.id}")
         for r in fw.rules:
@@ -979,6 +1032,16 @@ class Config(M):
             raise ValueError("duplicate username")
         return v
 
+    def document(self) -> dict:
+        """What is stored and sent to the peer: only what differs from the defaults, so a node on an
+        older version still understands it while the new fields are unused. Never change a default
+        without a step in migrate.py."""
+        return {**json.loads(self.json(exclude_defaults=True)), "schema_version": self.schema_version}
+
+    def digest(self) -> str:
+        """Same settings, same digest, whatever the ARGOS version. The only hash used to compare nodes."""
+        return hashlib.sha256(json.dumps(self.document(), sort_keys=True, separators=(",", ":")).encode()).hexdigest()
+
     # helpers shared by the renderers
     def has(self, package: str) -> bool:
         return package in self.packages
@@ -1001,7 +1064,8 @@ class Config(M):
 
     def iface(self, id_: str) -> Optional[Interface]:
         """None when the id belongs to a VPN whose package is not installed: skip what refers to it."""
-        return next((i for i in self.all_interfaces() if i.id == id_), None)
+        return next((i for i in self.interfaces if i.id == id_), None) or \
+            next((i for i in self.all_interfaces() if i.id == id_), None)
 
     def by_role(self, *roles: str) -> List[Interface]:
         return [i for i in self.all_interfaces() if i.enabled and i.role in roles]
@@ -1014,43 +1078,57 @@ class Config(M):
         besides its fixed list, before the user's rules."""
         wan = [i.id for i in self.by_role("wan")]
         inside = [i.id for i in self.by_role("lan", "opt", "vpn")]
+        usable = {i.id for i in self.all_interfaces() if i.enabled}
         out = []
-        if self.has("wireguard"):
-            out += [ServiceInput(wan, "udp", t.port) for t in self.vpn.wireguard if t.enabled]
-        if self.has("openvpn"):
-            out += [ServiceInput(wan, t.protocol, t.port) for t in self.vpn.openvpn if t.enabled]
-        if self.has("ipsec"):
-            for t in self.vpn.ipsec:
-                if t.enabled:
-                    out += [ServiceInput([t.interface], "udp", 500), ServiceInput([t.interface], "udp", 4500),
-                            ServiceInput([t.interface], "esp", None)]
-        if self.services.ntp_server:
-            out.append(ServiceInput(inside, "udp", 123))
+
+        def add(interfaces, protocol, port, sources=()):
+            """An empty list means the service has nowhere to listen: open nothing."""
+            if interfaces is not None:
+                interfaces = [i for i in interfaces if i in usable]
+            if interfaces is None or interfaces:
+                out.append(ServiceInput(interfaces, protocol, port, list(sources)))
+        for t in self.vpn.wireguard if self.has("wireguard") else []:
+            if t.enabled:
+                add(wan, "udp", t.port)
+        for t in self.vpn.openvpn if self.has("openvpn") else []:
+            if t.enabled:
+                add(wan, t.protocol, t.port)
+        for t in self.vpn.ipsec if self.has("ipsec") else []:
+            if t.enabled:
+                add([t.interface], "udp", 500)
+                add([t.interface], "udp", 4500)
+                add([t.interface], "esp", None)
+        svc, r = self.services, self.routing
+        if svc.ntp_server:
+            add(inside, "udp", 123)
         if self.dns.enabled and self.dns.serve_dot:
-            out.append(ServiceInput(inside, "tcp", 853))
+            add(inside, "tcp", 853)
         if self.dns.enabled and self.dns.serve_doh:
-            out.append(ServiceInput(inside, "tcp", 8053))
-        if self.has("portal") and self.portal.interfaces:
-            out.append(ServiceInput(self.portal.interfaces, "tcp", 8081))
-        if self.has("haproxy"):
-            out += [ServiceInput([b.interface], "tcp", b.port) for b in self.services.load_balancers if b.enabled]
-        if self.has("mdns") and self.services.mdns_interfaces:
-            out.append(ServiceInput(self.services.mdns_interfaces, "udp", 5353))
-        if self.has("snmp") and self.services.snmp_community and self.services.snmp_clients:
-            out.append(ServiceInput(inside, "udp", 161, self.services.snmp_clients))
-        r = self.routing
+            add(inside, "tcp", 8053)
+        if self.has("portal"):
+            add(self.portal.interfaces, "tcp", 8081)
+        for b in svc.load_balancers if self.has("haproxy") else []:
+            if b.enabled:
+                add([b.interface], "tcp", b.port)
+        if self.has("mdns"):
+            add(svc.mdns_interfaces, "udp", 5353)
+        if self.has("snmp") and svc.snmp_community and svc.snmp_clients:
+            add(inside, "udp", 161, svc.snmp_clients)
         if self.has("frr"):
-            if r.frr.ospf_interfaces:
-                out.append(ServiceInput(r.frr.ospf_interfaces, "ospf", None))
-            out += [ServiceInput([], "tcp", 179, [n.address]) for n in r.frr.bgp_neighbors if n.enabled]
-        if self.has("radius"):
-            nets = [c.network for c in r.radius.clients if c.enabled]
-            out += [ServiceInput(inside, "udp", p, nets) for p in (1812, 1813) if nets]
-        if self.has("upnp") and r.upnp.interfaces:
-            out += [ServiceInput(r.upnp.interfaces, "udp", 1900), ServiceInput(r.upnp.interfaces, "udp", 5351),
-                    ServiceInput(r.upnp.interfaces, "tcp", 5000)]
+            add(r.frr.ospf_interfaces, "ospf", None)
+            for n in r.frr.bgp_neighbors:
+                if n.enabled:
+                    add(None, "tcp", 179, [n.address])
+        nets = [c.network for c in r.radius.clients if c.enabled]
+        if self.has("radius") and nets:
+            add(inside, "udp", 1812, nets)
+            add(inside, "udp", 1813, nets)
+        if self.has("upnp"):
+            add(r.upnp.interfaces, "udp", 1900)
+            add(r.upnp.interfaces, "udp", 5351)
+            add(r.upnp.interfaces, "tcp", 5000)
         if self.has("igmp") and r.igmp.upstream:
-            out.append(ServiceInput([r.igmp.upstream, *r.igmp.downstream], "igmp", None))
-        if self.has("acme") and self.services.acme_domain:
-            out.append(ServiceInput(wan, "tcp", 80))
+            add([r.igmp.upstream, *r.igmp.downstream], "igmp", None)
+        if self.has("acme") and svc.acme_domain:
+            add(wan, "tcp", 80)
         return out
