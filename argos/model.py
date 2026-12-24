@@ -200,7 +200,7 @@ class Alias(Item):
     # country: ISO codes. url: address lists fetched by the feeds module. Both match as addresses.
     kind: Literal["address", "port", "country", "url"]
     values: List[str] = Field([], max_items=20000)
-    update_hours: int = Field(24, ge=6, le=720)      # the source asks for once a day      # url and country
+    update_hours: int = Field(24, ge=1, le=720)      # url and country
 
     @root_validator(skip_on_failure=True)
     def _values(cls, v):
