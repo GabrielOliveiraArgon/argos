@@ -3,6 +3,8 @@
 The document says which ones are wanted (cfg.packages); this file makes this machine have them, so the
 second firewall, a restored backup or a new version with other needs all catch up the same way.
 `units` in the catalog are Debian's own: masked before apt runs, because ARGOS starts those programs itself.
+`backports` names what Debian 12 only has in its backports, dependencies included. Each one is asked for by name and
+release: `apt-get -t` would also move other libraries of the system to that origin.
 """
 import asyncio
 import functools
@@ -16,17 +18,19 @@ import sys
 import threading
 import time
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, Iterable, List, Optional, Tuple
 
 from fastapi import APIRouter, HTTPException, Request
 
-from .engine import ApplyError, as_dict
+from .engine import ApplyError, as_dict, write_atomic
 from .model import Config
 
 log = logging.getLogger("argos.packages")
 CATALOG: Dict[str, Dict[str, Any]] = {p["id"]: p for p in
                                       json.loads((Path(__file__).parent / "data" / "packages.json").read_bytes())}
 DPKG = Path("/var/lib/dpkg/status")
+SOURCE = Path("/etc/apt/sources.list.d/argos-backports.list")            # install.sh --uninstall removes it too
+BACKPORTS = "bookworm-backports"
 UNIT = "argos-apt"
 APT = ["apt-get", "-yq", "-o", "DPkg::Lock::Timeout=300", "-o", "Dpkg::Options::=--force-confdef",
        "-o", "Dpkg::Options::=--force-confold"]
@@ -78,13 +82,29 @@ def apt_install(id_: str) -> None:
         raise RuntimeError("não foi possível instalar pelo Debian, confira a internet deste firewall" + (f": {tail}" if tail else ""))
 
 
+def needs_backports(ids: Iterable[str]) -> bool:
+    return any(CATALOG[i].get("backports") for i in ids)
+
+
+def use_backports(on: bool) -> None:
+    """No Signed-By: apt refuses every source when the owner already lists this one without it."""
+    if on:
+        write_atomic(SOURCE, f"deb http://deb.debian.org/debian {BACKPORTS} main\n".encode(), 0o644)
+    else:
+        SOURCE.unlink(missing_ok=True)
+
+
 def _inside_unit(id_: str) -> None:
     p = CATALOG[id_]
+    late = p.get("backports", [])
+    if late:
+        use_backports(True)
     if p["units"]:                                   # masked first, or Debian starts them during apt
         subprocess.run(["systemctl", "mask", "--now", *p["units"]], check=True)
     subprocess.run(["dpkg", "--configure", "-a"])    # finishes what a power cut interrupted
     subprocess.run([*APT, "update"])                 # apt-get install decides if an old index is good enough
-    subprocess.run([*APT, "--no-install-recommends", "--no-remove", "install", "--", *p["debs"]], check=True)
+    subprocess.run([*APT, "--no-install-recommends", "--no-remove", "install", "--",
+                    *(f"{d}/{BACKPORTS}" for d in late), *(d for d in p["debs"] if d not in late)], check=True)
 
 
 # ---------- the daemon's side ----------
@@ -154,18 +174,23 @@ class Packages:
             time.sleep(2)
 
     def reconcile(self) -> None:
-        """Install what the document asks for and this machine lacks, then load the configuration again with it."""
+        """Install what the document asks for and this machine lacks, then load the configuration again with it.
+        Debian's backports stay enabled only while a wanted package comes from there."""
         from .updater import busy as updating
         now = time.monotonic()
-        lack = [p for p in self.engine.current()[1].packages if not ready(p)]
+        wanted = self.engine.current()[1].packages
+        lack = [p for p in wanted if not ready(p)]
+        late = needs_backports(wanted)
         for id_ in set(self.failed) - set(lack):
             self.failed.pop(id_, None)
         lack = [p for p in lack if now >= self._retry.get(p, 0)]
-        if not lack or self.engine.pending() or not self._one.acquire(blocking=False):
+        if not lack and late == SOURCE.exists() or self.engine.pending() or not self._one.acquire(blocking=False):
             return
         try:
             if busy() or updating():
                 return
+            if late != SOURCE.exists():
+                use_backports(late)
             got = False
             for id_ in lack:
                 name = CATALOG[id_]["name"]

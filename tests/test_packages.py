@@ -34,7 +34,8 @@ class Engine:
 
 
 @pytest.fixture
-def s(monkeypatch):
+def s(monkeypatch, tmp_path):
+    monkeypatch.setattr(pk, "SOURCE", tmp_path / "argos-backports.list")
     s = SimpleNamespace(have=set(), log=[], apt=[], fail=False, role=(True, ""))
 
     def install(id_):
@@ -75,7 +76,7 @@ def finished(c, r):
 def test_catalog_matches_the_model():
     assert list(pk.CATALOG) == list(get_args(PackageId))
     for p in pk.CATALOG.values():
-        assert set(p) == {"id", "name", "description", "debs", "units", "memory_mb"}
+        assert set(p) - {"backports"} == {"id", "name", "description", "debs", "units", "memory_mb"}
         assert not any(u.startswith("argos") for u in p["units"])
 
 
@@ -164,3 +165,37 @@ def test_debian_units_are_masked_before_apt(monkeypatch):
     pk._inside_unit("mdns")
     assert calls[0] == ["systemctl", "mask", "--now", "avahi-daemon.service", "avahi-daemon.socket"]
     assert calls[-1][-3:] == ["install", "--", "avahi-daemon"] and "--no-remove" in calls[-1]
+
+
+def test_only_the_marked_packages_come_from_backports(monkeypatch, tmp_path):
+    calls = []
+    monkeypatch.setattr(pk, "SOURCE", tmp_path / "x.list")
+    monkeypatch.setattr(pk.subprocess, "run", lambda cmd, **k: calls.append((cmd, pk.SOURCE.exists())))
+    pk._inside_unit("ids")
+    cmd, enabled = calls[-1]
+    assert enabled and "-t" not in cmd
+    assert cmd[cmd.index("--") + 1:] == ["suricata/bookworm-backports", "libhtp2/bookworm-backports", "suricata-update"]
+    assert pk.SOURCE.read_text() == "deb http://deb.debian.org/debian bookworm-backports main\n"
+    assert [i for i in pk.CATALOG if pk.needs_backports([i])] == ["ids"]
+
+
+def test_backports_stay_only_while_a_package_needs_them(s, monkeypatch):
+    c = s.client(Engine("snmp"))
+    pk.service.reconcile()
+    assert not pk.SOURCE.exists()
+    assert finished(c, c.post("/api/packages/ids/install"))["state"] == "done"
+    pk.service.reconcile()                           # also when suricata was already here and apt had nothing to do
+    assert pk.SOURCE.exists()
+    c.post("/api/packages/ids/remove")
+    while pk.service._one.locked():
+        time.sleep(.01)
+    s.engine.waiting = {"revision": 2}
+    pk.service.reconcile()
+    assert pk.SOURCE.exists()                        # that change may still be undone
+    s.engine.waiting = None
+    monkeypatch.setattr(pk, "busy", lambda: True)
+    pk.service.reconcile()
+    assert pk.SOURCE.exists()                        # apt is using it
+    monkeypatch.setattr(pk, "busy", lambda: False)
+    pk.service.reconcile()
+    assert not pk.SOURCE.exists()
