@@ -39,6 +39,7 @@ loads the last ruleset before the network comes up, without waiting for the daem
 | feeds | argos/modules/feeds.py, tests/test_feeds.py, lab/test_feeds.sh |
 | vpn | argos/modules/vpn.py, tests/test_vpn.py, lab/test_vpn.sh, packaging/units/ of its tools |
 | qos | argos/modules/qos.py, tests/test_qos.py, lab/test_qos.sh |
+| devices | argos/modules/devices.py, tests/test_devices.py, lab/test_devices.sh, web/pages/devices.js and its UI test |
 | packages + updates | argos/packages.py, updater.py, migrate.py, data/packages.json, packaging/release.sh, packaging/update/**, tests/test_packages.py, test_updater.py, lab/test_update.sh |
 | services | argos/modules/services.py, argos/notify.py, tests/test_services.py, lab/test_services.sh, units |
 | ids | argos/modules/ids.py, tests/test_ids.py, lab/test_ids.sh, units |
@@ -50,7 +51,7 @@ loads the last ruleset before the network comes up, without waiting for the daem
 Each module file exposes `module = <instance>` implementing `contracts.Module`.
 
 ## Fixed facts the parts rely on
-- nftables: ARGOS owns `table inet argos` and nothing else. Never `flush ruleset`.
+- nftables: ARGOS owns `table inet argos` and `table inet argos_devices`, nothing else. Never `flush ruleset`.
   Replace the table atomically in one transaction. Sets named `alias_<id>`.
 - Log prefix: `argos:<rule id>:<allow|drop|reject> ` (default drop: `argos:default:drop `), sent to NFLOG group 5.
   core/logs.py reads group 5 through ulogd2 (JSON to a unix socket or file under /run/argos), so nothing floods the kernel log.
@@ -137,7 +138,7 @@ Errors: {"error": {"code", "message"}} with message in pt-BR. Viewer role: GET o
 (`argos setup`, run by install.sh, prompts in pt-BR with detected defaults, also
 `argos setup --answers FILE` for unattended installs) and the web wizard. Answers (JSON):
 
-    {"site_name": "1o Oficio de Exemplo", "node": "a", "state": "SP",
+    {"site_name": "1o Oficio de Exemplo", "node": "a", "state": "SP", "class": 1,
      "filter": {"mode": "deny|allow", "exempt": ["192.168.0.10"]},
      "lan":  {"device": "eth2", "address": "192.168.0.2/24"},
      "wans": [{"device": "eth0", "mode": "dhcp|static|keep|pppoe", "address": "x/yy", "gateway": "x", "name": "Link 1", "monitor": "1.1.1.1"}, ...],
@@ -146,7 +147,7 @@ Errors: {"error": {"code", "message"}} with message in pt-BR. Viewer role: GET o
      "ha":   {"enabled": true, "lan_vip": "192.168.0.1/24", "peer_lan": "192.168.0.3/24", "peer_sync": "172.31.255.2/30",
               "wans": [{"vip": "x/yy"|null, "peer_address": "x/yy"|null}, ...]} | null}
 
-`state` and `filter` are optional; without `filter`, mode is "deny" (only what is allowed). A pppoe link also takes
+`state`, `class` and `filter` are optional; without `filter`, mode is "deny" (only what is allowed). A pppoe link also takes
 `pppoe_user` and `pppoe_password`. Defaults are derived so most answers are Enter: with LAN 192.168.0.1/24 as the network's gateway and HA on,
 .1 is the virtual IP, .2 and .3 the nodes. The usual hardware is four ports: WAN1, WAN2, LAN and SYNC;
 one WAN or no HA must work too. The wizard identifies ports by name, MAC, driver and link state, and can
