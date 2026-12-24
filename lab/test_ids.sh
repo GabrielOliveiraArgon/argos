@@ -2,11 +2,14 @@
 # The ids module with the real Suricata 8 next to the real firewall, devices and ha modules, on Debian 13.
 #   usage: ARGOS_LAB_DIR=... ARGOS_SRC=... ARGOS_LAB_LIMIT=2700 $ARGOS_SRC/lab/lab.py turn ids lab/test_ids.sh ids
 # ARGOS_SRC: tree with every module and the Debian 13 lab.py (default: this one); ids.py and its unit always come from this tree.
-# PYTHON: interpreter with pycdlib. FW_MEM: memory of fw1 in MB (default 1536; fw2 has 768, the others 512).
-# REAL=0: skip the real rules. KEEP=1: leave the lab up. Needs internet in the VMs. MEASURED lines are figures, not verdicts.
+# With little memory, run it twice; together they prove the same as one full run:
+#   REAL=only   the real rules, on fw1 alone: 2.3 GB of VMs          REAL=0   everything else: 2.3 GB of VMs (the full run takes 3.1)
+# PYTHON: interpreter with pycdlib. FW_MEM: memory of fw1 in MB (default 1536, 768 with REAL=0; fw2 has 768). SMALL_MEM: client and isp (384).
+# KEEP=1: leave the lab up. Needs internet in the VMs. MEASURED lines are figures, not verdicts.
 set -u
 L=${1:?lab name}; ROOT=$(cd "$(dirname "$0")/.." && pwd); SRC=${ARGOS_SRC:-$ROOT}
-T=$(mktemp -d); FAILED=0; FW_MEM=${FW_MEM:-1536}
+T=$(mktemp -d); FAILED=0; REAL=${REAL:-1}
+FW_MEM=${FW_MEM:-$([ "$REAL" = 0 ] && echo 768 || echo 1536)}; SMALL_MEM=${SMALL_MEM:-384}
 LAB_URL=https://rules.lab.invalid/lab.rules
 REAL_URL=https://rules.emergingthreats.net/open/suricata-7.0.3/emerging.rules.tar.gz
 lab() { "${PYTHON:-python3}" "$SRC/lab/lab.py" "$@"; }
@@ -49,6 +52,7 @@ untouched() { # TEXT: odd and normal traffic, and not one packet less after Suri
     on client "python3 /root/odd.py; for i in 1 2 3 4 5; do curl -s -m 5 -o /dev/null http://203.0.113.10/small; done; curl -s -m 60 -o /dev/null http://203.0.113.10/big"
     sleep 2; b=$(($(seen before) - b0)); a=$(($(seen after) - a0))
     [ "$b" -gt 1000 ] && [ "$b" = "$a" ]; ok $? "$1 ($b packets before, $a after)"; }
+speed() { on client "iperf3 -c 203.0.113.10 -R -t 8 -J" | json "round(d['end']['sum_received']['bits_per_second'] / 1e6)"; }
 memory() { on "$1" 'p=$(systemctl show -P MainPID argos-ids); awk "/VmRSS|VmHWM/ {printf \"%s %d MB  \", \$1, \$2 / 1024}" /proc/$p/status; free -m | awk "/Mem/ {print \"available\", \$7, \"MB of\", \$2}"'; }
 
 for f in engine.py sync.py store.py modules/firewall.py modules/devices.py modules/ha.py; do
@@ -174,7 +178,7 @@ prepare() { # NODE
         lab push "$L" "$1" "$T/node.sh" /root/node.sh && on "$1" "sh /root/node.sh"; }
 
 # ---------- the machines ----------
-ARGOS_LAB_MEM=$FW_MEM lab up "$L" fw1 && ARGOS_LAB_MEM=512 lab up "$L" client isp || { echo "FAIL lab did not start"; exit 1; }
+ARGOS_LAB_MEM=$FW_MEM lab up "$L" fw1 && ARGOS_LAB_MEM=$SMALL_MEM lab up "$L" client isp || { echo "FAIL lab did not start"; exit 1; }
 mkdir -p "$T/tree/lab" "$T/units"
 cp -r "$SRC/argos" "$T/tree/"; cp "$ROOT/argos/modules/ids.py" "$T/tree/argos/modules/"; cp "$ROOT/lab/ids_node.py" "$T/tree/lab/"
 cp "$SRC/packaging/argos-conntrackd.service" "$SRC/packaging/argos-keepalived.service" "$ROOT/packaging/units/argos-ids.service" "$T/units/"
@@ -199,6 +203,32 @@ echo "MEASURED process: $r"
 ok $? "Suricata is not root, holds only CAP_NET_ADMIN, and is the first to go without memory" "$r"
 [ "$(on fw1 "grep -cE '^ *4[0-3] ' /proc/net/netfilter/nfnetlink_queue")" = 4 ]; ok $? "four queues are being read"
 on fw1 "nft -f /root/seen.nft"; ok $? "counters around the queue"
+
+if [ "$REAL" != 0 ]; then
+    echo "== the real rules, downloaded by the module, with $FW_MEM MB"
+    on fw1 "sh /root/internet.sh"; t=$SECONDS
+    apply "{\"ids\": {\"rule_urls\": [\"$REAL_URL\"], \"mode\": \"block\"}}" "real rules asked for"
+    many() { [ "$(state fw1 "d['ids']['rules']")" -gt 20000 ]; }
+    within 120 "downloaded and filtered" many
+    on fw1 "sh /root/net.sh"
+    loaded() { on fw1 "journalctl -b -u argos-ids --no-pager | grep -E '[0-9]{5,} rules successfully loaded'"; }
+    within 400 "loaded by Suricata" loaded && echo "MEASURED ready after $((SECONDS - t)) s: $(loaded | tail -1 | cut -c1-300)"
+    sleep 5; echo "MEASURED memory after the first load: $(memory fw1)"
+    ids_is fw1 on; ok $? "protection is on" "$(state fw1 "d['ids']")"
+    probe
+    apply "{\"ids\": {\"rule_urls\": [\"$REAL_URL\"], \"mode\": \"detect\"}}" "all of them loaded again, beside the ones in use"
+    sleep 90; echo "MEASURED memory after a reload: $(memory fw1)"
+    ids_is fw1 on; ok $? "protection is on after it" "$(state fw1 "d['ids']")"
+    gap 3 "reload of the real rules"
+    r=$(on fw1 "dmesg | grep 'Out of memory: Killed'"); echo "MEASURED killed for lack of memory: ${r:-none}"
+    on client "systemctl stop probe"; echo "MEASURED real rules: $(speed) Mbit/s"
+    [ "$REAL" = only ] && { [ $FAILED = 0 ] && echo "ALL PASS" || echo "SOME FAILED"; exit $FAILED; }
+    on fw1 "cd /opt/argos && PYTHONPATH=. python3 lab/ids_node.py rules /root/lab.rules"
+    apply "$(mode detect)" "back to the three rules"
+    few() { [ "$(state fw1 "d['ids']['rules']")" = 3 ]; }
+    within 20 "three rules" few
+    on fw1 "systemctl restart argos-ids"; within 60 "protection is on" ids_is fw1 on
+fi
 
 echo "== detecting drops nothing"
 c=$(count fw1 9000001 count)
@@ -270,35 +300,9 @@ within 60 "protection is back" ids_is fw1 on
 
 echo "== speed, one CPU, one connection"
 on client "systemctl stop slow probe"
-speed() { on client "iperf3 -c 203.0.113.10 -R -t 8 -J" | json "round(d['end']['sum_received']['bits_per_second'] / 1e6)"; }
 echo "MEASURED three rules: $(speed) Mbit/s, $(memory fw1)"
 on fw1 "nft delete table inet argos_ids"; echo "MEASURED without inspection: $(speed) Mbit/s"
 within 15 "a table that vanished comes back by itself" on fw1 "nft list table inet argos_ids"
-
-if [ "${REAL:-1}" = 1 ]; then
-    echo "== the real rules, downloaded by the module, with $FW_MEM MB"
-    on fw1 "sh /root/internet.sh"; t=$SECONDS
-    apply "{\"ids\": {\"rule_urls\": [\"$REAL_URL\"], \"mode\": \"block\"}}" "real rules asked for"
-    many() { [ "$(state fw1 "d['ids']['rules']")" -gt 20000 ]; }
-    within 120 "downloaded and filtered" many
-    on fw1 "sh /root/net.sh"
-    loaded() { on fw1 "journalctl -b -u argos-ids --no-pager | grep -E '[0-9]{5,} rules successfully loaded'"; }
-    within 400 "loaded by Suricata" loaded && echo "MEASURED ready after $((SECONDS - t)) s: $(loaded | tail -1 | cut -c1-300)"
-    sleep 5; echo "MEASURED memory after the first load: $(memory fw1)"
-    ids_is fw1 on; ok $? "protection is on" "$(state fw1 "d['ids']")"
-    probe
-    apply "{\"ids\": {\"rule_urls\": [\"$REAL_URL\"], \"mode\": \"detect\"}}" "all of them loaded again, beside the ones in use"
-    sleep 90; echo "MEASURED memory after a reload: $(memory fw1)"
-    ids_is fw1 on; ok $? "protection is on after it" "$(state fw1 "d['ids']")"
-    gap 3 "reload of the real rules"
-    r=$(on fw1 "dmesg | grep 'Out of memory: Killed' | tail -n +2"); echo "MEASURED killed for lack of memory since: ${r:-none}"
-    on client "systemctl stop probe"; echo "MEASURED real rules: $(speed) Mbit/s"
-    on fw1 "cd /opt/argos && PYTHONPATH=. python3 lab/ids_node.py rules /root/lab.rules"
-    apply "$(mode block)" "back to the three rules"
-    few() { [ "$(state fw1 "d['ids']['rules']")" = 3 ]; }
-    within 20 "three rules" few
-    on fw1 "systemctl restart argos-ids"; within 60 "protection is on" ids_is fw1 on
-fi
 
 echo "== the other firewall takes over"
 ARGOS_LAB_MEM=768 lab up "$L" fw2 && prepare fw2; ok $? "fw2 prepared"

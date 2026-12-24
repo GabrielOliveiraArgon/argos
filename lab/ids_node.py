@@ -6,14 +6,12 @@
 """
 import asyncio
 import json
-import shutil
 import sys
 import time
 
 from argos.modules import devices, firewall, ha, ids
 
 LAB_URL = "https://rules.lab.invalid/lab.rules"
-ids.ready = lambda: shutil.which("suricata") is not None      # the catalog may still say "unavailable"
 CONFIG = {
     "packages": ["ids"], "dns": {"enabled": False}, "system": {"web_interfaces": ["lan", "sync", "mgmt"]},
     "ids": {"rule_urls": [LAB_URL]},
