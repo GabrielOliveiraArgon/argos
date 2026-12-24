@@ -14,7 +14,9 @@ import time
 from pathlib import Path
 
 from ..contracts import RENDERED, File
+from ..ipv6 import RA_METRIC, RA_TABLE, Auto
 from ..model import Config
+from ..tool import cmd
 
 OUT = RENDERED / "network"
 ROUTES = RENDERED / "static-routes.json"
@@ -28,14 +30,6 @@ PREFIX = "05-argos-"                # sorts before netplan's 10-*, so ours wins
 PROTO = "240"                       # marks our static routes in the kernel
 # The gateway module owns rules and default routes: networkd must not clean them up.
 DROPIN_TEXT = "[Network]\nManageForeignRoutes=no\nManageForeignRoutingPolicyRules=no\n"
-
-
-def cmd(*args, check=True):
-    """Run a tool; a failure carries the tool's own message."""
-    r = subprocess.run([str(a) for a in args], capture_output=True, text=True, timeout=30)
-    if check and r.returncode:
-        raise RuntimeError(f"{' '.join(map(str, args))}: {(r.stderr or r.stdout).strip()}")
-    return r.stdout
 
 
 def managed(cfg):
@@ -63,8 +57,13 @@ def _pppoe(iface):
     return "\n".join([
         "plugin rp-pppoe.so", f"nic-{iface.device}", f"ifname {iface.l3_device}",
         f'user "{iface.pppoe_user}"', f'password "{iface.pppoe_password}"', "hide-password",
-        "noauth", "noipdefault", "nodefaultroute", "noipv6", "persist", "maxfail 0", "holdoff 5",
+        "noauth", "noipdefault", "nodefaultroute", "+ipv6" if iface.ipv6 == "auto" else "noipv6", "persist", "maxfail 0", "holdoff 5",
         "lcp-echo-interval 5", "lcp-echo-failure 3", f"mtu {mtu}", f"mru {mtu}"]) + "\n"
+
+
+# Address and router from the provider's announcements. The routes stay out of the main table, which
+# belongs to the wan module, and argos.ipv6 does the DHCPv6 part.
+RA = ["[IPv6AcceptRA]", "DHCPv6Client=no", "UseDNS=no", "UseDomains=no", f"RouteTable={RA_TABLE}", f"RouteMetric={RA_METRIC}"]
 
 
 def _network(iface, node, vlans):
@@ -72,7 +71,8 @@ def _network(iface, node, vlans):
     if iface.mtu:
         out.append(f"MTUBytes={iface.mtu}")
     # KeepConfiguration=static: do not remove the virtual IPs keepalived put here.
-    out += ["", "[Network]", "IPv6AcceptRA=no", "KeepConfiguration=static"]
+    auto6 = iface.ipv6 == "auto" and iface.mode != "pppoe"
+    out += ["", "[Network]", f"IPv6AcceptRA={'yes' if auto6 else 'no'}", "KeepConfiguration=static"]
     out += [f"VLAN={v}" for v in vlans]
     if iface.mode == "static":
         # Services bind to these addresses, so they stay when the cable is out.
@@ -83,6 +83,8 @@ def _network(iface, node, vlans):
     else:
         out += ["DHCP=ipv4", "", "[DHCPv4]", "ClientIdentifier=mac", "UseRoutes=no", "UseDNS=no",
                 "UseNTP=no", "UseHostname=no", "UseDomains=no", "UseMTU=no"]
+    if auto6:
+        out += ["", *RA]
     return "\n".join(out) + "\n"
 
 
@@ -91,10 +93,11 @@ def _ifup_unit(dev):
 
 
 def ra_packet(networks, dns, lifetime):
-    """Router Advertisement: we are a router for `lifetime` seconds, the prefixes, the DNS server."""
+    """Router Advertisement: we are a router for `lifetime` seconds, the prefixes, the DNS server.
+    networks: [(network, preferred seconds, valid seconds)]"""
     out = struct.pack("!BBHBBHII", 134, 0, 0, 64, 0, lifetime, 0, 0)   # the kernel fills in the checksum
-    for n in networks:
-        out += struct.pack("!BBBBIII", 3, 4, n.prefixlen, 0xc0, 86400, 14400, 0) + n.network_address.packed
+    for n, preferred, valid in networks:
+        out += struct.pack("!BBBBIII", 3, 4, n.prefixlen, 0xc0, valid, preferred, 0) + n.network_address.packed
     if dns:
         out += struct.pack("!BBHI", 25, 3, 0, max(lifetime, 0)) + dns.packed
     return out
@@ -108,7 +111,7 @@ def announced(cfg, node):
         vips = [ipaddress.ip_interface(v.address) for v in cfg.vips_on(i.id)]
         usable = [a for a in vips + own if a.version == 6 and a.network.prefixlen == 64 and not a.is_link_local]
         if i.ipv6_ra and usable:
-            out[i.device] = (sorted({a.network for a in usable}), usable[0].ip)
+            out[i.device] = ([(n, 14400, 86400) for n in sorted({a.network for a in usable})], usable[0].ip)
     return out
 
 
@@ -132,12 +135,14 @@ class Announcer:
                 if dev in self.socks:
                     self.socks.pop(dev).close()
                 continue                             # the card may appear later
+            networks, dns = what
+            key = ([(n, bool(p)) for n, p, _ in networks], dns)      # lifetimes count down by themselves
             known, last, count = self.sent.get(dev, (None, 0.0, 0))
-            count = count if known == what else 0
+            count = count if known == key else 0
             every = self.FIRST_EVERY_S if count < self.FIRST else self.EVERY_S
-            if known != what or now - last >= every or (asked and now - last >= 3):
-                self._send(dev, what, self.LIFETIME_S)
-                self.sent[dev] = (what, now, count + 1)
+            if known != key or now - last >= every or (asked and now - last >= 3):
+                self._send(dev, what, self.LIFETIME_S if any(p for _, p, _ in networks) else 0)
+                self.sent[dev] = (key, now, count + 1)
 
     def _solicited(self, dev):
         """Open the socket if needed; true when a client asked for a router."""
@@ -184,8 +189,12 @@ class Network:
     def __init__(self):
         self.cfg = None
         self.warnings = []
+        self.auto = Auto()
 
     def render(self, cfg, node):
+        for i in cfg.interfaces:
+            if i.enabled and i.mode == "unmanaged" and (i.ipv6 == "auto" or i.ipv6_from):
+                raise ValueError(f"Interface {i.id}: o IPv6 automático precisa que o ARGOS cuide da placa (modo estático, DHCP ou PPPoE).")
         files, vlans = {}, {}
         for i in managed(cfg):
             if i.vlan_parent:
@@ -197,6 +206,10 @@ class Network:
                                          f"LinkLocalAddressing=no\n{i.kind.capitalize()}={i.device}\n")
         for i in managed(cfg):
             files[f"{i.device}.network"] = _network(i, node, vlans.get(i.device, []))
+            if i.mode == "pppoe" and i.ipv6 == "auto":    # pppd owns the device and its IPv4 address
+                files[f"{i.l3_device}.network"] = "\n".join([
+                    "[Match]", f"Name={i.l3_device}", "", "[Link]", "RequiredForOnline=no", "", "[Network]",
+                    "KeepConfiguration=yes", "LinkLocalAddressing=no", "IPv6AcceptRA=yes", "", *RA]) + "\n"
         for parent in set(vlans) - {i.device for i in cfg.interfaces}:   # a trunk with no address of its own
             files[f"{parent}.network"] = (f"[Match]\nName={parent}\n\n[Link]\nRequiredForOnline=no\n\n[Network]\n"
                                           "KeepConfiguration=yes\nLinkLocalAddressing=no\nIPv6AcceptRA=no\n"
@@ -244,6 +257,9 @@ class Network:
 
     def unload(self):
         """Undo apply(): the cards go back to whoever configured them before."""
+        if self.cfg:
+            self.auto.serving = False
+            self.auto.sync(self.cfg, self._fixed(self.cfg, None))
         self._sessions(set(), [])
         self._routes(Config(), strict=False)
         old = {p.name: p.read_text() for p in NETWORKD.glob(PREFIX + "*")}
@@ -348,6 +364,11 @@ class Network:
                     if strict:
                         raise RuntimeError(f"Rota {net}: o próximo salto {via} não está em nenhuma rede deste firewall.")
 
+    @staticmethod
+    def _fixed(cfg, node):
+        """device -> addresses the configuration puts there, so nothing else removes them."""
+        return {i.device: {*i.addresses.get(node, []), *(v.address for v in cfg.vips_on(i.id))} for i in cfg.interfaces}
+
     def _overlaps(self, cfg, node):
         """A provider's modem often hands out the same private network the LAN uses."""
         inside = [(ipaddress.ip_interface(a).network, i) for i in managed(cfg) if i.role != "wan"
@@ -373,11 +394,17 @@ class Network:
                 try:
                     cfg = self.cfg = self.cfg or ctx.get_config()
                     serving = ctx.state.get("ha_role", "standalone" if not cfg.ha.enabled else "") in ("standalone", "master")
-                    announcer.step(announced(cfg, ctx.node) if serving else {}, now)
+                    if self.auto.step(cfg, serving, now):
+                        await asyncio.to_thread(self.auto.sync, cfg, self._fixed(cfg, ctx.node))
+                    wanted = announced(cfg, ctx.node)
+                    for dev, networks in self.auto.announced(cfg).items():
+                        fixed, dns = wanted.get(dev, ([], None))
+                        wanted[dev] = (fixed + networks, dns)
+                    announcer.step(wanted if serving else {}, now)
                     if now >= repair_at:
                         repair_at = now + 5
                         await asyncio.to_thread(self._routes, cfg, False)
-                        self.warnings = await asyncio.to_thread(self._overlaps, cfg, ctx.node)
+                        self.warnings = await asyncio.to_thread(self._overlaps, cfg, ctx.node) + self.auto.warnings
                     failing = None
                 except Exception as e:
                     if str(e) != failing:
@@ -386,6 +413,7 @@ class Network:
                 await asyncio.sleep(1)
         finally:
             announcer.close()
+            self.auto.close()
 
     def status(self):
         def up(dev):
