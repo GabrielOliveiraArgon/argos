@@ -52,3 +52,114 @@ def test_good_values():
     assert norm_port("80-90") == "80-90"
     with pytest.raises(ValueError):
         norm_port("٣")
+
+
+K = "A" * 43 + "="
+
+
+def full(**kw):
+    base = dict(
+        interfaces=[dict(id="lan", device="lan0", role="lan"), dict(id="wan1", device="wan0", role="wan", mode="pppoe", pppoe_user="u@isp", pppoe_password="x#1")],
+        packages=["wireguard", "openvpn", "snmp"],
+        vpn=dict(wireguard=[dict(id="casa", private_key=K, address="10.99.0.1/24", peers=[dict(id="ana", public_key=K, address="10.99.0.2")])]),
+        firewall=dict(rules=[dict(id="r", action="allow", interfaces=["vpn_casa"])], aliases=[dict(id="br", kind="country", values=["br"])]))
+    base.update(kw)
+    return Config(**base)
+
+
+def test_vpn_becomes_an_interface_and_opens_its_port():
+    c = full()
+    i = c.iface("vpn_casa")
+    assert (i.device, i.role) == ("wg_casa", "vpn") and c.iface("wan1").l3_device == "ppp_wan1"
+    assert ServiceInput(["wan1"], "udp", 51820) in c.service_inputs()
+    assert Config.parse_raw(c.json()) == c and c.firewall.aliases[0].values == ["BR"]
+
+
+def test_missing_package_is_inert():
+    c = full(packages=[])
+    assert c.iface("vpn_casa") is None and all(p.port != 51820 for p in c.service_inputs())
+
+
+@pytest.mark.parametrize("bad", [
+    dict(vpn=dict(wireguard=[dict(id="x", private_key="short", address="10.0.0.1/24")])),
+    dict(qos=dict(links=[dict(interface="lan", download_kbit=1000, upload_kbit=1000)])),
+    dict(qos=dict(classes=[dict(id="a", min_pct=60), dict(id="b", min_pct=60)])),
+    dict(services=dict(ddns=[dict(id="d", provider="duckdns", hostname="a.b\nx")])),
+    dict(services=dict(ntp_upstreams=["a b"])),
+    dict(interfaces=[dict(id="vpn_x", device="e", role="lan")]),
+    dict(packages=["../x"]),
+])
+def test_second_stage_refusals(bad):
+    with pytest.raises(ValueError):
+        full(**bad)
+
+
+def test_every_secret_is_marked():
+    import re, typing
+    seen = set()
+
+    def walk(m):
+        if m in seen:
+            return
+        seen.add(m)
+        for f in m.__fields__.values():
+            if re.search(r"password|private_key|preshared|secret|token|psk|_key$|^key$|tls_crypt|community", f.name) and f.name != "public_key":
+                assert f.field_info.extra.get("secret"), f"{m.__name__}.{f.name}"
+            if isinstance(f.type_, type) and issubclass(f.type_, BaseModel):
+                walk(f.type_)
+    walk(Config)
+    assert len(seen) > 30
+
+
+EVERY = dict(
+    packages=["wireguard", "openvpn", "ipsec", "portal", "haproxy", "mdns", "snmp", "acme", "upnp", "igmp", "frr", "radius"],
+    dns=dict(serve_dot=True, serve_doh=True),
+    vpn=dict(wireguard=[dict(id="casa", private_key=K, address="10.99.0.1/24")],
+             ipsec=[dict(id="filial", interface="wan1", remote="1.2.3.4", psk="x" * 20, local_networks=["10.0.0.0/24"], remote_networks=["10.1.0.0/24"])]),
+    portal=dict(interfaces=["lan"]),
+    services=dict(acme_domain="a.example", mdns_interfaces=["lan"], snmp_community="c", snmp_clients=["10.0.0.9"],
+                  load_balancers=[dict(id="b", interface="wan1", port=443, servers=[dict(address="10.0.0.5", port=443)])]),
+    routing=dict(upnp=dict(interfaces=["lan"]), igmp=dict(upstream="wan1", downstream=["lan"]),
+                 frr=dict(ospf_interfaces=["lan"], bgp_as=1, bgp_neighbors=[dict(id="n", address="10.0.0.7", remote_as=2)]),
+                 radius=dict(clients=[dict(id="ap", network="10.0.0.8", secret="s" * 12)])))
+
+
+@pytest.mark.parametrize("off", [{"lan"}, {"wan1"}, {"lan", "wan1"}])
+def test_a_disabled_interface_never_turns_into_any(off):
+    ifs = [dict(id="lan", device="lan0", role="lan"), dict(id="wan1", device="wan0", role="wan")]
+    everything = full(interfaces=ifs, **EVERY)
+    assert {i for x in everything.service_inputs() for i in x.interfaces or []} == {"lan", "wan1", "vpn_casa", "vpn_filial"}
+    for x in full(interfaces=[dict(i, enabled=i["id"] not in off) for i in ifs], **EVERY).service_inputs():
+        if x.interfaces is None:
+            assert x.port == 179 and x.sources            # BGP, only from the neighbor
+        else:
+            assert x.interfaces and not off & set(x.interfaces)
+
+
+WG = dict(private_key=K, address="10.99.0.1/24")
+SRV = [dict(address="10.0.0.5", port=1)]
+
+
+@pytest.mark.parametrize("bad", [
+    dict(vpn=dict(wireguard=[dict(WG, id="x"), dict(WG, id="y", address="10.98.0.1/24")])),             # same port
+    dict(vpn=dict(wireguard=[dict(WG, id="x"), dict(WG, id="y", port=51821)])),                         # same network
+    dict(vpn=dict(wireguard=[dict(WG, id="x", port=500)])),
+    dict(services=dict(load_balancers=[dict(id="b", interface="wan1", port=8443, servers=SRV)])),       # the panel
+    dict(services=dict(load_balancers=[dict(id=i, interface="wan1", port=443, servers=SRV) for i in "bc"])),
+    dict(interfaces=[dict(id="lan", device="br0", role="lan", kind="bridge", members=["w0"]), dict(id="wan1", device="w0", role="wan")]),
+    dict(interfaces=[dict(id="lan", device="wg_casa", role="lan")]),
+    dict(qos=dict(classes=[dict(id="a", min_pct=80, max_pct=10)])),
+])
+def test_clashes_are_refused(bad):
+    with pytest.raises(ValueError):
+        full(**{"firewall": {}, **bad})
+
+
+def test_two_tunnels_are_fine_when_apart():
+    full(vpn=dict(wireguard=[dict(WG, id="casa"), dict(WG, id="y", port=51821, address="10.98.0.1/24")]))
+
+
+def test_digest_survives_new_fields():
+    c = full()
+    assert "services" not in c.document() and Config(**c.document()) == c
+    assert Config(**c.document()).digest() == c.digest() != full(packages=[]).digest()
