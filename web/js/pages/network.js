@@ -1,8 +1,8 @@
 // S09
-import { h, mount, head, table, tag, tabs, sheet, empty, panel, load, btn, note, search } from "../ui.js";
+import { h, mount, head, table, tag, tabs, sheet, empty, panel, load, btn, iconBtn, ask, note, search } from "../ui.js";
 import { api } from "../api.js";
 import { S, on, edit, canEdit, seesClients, newId, saveItem, ifName, ifOpts, roleName } from "../state.js";
-import { actions, addBtn, onOff } from "../crud.js";
+import { actions, addBtn, onOff, tryEdit } from "../crud.js";
 import { V, bps, dateTime, plural } from "../format.js";
 
 const TABS = [["#/rede", "Portas de rede"], ["#/rede/dhcp", "DHCP"], ["#/rede/aparelhos", "IPs entregues"], ["#/rede/rotas", "Rotas"]];
@@ -15,10 +15,12 @@ export default function (root, ctx) {
   ({ "": ports, dhcp, aparelhos: devices, rotas: statics }[tab] || ports)(body, ctx, acts);
 }
 
+const BOND = [["active-backup", "Uma ativa e outra de reserva"], ["802.3ad", "LACP (802.3ad)"], ["balance-xor", "Divisão fixa (balance-xor)"]];
 function portForm(x, devs) {
   const ha = S.draft.ha.enabled, taken = new Set(ifs(S.draft).filter((i) => i.id !== x?.id).map((i) => i.device)), port = (v) => v.kind === "port", stat = (v) => v.mode === "static";
-  const v = structuredClone(x || { role: "lan", mode: "static", kind: "port", members: [] }); v.vlan = !!v.vlan_id; v.aa = v.addresses?.a || []; v.ab = v.addresses?.b || [];
+  const v = structuredClone(x || { role: "lan", mode: "static", kind: "port", members: [] }); v.vlan = !!v.vlan_id; v.aa = v.addresses?.a || []; v.ab = v.addresses?.b || []; v.ma = v.mac_address?.a || ""; v.mb = v.mac_address?.b || ""; v.bond_mode ??= "active-backup";
   const opts = devs.filter((d) => !taken.has(d.device)).map((d) => [d.device, `${d.device} (${d.mac})${d.up ? "" : ", sem cabo"}`]); if (x && !opts.some((o) => o[0] === x.device)) opts.unshift([x.device, x.device]);
+  const mac = (k, name, more) => ({ k, label: name, more: true, len: 17, ph: "vazio usa o da placa", if: (o) => !(port(o) && o.vlan), off: "", map: (s) => s.replace(/-/g, ":").toLowerCase(), check: (m, o) => V.mac(m) || (parseInt(m.slice(0, 2), 16) & 1 || /^[0:]+$/.test(m) ? "Este MAC não serve para uma placa. O segundo dígito precisa ser par." : null) || (k === "mb" && m === o.ma ? "Os dois firewalls não podem usar o mesmo MAC." : null), ...more });
   const wans6 = ifs(S.draft).filter((i) => i.role === "wan" && i.ipv6 === "auto" && i.id !== x?.id), inside = (o) => ["lan", "opt"].includes(o.role);
   const parts = (from) => ifs(S.draft).filter((i) => i.id !== x?.id && i.ipv6_from === from).map((i) => i.ipv6_subnet), free = Array.from({ length: 256 }, (_, n) => n).find((n) => !wans6.some((w) => parts(w.id).includes(n)));
   v.ipv6 ??= "none"; v.ipv6_from ??= null; if (!v.ipv6_from) v.ipv6_subnet = free;
@@ -35,11 +37,15 @@ function portForm(x, devs) {
     { k: "ipv6_subnet", label: "Parte do prefixo (0 a 255)", type: "number", min: 0, max: 255, req: true, if: (o) => inside(o) && !!o.ipv6_from, off: 0, help: "Cada rede interna usa um número diferente.", check: (n, o) => (parts(o.ipv6_from).includes(n) ? "Outra rede já usa este número." : null) },
     { k: "ipv6_note", type: "note", if: (o) => inside(o) && !!o.ipv6_from, label: note("warn", "Os grupos de sites reconhecem cada computador pelo IPv4. No IPv6, todos seguem o grupo padrão, inclusive os liberados do filtro. O DNS continua sendo entregue só pelo IPv4.") },
     { k: "kind", label: "Tipo", type: "seg", opts: [["port", "Porta única"], ["bridge", "Ponte entre portas"], ["bond", "Portas agregadas"]], more: true }, { k: "members", label: "Portas que fazem parte", type: "checks", opts: devs.map((d) => [d.device, d.device]), req: true, if: (o) => o.kind !== "port", off: [], more: true },
+    { k: "bond_mode", label: "Como as portas trabalham juntas", type: "select", opts: BOND, if: (o) => o.kind === "bond", off: "active-backup", more: true },
+    { k: "bond_note", type: "note", more: true, if: (o) => o.kind === "bond" && o.bond_mode !== "active-backup", label: note("warn", "Configure antes o mesmo modo nas portas do switch. Sem isso, a rede desta porta pode parar.") },
+    mac("ma", ha ? `Trocar o MAC em ${S.draft.ha.nodes.a.name}` : "Trocar o MAC", { help: "Use quando a operadora só aceita o MAC do equipamento antigo." }), ...(ha ? [mac("mb", `Trocar o MAC em ${S.draft.ha.nodes.b.name}`)] : []),
+    ...(ha ? [{ k: "mac_note", type: "note", more: true, if: (o) => o.role === "wan" && !(port(o) && o.vlan) && !!(o.ma || o.mb), label: note("warn", h("strong", "Cada firewall usa um MAC diferente"), h("p", "Se a operadora aceita um único MAC, só um dos dois firewalls navega por este link. Quando o outro assumir, a internet sai pelos demais links. Peça à operadora para liberar os dois.")) }] : []),
     { k: "ipv6_ra", label: "Anunciar o IPv6 fixo aos computadores", type: "switch", more: true, if: (o) => !o.ipv6_from, off: false }, { k: "mtu", label: "Tamanho máximo do pacote (MTU)", type: "number", min: 1280, max: 9216, ph: "padrão", more: true },
-  ], v, ({ vlan, aa, ab, ...o }) => edit((c) => {
+  ], v, ({ vlan, aa, ab, ma, mb, ...o }) => edit((c) => {
     const id = x?.id || newId("if").slice(0, 11), n = ifs(c).filter((i) => i.kind === o.kind).length;
     if (vlan) o.device = `${o.vlan_parent}.${o.vlan_id}`; else if (o.kind !== "port") o.device = x?.kind === o.kind ? x.device : `${o.kind === "bridge" ? "br" : "bond"}${n}`;
-    saveItem(ifs(c), { enabled: true, ...x, ...o, id, addresses: o.mode === "static" ? { a: aa, ...(ab?.length ? { b: ab } : {}) } : {} });
+    saveItem(ifs(c), { enabled: true, ...x, ...o, id, mac_address: { ...(ma && { a: ma }), ...(mb && { b: mb }) }, addresses: o.mode === "static" ? { a: aa, ...(ab?.length ? { b: ab } : {}) } : {} });
   }), { intro: note("warn", "Mudar o IP da porta por onde você acessa derruba esta página. Sem confirmação em 60 segundos, tudo volta.") });
 }
 function ports(body, ctx, acts) {
@@ -56,9 +62,20 @@ function ports(body, ctx, acts) {
   api("system/devices").then((d) => (devs = d)).catch((e) => { error = e; if (!ctx.signal.aborted) draw(); });
 }
 
+const bootFile = (v) => (/^[A-Za-z0-9._/-]*$/.test(v) ? null : "Use letras sem acento, números, ponto, hífen, _ e /.");
+const OURS = new Set([3, 6, 12, 15, 28, 50, 51, 52, 53, 54, 55, 56, 57, 58, 59, 61, 81, 82]), OPT = { text: "Texto", ip: "IP", number: "Número" };   // the codes ARGOS sets itself
+const optionsOf = (id) => (c) => scopes(c).find((s) => s.id === id).options;
+const optionForm = (s, x) => sheet(x ? `Opção ${x.code}` : "Nova opção de DHCP", [
+  { k: "code", label: "Código", type: "number", min: 2, max: 254, req: true, ph: "66", help: "O manual do aparelho informa. Telefones IP costumam usar 66 ou 150.", check: (n) => (!Number.isInteger(n) ? "Use um número inteiro." : OURS.has(n) ? "O ARGOS já cuida desta opção." : n !== x?.code && optionsOf(s.id)(S.draft).some((o) => o.code === n) ? "Esta opção já existe nesta faixa." : null) },
+  { k: "kind", label: "Tipo do valor", type: "seg", opts: Object.entries(OPT) },
+  { k: "value", label: "Valor", req: true, len: 255, help: "Para vários IPs, separe com vírgula.", check: (v, o) => (o.kind === "ip" ? V.ip4(v.split(",").map((a) => a.trim() || "vazio")) : o.kind === "number" ? (/^\d{1,10}$/.test(v) ? null : "Use só números.") : /^[ !#-+\--\[\]-~]+$/.test(v) ? null : "Use só letras sem acento, números e sinais, sem aspas, vírgula nem barra invertida.") },
+], x || { kind: "text" }, (v) => edit((c) => { const l = optionsOf(s.id)(c), i = l.findIndex((o) => o.code === x?.code), o = { ...v, value: v.kind === "ip" ? v.value.replace(/\s/g, "") : v.value }; i < 0 ? l.push(o) : (l[i] = o); }));
+const dropOption = async (s, o) => { if (await ask("Remover", `A opção ${o.code} deixa de ser entregue quando você aplicar as alterações.`, "Remover")) tryEdit((c) => { const l = optionsOf(s.id)(c); l.splice(l.findIndex((y) => y.code === o.code), 1); }).catch(() => {}); };
 const scopeForm = (x) => sheet(x ? "Editar faixa" : "Nova faixa DHCP", [{ k: "interface", label: "Rede", type: "select", opts: ifOpts(["lan", "opt"]), req: true }, { k: "range_start", label: "Primeiro IP", req: true, check: V.ip4, ph: "192.168.0.100" }, { k: "range_end", label: "Último IP", req: true, check: V.ip4, ph: "192.168.0.200" }, { k: "netmask", label: "Máscara", req: true, check: V.ip4 },
   { k: "router", label: "Gateway entregue", nul: true, check: V.ip4, ph: "automático", more: true, help: "Vazio usa o IP virtual desta rede ou, sem ele, o IP do firewall." }, { k: "dns", label: "Servidores DNS entregues", type: "list", rows: 2, check: V.ip4, more: true, help: "Vazio usa o ARGOS, que é o que aplica o bloqueio de sites." },
-  { k: "domain", label: "Domínio da rede", req: true, check: V.domain, more: true }, { k: "lease_minutes", label: "Validade do endereço (minutos)", type: "number", min: 2, max: 43200, req: true, more: true }], x || { interface: ifOpts(["lan"])[0]?.[0], netmask: "255.255.255.0", domain: "lan", lease_minutes: 720 }, (v) => edit((c) => saveItem(scopes(c), { enabled: true, reservations: [], ...x, ...v, id: x?.id || newId("d") })));
+  { k: "domain", label: "Domínio da rede", req: true, check: V.domain, more: true }, { k: "lease_minutes", label: "Validade do endereço (minutos)", type: "number", min: 2, max: 43200, req: true, more: true },
+  { k: "boot_server", label: "Boot pela rede: IP do servidor TFTP", nul: true, check: V.ip4, more: true, help: "Só para ligar computadores ou terminais pela rede (PXE)." }, { k: "boot_file", label: "Arquivo de boot", req: true, len: 128, check: bootFile, ph: "pxelinux.0", if: (o) => !!o.boot_server, off: "", more: true },
+  { k: "boot_file_uefi", label: "Arquivo de boot para UEFI", len: 128, check: bootFile, ph: "bootx64.efi", if: (o) => !!o.boot_server, off: "", more: true, help: "Vazio usa o mesmo arquivo." }], x || { interface: ifOpts(["lan"])[0]?.[0], netmask: "255.255.255.0", domain: "lan", lease_minutes: 720 }, (v) => edit((c) => saveItem(scopes(c), { enabled: true, reservations: [], options: [], ...x, ...v, id: x?.id || newId("d") })));
 function reserveForm(scope, r, preset) {
   const list = (c) => scopes(c).find((s) => s.id === scope.id).reservations;
   sheet(r ? "Editar reserva" : "Reservar um IP", [{ k: "description", label: "Descrição", len: 200 }, { k: "mac", label: "Endereço MAC", req: true, check: V.mac, map: (s) => s.replace(/-/g, ":").toLowerCase(), ph: "3c:52:82:10:aa:01" }, { k: "address", label: "IP", req: true, check: V.ip4 }, { k: "hostname", label: "Nome na rede", map: (s) => s.toLowerCase(), check: (v) => (/^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$/.test(v) ? null : "Use letras sem acento, números e hífen.") }], r || preset || {},
@@ -68,9 +85,10 @@ function dhcp(body, ctx, acts) {
   ctx.draw(() => {
     mount(acts, addBtn("Nova faixa", () => scopeForm())); const all = scopes(S.draft);
     mount(body, all.length ? all.map((s) => { const list = (c) => scopes(c).find((x) => x.id === s.id).reservations, name = (r) => r.description || r.hostname || r.mac;
-      return panel(ifName(s.interface), table([{ label: "", cls: "keep", cell: (r) => onOff(name(r), list, r) }, { label: "Aparelho", cell: (r) => h("strong", name(r)) }, { label: "IP", cell: (r) => r.address }, { label: "MAC", cell: (r) => r.mac }, { label: "", cls: "act", cell: (r) => actions(name(r), list, r, (y) => reserveForm(s, y)) }], s.reservations,
-        { rowProps: (r) => ({ class: r.enabled ? null : "off" }), empty: h("p.muted", { style: { padding: "0 18px 18px" } }, "Nenhuma reserva. Reserve um IP para impressoras e servidores, ou faça isso em IPs entregues.") }), { flush: true, sub: `De ${s.range_start} a ${s.range_end}, ${plural(s.reservations.length, "reserva", "reservas")}`,
-        actions: [onOff(`DHCP em ${ifName(s.interface)}`, scopes, s), addBtn("Reservar IP", () => reserveForm(s), "sm"), actions(`DHCP em ${ifName(s.interface)}`, scopes, s, scopeForm)] }); }) : panel(null, empty("O DHCP está desligado", "Ative para o ARGOS distribuir os IPs da rede. Antes, desligue o DHCP do roteador ou servidor atual.", addBtn("Nova faixa", () => scopeForm()))));
+      return panel(ifName(s.interface), [table([{ label: "", cls: "keep", cell: (r) => onOff(name(r), list, r) }, { label: "Aparelho", cell: (r) => h("strong", name(r)) }, { label: "IP", cell: (r) => r.address }, { label: "MAC", cell: (r) => r.mac }, { label: "", cls: "act", cell: (r) => actions(name(r), list, r, (y) => reserveForm(s, y)) }], s.reservations,
+        { rowProps: (r) => ({ class: r.enabled ? null : "off" }), empty: h("p.muted", { style: { padding: "0 18px 18px" } }, "Nenhuma reserva. Reserve um IP para impressoras e servidores, ou faça isso em IPs entregues.") }),
+        s.options.length > 0 && table([{ label: "Opção extra", cell: (o) => h("strong", o.code) }, { label: "Valor", full: true, cell: (o) => h("span.break", o.value.replace(/,/g, ", ")) }, { label: "Tipo", cell: (o) => OPT[o.kind] }, { label: "", cls: "act", cell: (o) => canEdit() && [iconBtn("edit", `Editar a opção ${o.code}`, () => optionForm(s, o), { k: `eo${s.id}${o.code}` }), iconBtn("trash", `Remover a opção ${o.code}`, () => dropOption(s, o), { k: `xo${s.id}${o.code}` })] }], s.options)], { flush: true, sub: `De ${s.range_start} a ${s.range_end}, ${plural(s.reservations.length, "reserva", "reservas")}${s.boot_server ? `, boot pela rede por ${s.boot_server}` : ""}`,
+        actions: [onOff(`DHCP em ${ifName(s.interface)}`, scopes, s), addBtn("Reservar IP", () => reserveForm(s), "sm"), addBtn("Opção extra", () => optionForm(s), "sm"), actions(`DHCP em ${ifName(s.interface)}`, scopes, s, scopeForm)] }); }) : panel(null, empty("O DHCP está desligado", "Ative para o ARGOS distribuir os IPs da rede. Antes, desligue o DHCP do roteador ou servidor atual.", addBtn("Nova faixa", () => scopeForm()))));
   });
 }
 function devices(body, ctx) {

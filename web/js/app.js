@@ -2,6 +2,7 @@ import { h, mount, icon, iconBtn, btn, helm, dialog, note, toast, tag, table, sk
 import { api } from "./api.js";
 import { S, on, emit, now, loadConfig, setStatus, discard, apply, confirm, rollback, changes, settled } from "./state.js";
 import { plural } from "./format.js";
+import { pauseBand } from "./pause.js";
 import { loginPage } from "./pages/login.js";
 
 // One row per screen. A new screen is one row here and one file in pages/.
@@ -138,7 +139,7 @@ async function openPanel() {
   try { await loadConfig(); } catch (e) { if (S.session?.user) mount(root, h("main", failed(e, openPanel))); return; }
   main = h("main", { id: "conteudo", tabindex: "-1" }); bar = h("div");
   mount(root, h("a.skip", { href: "#conteudo", onclick: (e) => { e.preventDefault(); main.focus(); } }, "Ir para o conteúdo"),
-    h("header.top", brand(), iconBtn("menu", "Abrir menu", openDrawer)), h("div.shell", h("aside.side"), main), bar);
+    h("header.top", brand(), iconBtn("menu", "Abrir menu", openDrawer)), h("div.shell", h("aside.side"), h("div.work", pauseBand(signal), main)), bar);
   on("draft", drawBar, signal); drawBar();
   addEventListener("hashchange", route, { signal });
   addEventListener("beforeunload", (e) => { if (!S.pending && changes().length) e.preventDefault(); }, { signal });

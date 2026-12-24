@@ -1,7 +1,7 @@
 // S12
 import { h, mount, head, table, tag, tabs, sheet, empty, panel, load, btn, iconBtn, note, kv, ask, busy, toast, form, dialog, icon } from "../ui.js";
-import { api } from "../api.js";
-import { S, edit, send, canEdit, changes, loadConfig, ifOpts } from "../state.js";
+import { api, download } from "../api.js";
+import { S, on, edit, send, canEdit, changes, loadConfig, ifOpts } from "../state.js";
 import { addBtn, tryEdit } from "../crud.js";
 import { V, dateTime } from "../format.js";
 import { settings } from "./dns.js";
@@ -17,11 +17,27 @@ export default function (root, ctx) {
 function general(body, ctx) {
   const zones = Intl.supportedValuesOf("timeZone").filter((z) => z.startsWith("America/")); const tz = S.draft.system.timezone; if (!zones.includes(tz)) zones.unshift(tz);
   const keys = ["site_name", "office_class", "timezone", "web_port", "web_interfaces", "ssh_port", "log_retention_days", "metrics_retention_days", "audit_retention_days", "syslog_remote"];
+  const machine = S.session.role === "admin" && power(ctx);
   ctx.draw(() => mount(body, settings("Geral", null, [{ k: "site_name", label: "Nome do cartório", len: 80 }, { k: "office_class", label: "Classe do cartório no CNJ", type: "select", opts: [[null, "Não informar"], [1, "Classe 1"], [2, "Classe 2"], [3, "Classe 3"]], help: "Só muda as recomendações que o painel mostra." }, { k: "timezone", label: "Fuso horário", type: "select", opts: zones.map((z) => [z, z.replace("America/", "").replace("Sao_Paulo", "São Paulo (Brasília)").replace(/_/g, " ").replace(/\//g, ", ")]) },
     { k: "web_interfaces", label: "Abrir o painel a partir de", type: "checks", opts: ifOpts(), help: "Nenhuma marcada: rede interna e SYNC. Evite liberar pela internet, prefira a VPN." }, { k: "log_retention_days", label: "Guardar registros por (dias)", type: "number", min: 1, max: 3650, req: true }, { k: "metrics_retention_days", label: "Guardar métricas por (dias)", type: "number", min: 1, max: 3650, req: true },
     { k: "audit_retention_days", label: "Guardar a auditoria por (dias)", type: "number", min: 30, max: 3650, req: true, help: "Quem alterou a configuração, quem entrou no painel e quem abriu relatórios." },
     { k: "web_port", label: "Porta do painel", type: "number", min: 1, max: 65535, req: true, more: true }, { k: "ssh_port", label: "Porta do SSH", type: "number", min: 1, max: 65535, req: true, more: true, help: "Precisa ser a mesma configurada no Debian." },
-    { k: "syslog_remote", label: "Enviar registros para outro servidor", nul: true, ph: "192.168.0.10:514", more: true, check: (v) => { const [ip, p, x] = v.split(":"); return x === undefined && !V.ip4(ip) && p && !V.port(p) ? null : "Use IP e porta, como 192.168.0.10:514."; } }], () => S.draft.system, (c, v) => { for (const k of keys) c.system[k] = v[k]; })));
+    { k: "syslog_remote", label: "Enviar registros para outro servidor", nul: true, ph: "192.168.0.10:514", more: true, check: (v) => { const [ip, p, x] = v.split(":"); return x === undefined && !V.ip4(ip) && p && !V.port(p) ? null : "Use IP e porta, como 192.168.0.10:514."; } }], () => S.draft.system, (c, v) => { for (const k of keys) c.system[k] = v[k]; }), machine));
+}
+/** Restart or power off the firewall that serves this page. The server refuses it too, for the same reasons. */
+function power(ctx) {
+  const el = h("div"); let sent = null, last;
+  const paint = () => {
+    const s = S.status; if (sent && s && (s.node !== sent.node || s.uptime_s < sent.uptime_s)) sent = null;
+    const down = s?.peer && !s.peer.reachable, wait = S.pending ? "Confirme ou desfaça antes a alteração em teste." : s?.peer && !down && !s.peer.in_sync ? "Os dois firewalls ainda estão com configurações diferentes. Espere sincronizar." : null;
+    const key = [s?.name, down, wait, sent?.action].join(); if (key === last) return; last = key;
+    const run = (action, title, text) => sheet(title, [{ k: "confirm", label: `Digite ${s.name} para confirmar`, req: true, check: (v) => (v === s.name ? null : `Digite exatamente ${s.name}.`) }], {}, async (v) => { await api("system/power", { action, confirm: v.confirm }); sent = { action, node: s.node, uptime_s: S.status.uptime_s }; paint(); },
+      { label: title, waiting: s.ha_role === "master" && s.peer ? `Passando o serviço para ${s.peer.name}. Pode levar 20 segundos.` : "Enviando o pedido…", intro: note("warn", h("p", s.peer ? `${s.peer.name} assume a rede enquanto isso. As conexões abertas continuam.` : "A rede inteira fica sem internet enquanto este firewall estiver parado."), text && h("p", text)) });
+    mount(el, panel("Reiniciar ou desligar", h("div.stack.tight", sent && note("warn", sent.action === "restart" ? `${s.name} está reiniciando. Esta página volta sozinha em alguns minutos.` : `${s.name} está desligando.`),
+      down && note("bad", h("strong", `${s.peer.name} está fora do ar`), h("p", "Se este firewall parar agora, a rede fica sem nenhum. Por isso o ARGOS recusa reiniciar ou desligar por aqui. Se for mesmo preciso, use o console: teclado e monitor ligados neste equipamento.")), wait && note("warn", wait),
+      h("div.row", btn("Reiniciar", () => run("restart", "Reiniciar"), { ic: "refresh", k: "restart", disabled: !s || !!sent || down || !!wait }), btn("Desligar", () => run("poweroff", "Desligar", "Para ligar de novo, alguém precisa apertar o botão do equipamento."), { kind: "danger", k: "poweroff", disabled: !s || !!sent || down || !!wait }))), { sub: s && `Vale só para ${s.name}, o firewall que mostra esta página.` }));
+  };
+  on("status", paint, ctx.signal); on("draft", paint, ctx.signal); paint(); return el;
 }
 
 // ---------- users ----------
@@ -99,12 +115,6 @@ function revisions(body, ctx) {
 }
 
 // ---------- tools ----------
-/** POST that answers with a file; saves it with the given name. */
-async function download(path, body, name) {
-  const r = await fetch("/api/" + path, { method: "POST", credentials: "same-origin", headers: { "Content-Type": "application/json", "X-Argos": "1" }, body: JSON.stringify(body) }).catch(() => null);
-  if (!r?.ok) throw new Error((await r?.json().catch(() => null))?.error?.message || "O ARGOS não respondeu. Tente de novo.");
-  const url = URL.createObjectURL(await r.blob()); h("a", { href: url, download: name }).click(); setTimeout(() => URL.revokeObjectURL(url), 10000);
-}
 const isHost = (v) => (!V.ip(v) || !V.domain(v) ? null : "Informe um IP ou um nome, sem espaços.");
 const TOOLS = {
   ping: ["Ping", "8.8.8.8"], traceroute: ["Caminho até o destino", "exemplo.com.br"], dns: ["Resolver nome", "exemplo.com.br"], port: ["Testar porta", "192.168.0.10"], connections: ["Conexões abertas", "192.168.0.104"], wol: ["Ligar computador"], capture: ["Capturar tráfego"],

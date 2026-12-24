@@ -210,17 +210,17 @@ export function form(fields, value) {
   };
 }
 
-/** Side sheet with a form. save(values) may throw; the message is shown in the sheet. */
-export function sheet(title, fields, value, save, { label = "Salvar", intro, danger } = {}) {
-  const f = form(fields, value);
+/** Side sheet with a form. save(values) may throw; the message is shown in the sheet. waiting: what to say while a slow save runs. */
+export function sheet(title, fields, value, save, { label = "Salvar", intro, danger, waiting } = {}) {
+  const f = form(fields, value), wait = h("p.muted", { role: "status" });
   const ok = btn(label, () => f.el.requestSubmit(), { kind: "primary" });
-  const d = dialog("sheet", title, [intro, f.el], [danger && btn(danger.label, () => { d.close(); danger.run(); }, { kind: "ghost", ic: "trash", style: { marginRight: "auto" } }), btn("Cancelar", () => d.close()), ok]);
+  const d = dialog("sheet", title, [intro, f.el, wait], [danger && btn(danger.label, () => { d.close(); danger.run(); }, { kind: "ghost", ic: "trash", style: { marginRight: "auto" } }), btn("Cancelar", () => d.close()), ok]);
   f.el.addEventListener("submit", async (e) => {
     e.preventDefault();
     if (ok.disabled) return;
     const v = f.read(); if (!v) return;
-    ok.disabled = true; ok.setAttribute("aria-busy", "true");
-    try { await save(v); d.close(); } catch (err) { f.fail(err); } finally { ok.disabled = false; ok.removeAttribute("aria-busy"); }
+    ok.disabled = true; ok.setAttribute("aria-busy", "true"); mount(wait, waiting);
+    try { await save(v); d.close(); } catch (err) { f.fail(err); } finally { mount(wait); ok.disabled = false; ok.removeAttribute("aria-busy"); }
   });
   (f.el.querySelector(".field:not([hidden]) :is(input,select,textarea)"))?.focus();
   return d;
