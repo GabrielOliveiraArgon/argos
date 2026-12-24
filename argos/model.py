@@ -24,6 +24,7 @@ VPN_ID = r"^[a-z0-9]{1,10}\Z"                     # becomes a device name
 KEY32 = r"^[A-Za-z0-9+/]{43}=\Z"                  # WireGuard keys
 PEM = r"^(-----BEGIN [A-Z0-9 ]+-----\n[A-Za-z0-9+/=\n]+-----END [A-Z0-9 ]+-----\n?)+\Z"
 OVPN_KEY = r"^-----BEGIN OpenVPN Static key V1-----\n[0-9a-f\n]+-----END OpenVPN Static key V1-----\n?\Z"
+MAC = r"^([0-9a-fA-F]{2}:){5}[0-9a-fA-F]{2}\Z"
 HOST = re.compile(r"^([A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?\.)*[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?\Z")
 ID = r"^[a-z0-9][a-z0-9_]{0,30}\Z"
 IFNAME = r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,14}\Z"
@@ -147,6 +148,18 @@ class Interface(Item):
     vlan_parent: Optional[str] = Field(None, regex=IFNAME)
     vlan_id: Optional[int] = Field(None, ge=1, le=4094)
     mtu: Optional[int] = Field(None, ge=1280, le=9216)
+    mac_address: Dict[NodeId, str] = {}              # node -> MAC to use instead of the card's own; never the same on both
+    bond_mode: Literal["active-backup", "802.3ad", "balance-xor"] = "active-backup"   # the last two need the switch set up for it
+
+    @validator("mac_address")
+    def _mac(cls, v):
+        for x in v.values():
+            if not re.match(MAC, x) or int(x[:2], 16) & 1 or not int(x.replace(":", ""), 16):
+                raise ValueError("invalid MAC")
+        v = {n: x.lower() for n, x in v.items()}
+        if len(set(v.values())) != len(v):
+            raise ValueError("the two firewalls cannot use the same MAC address")
+        return v
 
     @validator("addresses")
     def _addr(cls, v):
@@ -160,6 +173,10 @@ class Interface(Item):
             raise ValueError("pppoe needs a user and an id of up to 11 characters")
         if (v["kind"] == "port") != (not v["members"]):
             raise ValueError("members are for bridge and bond, which need at least one")
+        if v["bond_mode"] != "active-backup" and v["kind"] != "bond":
+            raise ValueError("bond_mode is for bonds")
+        if v["mac_address"] and v["vlan_parent"]:
+            raise ValueError("a VLAN uses the MAC address of its card")
         return v
 
     @validator("members", each_item=True)
@@ -207,15 +224,19 @@ class StaticRoute(Item):
 
 # ---------- firewall ----------
 class Alias(Item):
-    # country: ISO codes. url: address lists fetched by the feeds module. Both match as addresses.
-    kind: Literal["address", "port", "country", "url"]
+    # country: ISO codes. url: address lists fetched by the feeds module. host: names it keeps resolving, addresses
+    # may be mixed in. The three match as addresses.
+    kind: Literal["address", "port", "country", "url", "host"]
     values: List[str] = Field([], max_items=20000)
     update_hours: int = Field(24, ge=1, le=720)      # url and country
 
     @root_validator(skip_on_failure=True)
     def _values(cls, v):
-        f = {"address": norm_net, "port": norm_port, "country": norm_country, "url": norm_url}[v["kind"]]
+        f = {"address": norm_net, "port": norm_port, "country": norm_country, "url": norm_url,
+             "host": lambda x: norm_net(x) if ADDRESS.match(str(x).strip()) else norm_domain(x)}[v["kind"]]
         v["values"] = sorted({f(x) for x in v["values"]})
+        if v["kind"] == "host" and (len(v["values"]) > 500 or any(x.startswith("*.") for x in v["values"])):
+            raise ValueError("up to 500 names, and no wildcards")
         return v
 
 
@@ -341,17 +362,27 @@ class Blocklist(Item):
 
 class DnsRecord(Item):
     name: str
-    type: Literal["A", "AAAA", "CNAME"] = "A"
-    value: str
+    type: Literal["A", "AAAA", "CNAME", "TXT", "MX", "SRV"] = "A"
+    value: str                                       # MX and SRV: the server's name. TXT: printable ASCII without " or backslash
     wildcard: bool = False                           # also every subdomain
+    priority: int = Field(10, ge=0, le=65535)        # MX and SRV
+    weight: int = Field(0, ge=0, le=65535)           # SRV
+    port: Optional[int] = Field(None, ge=1, le=65535)    # SRV
 
     @root_validator(skip_on_failure=True)
     def _v(cls, v):
         v["name"] = norm_domain(v["name"])
         if v["name"].startswith("*."):
             raise ValueError("wildcards are not allowed here")
-        if v["type"] == "CNAME":
+        if (v["type"] == "SRV") != (v["port"] is not None):
+            raise ValueError("an SRV record needs a port, and only it has one")
+        if v["type"] in ("CNAME", "MX", "SRV"):
             v["value"] = norm_domain(v["value"])
+            if v["value"].startswith("*."):
+                raise ValueError("wildcards are not allowed here")
+        elif v["type"] == "TXT":
+            if not re.match(r"^[ !#-\[\]-~]{1,255}\Z", v["value"]):
+                raise ValueError("invalid text record")
         else:
             v["value"] = (ip4 if v["type"] == "A" else ip6)(v["value"])
         return v
@@ -411,9 +442,16 @@ class Dns(M):
     policies: List[DnsPolicy] = [DnsPolicy(id="default", name="Todos")]
     records: List[DnsRecord] = []
     log_queries: bool = True
+    rebind_protection: bool = True                   # drop inside addresses from the answers of outside servers
+    rebind_exceptions: List[str] = Field([], max_items=1000)  # domains that may give them, besides the ones Dns.may_be_inside() adds
     list_update_hours: int = Field(24, ge=1, le=720)
 
-    @validator("danger_domains", each_item=True)
+    def may_be_inside(self) -> List[str]:
+        """Domains whose answers may be inside addresses: the exceptions, and names the office itself trusted."""
+        return sorted({*self.rebind_exceptions, *(z.domain for z in self.forward_zones if z.enabled),
+                       *(d for p in self.policies if p.enabled for d in p.allowed_domains)})
+
+    @validator("danger_domains", "rebind_exceptions", each_item=True)
     def _dd(cls, v):
         return norm_domain(v[2:] if v.startswith("*.") else v)
 
@@ -434,13 +472,29 @@ class Dns(M):
 
 # ---------- DHCP ----------
 class DhcpReservation(Item):
-    mac: str = Field(..., regex=r"^([0-9a-fA-F]{2}:){5}[0-9a-fA-F]{2}\Z")
+    mac: str = Field(..., regex=MAC)
     address: str
     hostname: str = Field("", regex=r"^([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)?\Z")
 
     @validator("address")
     def _a(cls, v):
         return ip4(v)
+
+
+class DhcpOption(M):
+    code: int = Field(..., ge=2, le=254)
+    kind: Literal["text", "ip", "number"] = "text"   # ip: one or more, separated by commas
+    value: str = Field(..., max_length=255)
+
+    @root_validator(skip_on_failure=True)
+    def _v(cls, v):
+        if v["code"] in (3, 6, 12, 15, 28, *range(50, 60), 61, 81, 82):
+            raise ValueError(f"DHCP option {v['code']} is set by ARGOS")
+        if v["kind"] == "ip":
+            v["value"] = ",".join(ip4(x) for x in v["value"].split(","))
+        elif not re.match(r"^\d{1,10}\Z" if v["kind"] == "number" else r"^[ !#-+\--\[\]-~]+\Z", v["value"]):
+            raise ValueError("invalid DHCP option")      # text: printable, no comma, quote or backslash
+        return v
 
 
 class DhcpScope(Item):
@@ -453,8 +507,21 @@ class DhcpScope(Item):
     domain: str = "lan"
     lease_minutes: int = Field(720, ge=2, le=43200)
     reservations: List[DhcpReservation] = []
+    options: List[DhcpOption] = Field([], max_items=50)  # IP phones and such
+    boot_server: Optional[str] = None                # network boot: the TFTP server
+    boot_file: str = Field("", max_length=128, regex=r"^[A-Za-z0-9._/-]*\Z")
+    boot_file_uefi: str = Field("", max_length=128, regex=r"^[A-Za-z0-9._/-]*\Z")   # empty: the same file
 
-    @validator("range_start", "range_end", "netmask", "router")
+    @root_validator(skip_on_failure=True)
+    def _o(cls, v):
+        codes = [o.code for o in v["options"]]
+        if len(codes) != len(set(codes)):
+            raise ValueError("a DHCP option is repeated")
+        if (v["boot_server"] is None) != (not v["boot_file"]) or v["boot_file_uefi"] and not v["boot_file"]:
+            raise ValueError("network boot needs the server and the file")
+        return v
+
+    @validator("range_start", "range_end", "netmask", "router", "boot_server")
     def _a(cls, v):
         return v if v is None else ip4(v)
 
@@ -709,7 +776,7 @@ class Device(Item):
 
     @validator("macs", each_item=True)
     def _m(cls, v):
-        if not re.fullmatch(r"([0-9a-fA-F]{2}:){5}[0-9a-fA-F]{2}", v) or int(v[:2], 16) & 1:
+        if not re.match(MAC, v) or int(v[:2], 16) & 1:
             raise ValueError("not the MAC of a device")
         return v.lower()
 
@@ -771,7 +838,7 @@ class Portal(M):
 
     @validator("allowed_macs", each_item=True)
     def _m(cls, v):
-        if not re.match(r"^([0-9a-fA-F]{2}:){5}[0-9a-fA-F]{2}\Z", v):
+        if not re.match(MAC, v):
             raise ValueError("invalid MAC")
         return v.lower()
 

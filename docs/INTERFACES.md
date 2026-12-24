@@ -241,3 +241,41 @@ Based on the design in the project files (`controle-dispositivos/projeto.md`); t
   `POST /api/backup/restore {file, passphrase}` migrates, validates and goes through a normal apply. Never an unencrypted file with secrets.
 - The daily copy uses the same format with `services.auto_backup_passphrase`. Without a passphrase there is no daily copy, and a warning says so;
   the applied revisions kept by the engine still allow going back.
+
+## Nine functions added after the comparison with the originals
+The fields are in model.py. Everything is off by default, except the rebinding protection. The panel gives each one its screen.
+- **Rebinding protection** (dns; `dns.rebind_protection`, on; `dns.rebind_exceptions`). unbound drops these from the answers of outside
+  servers: 10/8, 172.16/12, 192.168/16, 169.254/16, fc00::/7, fe80::/10 and their IPv4-mapped forms. Not 127/8: mail block lists answer
+  there. Exempt: every domain of `cfg.dns.may_be_inside()` (exceptions, forward zones, names allowed in any group, which the office trusted by
+  hand), and ARGOS's own records, which are local data. Applies to every group, the exempt one too. A name that lost its addresses must not look like
+  a site that is down: the query log shows `status` "blocked" and reason `rebind`, and the panel offers "allow this name to answer with an
+  inside address" there and in Sites e DNS. If unbound cannot tell it, say so before building something bigger.
+- **Pause the filter** (dns). `POST /api/dns/pause {"minutes": 1..1440}` and `DELETE /api/dns/pause`, admin, source "audit"; state in
+  `shared/dns_pause.json` {"until": unix}, applied by both nodes, so it survives a failover and a restart. It covers every group: lists, blocked
+  names, services, safe search and `default_action: deny`. It never lifts the danger lists and `danger_domains`, nor device blocks. For the
+  restricted groups the firewall declares `set dns_paused { type nf_proto; flags timeout; timeout 1d; }`; dns adds `ipv4` and `ipv6`
+  with `timeout <seconds left>s`, so the kernel ends the pause even if the daemon stops. It exists only while there is a locked policy; contents
+  survive a reload of the rules. `GET /api/status` has `dns_paused_until`; the panel shows the time left everywhere, with "resume now".
+- **TXT, MX and SRV records** (dns): `DnsRecord.type`, `priority`, `weight`, `port`. Several records may share a name. `wildcard` works as for the others.
+- **DHCP options and network boot** (dhcp): `DhcpScope.options` (codes ARGOS already sets are refused), `boot_server`, `boot_file`,
+  `boot_file_uefi` (chosen by option 93; empty means the same file). `kind` says how dnsmasq must write the value; text always between quotes.
+- **Alias by name** (feeds): kind `host`, names and addresses mixed. Same sets, `ready_<id>` and `feeds/<id>.nft` as the url kind. feeds resolves
+  A and AAAA through ARGOS's own resolver (the system's when `dns.enabled` is false) every 5 minutes, both nodes. An address stays for
+  1 hour after it was last seen, because big sites rotate. A name that does not resolve keeps its last addresses, with a warning; `update_hours` is not
+  used. `ready_<id>` is filled once every name has resolved or has a kept copy.
+- **MAC address** (network): `interface.mac_address[node]`, for cards, bridges and bonds, never a VLAN. An empty entry gives the card its own MAC back,
+  without a restart. Each firewall has its own, so a provider that accepts a single MAC only works with one of the two: the panel says it.
+- **Bond modes** (network): `bond_mode` "802.3ad" (LACP) and "balance-xor", hash by layer 3+4. Changing the mode recreates the device, so it goes
+  through the 60 s confirmation like any change. A port the switch did not accept into the group is a warning.
+- **Restart and power off** (core). `POST /api/system/power {"action": "restart"|"poweroff", "confirm": "<name of this firewall>"}`, admin, source
+  "audit", only for the node that serves the panel. In a pair: refused with 409 `peer_not_ready` unless the peer is reachable, in sync,
+  not in "fault" and not `leaving`; the message points to the console, because the panel never takes down the last one. `me()` in sync.py gains `leaving`:
+  the node sets its own first, then asks the peer again over the signed channel, so two requests at the same moment refuse each other instead of both going down.
+  A MASTER hands the role over (as /api/ha/role release does) and waits until the peer is MASTER, up to 15 s, else gives up and takes it back.
+  Also refused while an update, a package job or an unconfirmed change is running. The answer goes out before the machine stops. `leaving` clears at boot.
+- **Export records** (logs). `GET /api/logs/{kind}/export`, same filters and same privacy rules as `GET /api/logs/{kind}`, plus `since` and `until`
+  (unix). CSV in UTF-8 with BOM, `;` between columns, local time, newest first, streamed, up to 200,000 rows, saying in the last line when it was cut.
+  A cell that starts with = + - @ tab or CR gets a leading apostrophe (spreadsheets run formulas). The export is recorded with source "audit".
+- **pfSense import**: carry `spoofmac` (node a only), LAGG `lacp` and `loadbalance`, DHCP `numberoptions`, `nextserver` and `filename*`, MX host entries where they
+  exist, names inside host aliases (kind `host`), and `private-domain` lines of the resolver's custom options as `rebind_exceptions`. pfSense with the
+  rebinding check turned off: keep ours on and say it in the notes.

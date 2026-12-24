@@ -21,7 +21,7 @@ from ..model import Alias, Config, Endpoint, OneToOneNat, PortForward, Rule, Sch
 log = logging.getLogger("argos.firewall")
 PATH = str(RENDERED / "argos.nft")
 FEEDS = RENDERED / "feeds"
-FED = ("country", "url")                                 # aliases filled by the feeds module
+FED = ("country", "url", "host")                                 # aliases filled by the feeds module
 LOG_GROUP = 5
 FAMILIES = {4: ("ipv4", "ip"), 6: ("ipv6", "ip6")}
 ACTIONS = {"allow": "accept", "drop": "drop"}
@@ -387,7 +387,8 @@ class _Ruleset:
                     rules.append(f"{key} @{name} update @{name} {{ {key} }} return")
                 rules.append(f"counter name r_not_resolved {_log('not_resolved', 'reject')} reject with icmpx admin-prohibited")
                 out.append((f"lock_{id_}", rules))
-            out.append(("dns_lock", per_group("goto lock_{0.policy.id}")))
+            # The dns module puts both families here, with a timeout, while the filter is paused.
+            out.append(("dns_lock", ["meta nfproto @dns_paused return"] + per_group("goto lock_{0.policy.id}")))
         return out
 
     @staticmethod
@@ -570,6 +571,8 @@ class _Ruleset:
         for x in self.locked.values():
             out += [f"set {name} {{ type {FAMILIES[v][0]}_addr; flags dynamic,timeout; timeout 1h; size 65535; }}"
                     for v, name in ((4, x.set4), (6, x.set6))]
+        if self.locked:
+            out.append("set dns_paused { type nf_proto; flags timeout; timeout 1d; }")
         return out + [f"set pd6_{i} {{ type ipv6_addr; flags interval; }}" for i in self.auto6]
 
     @staticmethod
@@ -678,7 +681,7 @@ class FirewallModule:
         # Loading again would zero the counters, so skip it when nothing changed.
         if PATH in changed or _nft("list", "table", "inet", "argos").returncode:
             sets = [f"pd6_{i.id}" for i in cfg.by_role("wan") if i.ipv6 == "auto"]
-            sets += [s for x in locked_policies(cfg.dns) for s in (x.set4, x.set6)]
+            sets += [s for x in locked_policies(cfg.dns) for s in (x.set4, x.set6)] + ["dns_paused"]
             kept = "".join(map(_live, sets))
             # One transaction, so the sets are never seen empty. Their content must not stop the rules from loading.
             r = _nft("-f", "-", text=f'include "{PATH}"\n{kept}') if kept else None

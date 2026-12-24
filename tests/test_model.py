@@ -274,3 +274,47 @@ def test_radius_interfaces_and_ospf_password():
             ports(interfaces=[bad])
     with pytest.raises(ValueError):
         Config(routing=dict(frr=dict(ospf_password="x" * 17)))
+
+
+def test_functions_of_the_originals_added_last():
+    """Nine additions: what is accepted, what is refused, and nothing changes for who does not use them."""
+    def iface(**more):
+        return Config(interfaces=[dict(id="wan1", device="wan0", role="wan", **more)]).interfaces[0]
+    assert iface(mac_address={"a": "02:00:00:00:00:AA"}).mac_address == {"a": "02:00:00:00:00:aa"}
+    assert iface(kind="bond", members=["e1", "e2"], bond_mode="802.3ad").bond_mode == "802.3ad"
+    for bad in (dict(mac_address={"a": "01:00:00:00:00:01"}), dict(mac_address={"a": "00:00:00:00:00:00"}), dict(bond_mode="802.3ad"),
+                dict(mac_address={"a": "02:00:00:00:00:01", "b": "02:00:00:00:00:01"}),
+                dict(vlan_parent="e1", vlan_id=5, mac_address={"a": "02:00:00:00:00:01"})):
+        with pytest.raises(ValueError):
+            iface(**bad)
+
+    def alias(*values):
+        return Config(firewall=dict(aliases=[dict(id="x", kind="host", values=list(values))])).firewall.aliases[0].values
+    assert alias("Www.Exemplo.com.br.", "10.0.0.1/8", "exemplo.org") == ["10.0.0.0/8", "exemplo.org", "www.exemplo.com.br"]
+    for bad in (["*.exemplo.org"], ["a b"], ["1.2.3.4 }"], [f"h{i}.org" for i in range(501)]):
+        with pytest.raises(ValueError):
+            alias(*bad)
+
+    def record(**r):
+        return Config(dns=dict(records=[dict(id="r", name="exemplo.org", **r)])).dns.records[0]
+    assert record(type="MX", value="Mail.exemplo.org").priority == 10
+    assert record(type="SRV", value="sip.exemplo.org", port=5060).port == 5060
+    assert record(type="TXT", value="v=spf1 -all").value == "v=spf1 -all"
+    for bad in (dict(type="TXT", value='a"b'), dict(type="TXT", value="a\nb"), dict(type="TXT", value="x" * 256), dict(type="SRV", value="a.org"),
+                dict(type="MX", value="*.a.org"), dict(type="A", value="1.1.1.1", port=5)):
+        with pytest.raises(ValueError):
+            record(**bad)
+
+    def scope(**s):
+        return Config(interfaces=[dict(id="lan", device="e0", role="lan")], dhcp=[dict(id="lan", interface="lan", range_start="10.0.0.5", range_end="10.0.0.9", **s)]).dhcp[0]
+    assert scope(options=[dict(code=150, kind="ip", value="10.0.0.2, 10.0.0.3")]).options[0].value == "10.0.0.2,10.0.0.3"
+    assert scope(boot_server="10.0.0.2", boot_file="pxelinux.0", boot_file_uefi="efi/boot.efi").boot_file_uefi
+    for bad in (dict(options=[dict(code=3, value="x")]), dict(options=[dict(code=66, value="a,b")]), dict(options=[dict(code=66, value="a\nb")]),
+                dict(options=[dict(code=66, value="a")] * 2), dict(boot_file="x"), dict(boot_server="10.0.0.2"),
+                dict(boot_server="10.0.0.2", boot_file="a b")):
+        with pytest.raises(ValueError):
+            scope(**bad)
+    dns = Config(dns=dict(rebind_exceptions=["Vpn.exemplo.org"], forward_zones=[dict(id="z", domain="ad.local", servers=["10.0.0.4"])],
+                          policies=[dict(id="default", name="Todos", allowed_domains=["*.gov.br"])])).dns
+    assert dns.rebind_protection and dns.may_be_inside() == ["ad.local", "gov.br", "vpn.exemplo.org"]
+    assert Config().document() == {"schema_version": 1}

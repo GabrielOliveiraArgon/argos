@@ -172,6 +172,16 @@ _MODEL = [(re.compile(a), b) for a, b in (
     (r"two networks take the same part of the IPv6 prefix", "duas redes usam a mesma parte do prefixo IPv6"),
     (r"automatic IPv6 is for WAN links, and its prefix for LAN and OPT networks", "o IPv6 automático é para links de internet, e o prefixo dele para as redes LAN e OPT"),
     (r"duplicate username", "nome de usuário repetido"),
+    (r"the two firewalls cannot use the same MAC address", "os dois firewalls não podem usar o mesmo endereço MAC"),
+    (r"bond_mode is for bonds", "o modo de agregação só vale para uma agregação de placas (bond)"),
+    (r"a VLAN uses the MAC address of its card", "a VLAN usa o endereço MAC da placa dela"),
+    (r"up to 500 names, and no wildcards", "use até 500 nomes, sem curinga"),
+    (r"an SRV record needs a port, and only it has one", "o registro SRV precisa de uma porta, e só ele tem porta"),
+    (r"invalid text record", "texto do registro inválido: use até 255 caracteres, sem acento, aspas ou barra invertida"),
+    (r"DHCP option (\S+) is set by ARGOS", r"a opção \1 do DHCP já é preenchida pelo ARGOS"),
+    (r"invalid DHCP option", "opção de DHCP inválida: texto sem acento, vírgula, aspas ou barra invertida; ou só números"),
+    (r"a DHCP option is repeated", "há uma opção de DHCP repetida"),
+    (r"network boot needs the server and the file", "o boot pela rede precisa do servidor e do arquivo"),
 )]
 
 
