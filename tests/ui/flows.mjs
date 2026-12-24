@@ -12,6 +12,7 @@ await run("flows", Number(process.argv[2] || 8105), async (p, t) => {
     await p.fill("Senha", "argos-demo-1"); await p.key("Enter"); await p.see("Código do aplicativo");
     await p.fill("Código do aplicativo", "123456"); await p.key("Enter"); await p.see("Tudo em ordem");
   });
+  await t.login();   // the half that skips the test above needs it too
   await t.test("F01 block a port, apply and confirm", async () => {
     const told = () => p.eval(() => [...document.querySelectorAll("dialog p")].some((e) => e.checkVisibility() && e.textContent.startsWith("Vale para conexões novas")));
     await t.open("regras"); await p.click("Nova regra"); await p.see("Bloquear descarta"); must(!(await told()), "told on an allow rule"); await p.click("Bloquear", "dialog"); must(await told(), "not told on a block rule"); await p.click("Cancelar", "dialog"); await p.until(() => !document.querySelector("dialog"));

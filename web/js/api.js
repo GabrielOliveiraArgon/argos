@@ -21,3 +21,9 @@ export async function api(path, body, { method, headers } = {}) {
   throw err;
 }
 export const qs = (o) => { const p = new URLSearchParams(Object.entries(o).filter(([, v]) => v != null && v !== "")); return p.size ? `?${p}` : ""; };
+/** Save the file a route answers with. With a body it is a POST. */
+export async function download(path, body, name) {
+  const r = await fetch("/api/" + path, { credentials: "same-origin", ...(body && { method: "POST", headers: { "Content-Type": "application/json", "X-Argos": "1" }, body: JSON.stringify(body) }) }).catch(() => null);
+  if (!r?.ok) throw new Error((await r?.json().catch(() => null))?.error?.message || "O ARGOS não respondeu. Tente de novo.");
+  const url = URL.createObjectURL(await r.blob()); Object.assign(document.createElement("a"), { href: url, download: name }).click(); setTimeout(() => URL.revokeObjectURL(url), 10000);
+}

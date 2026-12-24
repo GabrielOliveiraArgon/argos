@@ -3,6 +3,7 @@ import { h, mount, helm, laurel, icon, tag, panel, bars, load, empty, skeleton, 
 import { api } from "../api.js";
 import { S, on, seesClients, ifName, gwName, now } from "../state.js";
 import { bps, compact, duration, ms, num, pct, plural, stamp } from "../format.js";
+import { pauseButton } from "../pause.js";
 import { lineChart, metric, vigil } from "../charts.js";
 
 const LEVEL = { info: ["info", "muted"], warn: ["warn", "warn"], error: ["warn", "bad"], critical: ["warn", "bad"] };
@@ -16,6 +17,7 @@ export function problems(s) {
   if (s.peer && !s.peer.reachable) out.push(["bad", `${s.peer.name || "O outro firewall"} não responde`]);
   else if (s.peer && !s.peer.in_sync && !S.pending) out.push(["warn", "Os dois firewalls estão com configurações diferentes"]);
   for (const [u, st] of Object.entries(s.services || {})) if (st === "failed") out.push(["bad", `O serviço ${u} parou`]);
+  if (s.dns_paused_until > now()) out.push(["warn", "O filtro de sites está pausado"]);
   for (const w of s.warnings || []) out.push(["warn", w]);
   return out;
 }
@@ -28,7 +30,7 @@ export default function (root, ctx) {
   mount(root, h("div.stack", top,
     h("div.cols.wide-l.even", panel("Tráfego na última hora", traffic, { actions: [pickBox] }), panel("Links de internet", links, { sub: "Cada coluna é um minuto. Baixa e vermelha quer dizer sem conexão." })),
     h(seesClients() ? "div.cols.three.even" : "div.cols.even",
-      panel("Sites mais bloqueados", list("blocked", { blocked: true, link: (k) => `#/registros/dns/${encodeURIComponent(k)}` }, "Nada bloqueado nas últimas 24 horas"), { sub: "Últimas 24 horas" }),
+      panel("Sites mais bloqueados", list("blocked", { blocked: true, link: (k) => `#/registros/dns/${encodeURIComponent(k)}` }, "Nada bloqueado nas últimas 24 horas"), { sub: "Últimas 24 horas", actions: [pauseButton(ctx.signal)] }),
       seesClients() && panel("Quem mais consulta", list("clients", { link: (k) => `#/registros/dns/${encodeURIComponent(k)}` }, "Nenhuma consulta nas últimas 24 horas"), { sub: "Últimas 24 horas" }),
       panel("Portas mais atacadas", list("fw_ports", { blocked: true }, "Nenhuma tentativa bloqueada"), { sub: "Conexões recusadas em 24 horas" })),
     h("div.cols.wide-l.even", panel("Acontecimentos recentes", feed, { actions: [h("a", { href: "#/registros/eventos" }, "Ver todos")] }), panel("Saúde do equipamento", health))));

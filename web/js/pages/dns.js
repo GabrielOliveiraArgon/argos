@@ -3,6 +3,7 @@ import { h, mount, head, table, tag, tabs, sheet, empty, panel, form, btn, iconB
 import { api, qs } from "../api.js";
 import { S, edit, canEdit, newId, saveItem } from "../state.js";
 import { actions, addBtn, onOff, tryEdit } from "../crud.js";
+import { pauseButton } from "../pause.js";
 import { V, domainOf, isDomain, dateTime, plural, num } from "../format.js";
 
 const lists = (c) => c.dns.blocklists, recs = (c) => c.dns.records, zones = (c) => c.dns.forward_zones, pols = (c) => c.dns.policies;
@@ -13,11 +14,13 @@ const names = (g) => Object.keys(g.domains);
 /** Broad groups are safe only while everything else is closed: leaving "deny" takes them out. Throws when the catalogue cannot be read. */
 const broad = async (p) => (p.allowed_domains.length ? (await api("dns/profile")).allow.filter((g) => g.strict_only).flatMap(names) : []);
 const leaving = (old, mode) => old?.default_action === "deny" && mode === "allow";
+/** Why a query was answered like that, for people. */
+export const dnsReason = (r) => (r.reason === "rebind" ? "Resposta de fora com endereço da rede interna" : r.reason);
 const setPol = (id, fn) => tryEdit((c) => fn(pols(c).find((p) => p.id === id))).catch(() => {});
 
 export default function (root, ctx) {
   const tab = ctx.params[0] || "", body = h("div.stack"), acts = h("div.row");
-  mount(root, head("Sites e DNS", "O ARGOS responde às consultas de nomes da rede e decide quais sites abrem.", acts), tabs(TABS, "#/sites" + (tab && "/" + tab), "Partes desta tela"), body);
+  mount(root, head("Sites e DNS", "O ARGOS responde às consultas de nomes da rede e decide quais sites abrem.", pauseButton(ctx.signal), acts), tabs(TABS, "#/sites" + (tab && "/" + tab), "Partes desta tela"), body);
   ({ "": sites, cartorio: profile, politicas: policies, listas: blocklists, nomes: localNames, servidor: server }[tab] || sites)(body, ctx, acts);
 }
 
@@ -56,7 +59,7 @@ function sites(body, ctx, acts) {
     e.preventDefault(); const [d, c] = check.querySelectorAll("input"), name = toDomain(d.value);
     if (!isDomain(name) || !name) return mount(result, note("bad", "Informe um domínio, como exemplo.com.br."));
     if (c.value.trim() && V.ip(c.value.trim())) return mount(result, note("bad", V.ip(c.value.trim())));
-    await load(result, () => api("dns/check" + qs({ domain: name, client: c.value.trim() })), (r) => note(r.status === "blocked" ? "warn" : "", h("strong", `${name} está ${r.status === "blocked" ? "bloqueado" : "liberado"}`), h("p", `${r.reason}. Política: ${pols(S.base).find((p) => p.id === r.policy)?.name || r.policy}.`)), ctx.signal);
+    await load(result, () => api("dns/check" + qs({ domain: name, client: c.value.trim() })), (r) => note(r.status === "blocked" ? "warn" : "", h("strong", `${name} está ${r.status === "blocked" ? "bloqueado" : "liberado"}`), h("p", `${dnsReason(r)}. Política: ${pols(S.base).find((p) => p.id === r.policy)?.name || r.policy}.`)), ctx.signal);
   } }, h("div.inline", h("input.input", { placeholder: "exemplo.com.br", "aria-label": "Domínio para testar" }), h("input.input", { placeholder: "IP (opcional)", "aria-label": "IP do computador, opcional" })), h("div", btn("Testar", () => check.requestSubmit(), { ic: "search" })), result);
   const setMode = async (to) => {
     const p = pols(S.draft).find((x) => x.id === policy); let off = [];
@@ -162,12 +165,16 @@ function blocklists(body, ctx) {
 }
 
 // ---------- local names ----------
-const recForm = (x) => sheet(x ? "Editar nome" : "Novo nome local", [{ k: "name", label: "Nome", req: true, map: domainOf, check: V.domain, ph: "servidor.lan" }, { k: "type", label: "Aponta para", type: "seg", opts: [["A", "IPv4"], ["AAAA", "IPv6"], ["CNAME", "Outro nome"]] },
-  { k: "value", label: "Destino", req: true, check: (v, o) => (o.type === "CNAME" ? V.domain(v) : o.type === "A" ? V.ip4(v) : V.ip(v)), ph: "192.168.0.10" }, { k: "wildcard", label: "Valer também para todos os subdomínios", type: "switch" }], x || { type: "A" }, (v) => edit((c) => saveItem(recs(c), { enabled: true, ...x, ...v, id: x?.id || newId("n") })));
+const recForm = (x) => sheet(x ? "Editar nome" : "Novo nome local", [{ k: "name", label: "Nome", req: true, map: domainOf, check: V.domain, ph: "servidor.lan" }, { k: "type", label: "Tipo", type: "seg", opts: [["A", "IPv4"], ["AAAA", "IPv6"], ["CNAME", "Outro nome"], ["TXT", "Texto (TXT)"], ["MX", "E-mail (MX)"], ["SRV", "Serviço (SRV)"]], help: "Um nome pode ter mais de um registro." },
+  { k: "value", label: "Destino", req: true, if: (o) => o.type !== "TXT", check: (v, o) => (o.type === "A" ? V.ip4(v) : o.type === "AAAA" ? V.ip(v) : v.startsWith("*.") ? "Não use asterisco aqui." : V.domain(v)), ph: "192.168.0.10", help: "Um IP ou, em nome, e-mail e serviço, o nome do servidor." },
+  { k: "text", label: "Texto", req: true, len: 255, if: (o) => o.type === "TXT", check: (v) => (/^[ !#-\[\]-~]{1,255}$/.test(v) ? null : "Use só letras sem acento, números e sinais, sem aspas nem barra invertida.") },
+  { k: "port", label: "Porta do serviço", type: "number", min: 1, max: 65535, req: true, if: (o) => o.type === "SRV", off: null },
+  { k: "priority", label: "Prioridade", type: "number", min: 0, max: 65535, req: true, if: (o) => ["MX", "SRV"].includes(o.type), off: 10, help: "O menor número é tentado primeiro." }, { k: "weight", label: "Peso", type: "number", min: 0, max: 65535, req: true, if: (o) => o.type === "SRV", off: 0, help: "Divide o uso entre servidores de mesma prioridade." },
+  { k: "wildcard", label: "Valer também para todos os subdomínios", type: "switch" }], { type: "A", priority: 10, weight: 0, ...x, text: x?.value }, ({ text, ...v }) => edit((c) => saveItem(recs(c), { enabled: true, ...x, ...v, value: v.type === "TXT" ? text : v.value, id: x?.id || newId("n") })));
 const zoneForm = (x) => sheet(x ? "Editar encaminhamento" : "Encaminhar um domínio", [{ k: "domain", label: "Domínio", req: true, map: domainOf, check: V.domain, ph: "empresa.local" }, { k: "servers", label: "Servidores que respondem por ele", type: "list", rows: 2, req: true, check: V.ip, ph: "10.20.0.5" }], x || {}, (v) => edit((c) => saveItem(zones(c), { enabled: true, ...x, ...v, id: x?.id || newId("z") })));
 function localNames(body, ctx) {
   const off = (x) => ({ class: x.enabled ? null : "off" });
-  ctx.draw(() => mount(body, panel("Nomes locais", table([{ label: "", cls: "keep", cell: (r) => onOff(r.name, recs, r) }, { label: "Nome", cell: (r) => h("strong.break", r.wildcard ? `*.${r.name}` : r.name) }, { label: "Destino", cell: (r) => r.value }, { label: "Tipo", cell: (r) => r.type }, { label: "", cls: "act", cell: (r) => actions(r.name, recs, r, recForm) }], recs(S.draft),
+  ctx.draw(() => mount(body, panel("Nomes locais", table([{ label: "", cls: "keep", cell: (r) => onOff(r.name, recs, r) }, { label: "Nome", cell: (r) => h("strong.break", r.wildcard ? `*.${r.name}` : r.name) }, { label: "Destino", full: true, cell: (r) => [h("span.break", r.type === "SRV" ? `${r.value}, porta ${r.port}` : r.value), ["MX", "SRV"].includes(r.type) && h("span.sub", `prioridade ${r.priority}`)] }, { label: "Tipo", cell: (r) => r.type }, { label: "", cls: "act", cell: (r) => actions(r.name, recs, r, recForm) }], recs(S.draft),
     { rowProps: off, empty: empty("Nenhum nome local", "Dê nomes aos servidores e impressoras, para ninguém precisar decorar IPs.", addBtn("Novo nome", () => recForm())) }), { flush: true, sub: "Só existem dentro da rede.", actions: [addBtn("Novo nome", () => recForm(), "primary sm")] }),
   panel("Domínios encaminhados", table([{ label: "", cls: "keep", cell: (r) => onOff(r.domain, zones, r) }, { label: "Domínio", cell: (r) => h("strong", r.domain) }, { label: "Servidores", cell: (r) => r.servers.join(", ") }, { label: "", cls: "act", cell: (r) => actions(r.domain, zones, r, zoneForm) }], zones(S.draft),
     { rowProps: off, empty: h("p.muted", { style: { padding: "0 18px 18px" } }, "Nenhum. Use quando um domínio interno é respondido por outro servidor, como o Active Directory.") }), { flush: true, sub: "Perguntas sobre estes domínios vão para servidores específicos.", actions: [addBtn("Encaminhar", () => zoneForm(), "sm")] })));
@@ -194,5 +201,9 @@ function server(body, ctx) {
     { k: "anonymize_clients", label: "Não guardar qual computador consultou", type: "switch", if: (v) => v.log_queries },
     { k: "block_mode", label: "Resposta para site bloqueado", type: "seg", opts: [["nxdomain", "Site não existe"], ["zero", "Endereço vazio"]], more: true }, { k: "list_update_hours", label: "Atualizar as listas a cada (horas)", type: "number", min: 1, max: 720, req: true, more: true },
     { k: "extra_clients", label: "Outras redes que podem consultar", type: "list", rows: 2, check: V.net, more: true }, { k: "serve_dot", label: "Aceitar consultas por DNS sobre TLS", type: "switch", more: true }, { k: "serve_doh", label: "Aceitar consultas por DNS sobre HTTPS", type: "switch", more: true },
-  ], () => S.draft.dns, (c, v) => { for (const k of keys) if (k in v) c.dns[k] = v[k]; })));
+  ], () => S.draft.dns, (c, v) => { for (const k of keys) if (k in v) c.dns[k] = v[k]; }),
+  settings("Proteção contra endereços internos", "Impede que um site de fora se passe por um equipamento da rede (DNS rebinding).", [
+    { k: "rebind_protection", label: "Recusar resposta de fora com endereço interno", type: "switch", help: "Vale para todos os grupos. Os nomes locais, os domínios encaminhados e os sites liberados não são afetados." },
+    { k: "rebind_exceptions", label: "Domínios que podem responder com endereço interno", type: "list", rows: 3, map: toDomain, check: V.domain, ph: "sistema.exemplo.com.br", if: (v) => v.rebind_protection, help: "Um por linha, valem com os subdomínios. Use para sistemas seus publicados na internet com IP da rede." },
+  ], () => S.draft.dns, (c, v) => Object.assign(c.dns, v))));
 }

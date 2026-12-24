@@ -52,7 +52,8 @@ def demo():
                 {"id": "impressoras", "kind": "address", "values": ["192.168.0.40", "192.168.0.41", "192.168.0.42"], "description": "Impressoras"},
                 {"id": "web", "kind": "port", "values": ["80", "443"], "description": "Navegação"},
                 {"id": "paises", "kind": "country", "values": ["RU", "KP"], "description": "Países bloqueados"},
-                {"id": "abuso", "kind": "url", "values": ["https://listas.example.org/abuso.txt"], "description": "Endereços de abuso"}],
+                {"id": "abuso", "kind": "url", "values": ["https://listas.example.org/abuso.txt"], "description": "Endereços de abuso"},
+                {"id": "sistemas", "kind": "host", "values": ["portal.example.gov", "198.51.100.20"], "description": "Sistemas do trabalho"}],
             "rules": [
                 {"id": "sem_smb", "action": "drop", "interfaces": ["lan"], "out_interfaces": ["wan1", "wan2"], "protocol": "tcp_udp", "destination": {"ports": ["135-139", "445"]}, "log": True, "description": "Compartilhamento do Windows não sai para a internet"},
                 {"id": "sem_smtp", "action": "reject", "interfaces": ["lan"], "protocol": "tcp", "destination": {"ports": ["25"]}, "log": True, "description": "Envio direto de e-mail"},
@@ -74,8 +75,9 @@ def demo():
                 {"id": "servidores", "name": "Servidores", "clients": ["192.168.0.10"], "filtering": False},
                 {"id": "recepcao", "name": "Recepção", "clients": ["192.168.0.64/27"], "default_action": "deny", "blocklists": ["ameacas"], "allowed_domains": ["gov.br", "jus.br", "org.br"]},
                 {"id": "diretoria", "name": "Diretoria", "clients": ["192.168.0.20", "192.168.0.21"], "blocklists": ["ameacas"]}],
-            "records": [{"id": "srv", "name": "servidor.lan", "value": "192.168.0.10"}, {"id": "arq", "name": "arquivos.lan", "type": "CNAME", "value": "servidor.lan"}]},
-        "dhcp": [{"id": "lan", "interface": "lan", "range_start": "192.168.0.100", "range_end": "192.168.0.200", "reservations": [
+            "records": [{"id": "srv", "name": "servidor.lan", "value": "192.168.0.10"}, {"id": "arq", "name": "arquivos.lan", "type": "CNAME", "value": "servidor.lan"},
+                        {"id": "voip", "name": "_sip._tcp.lan", "type": "SRV", "value": "servidor.lan", "port": 5060}]},
+        "dhcp": [{"id": "lan", "interface": "lan", "range_start": "192.168.0.100", "range_end": "192.168.0.200", "options": [{"code": 66, "value": "192.168.0.10"}], "reservations": [
             {"id": "imp1", "mac": "3c:52:82:10:aa:01", "address": "192.168.0.40", "hostname": "impressora-balcao"}]}],
         "ha": {"enabled": True, "sync_interface": "sync", "secret": "x" * 40,
                "nodes": {"a": {"name": "argos-a", "sync_address": "172.31.255.1", "priority": 150}, "b": {"name": "argos-b", "sync_address": "172.31.255.2", "priority": 100}},
@@ -110,7 +112,7 @@ def reset(**mode):
     MODE.clear()
     MODE.update({"setup": False, "slow": 0, "fail": [], "empty": False, "ha_role": "master", "gw1": True, "confirm_s": 60, "login": True, **mode})
     cfg = Config() if MODE["empty"] or MODE["setup"] else demo()
-    for k in ("vouchers", "gone", "paused"):
+    for k in ("vouchers", "gone", "paused", "dns_paused"):
         S.pop(k, None)
     S.update(rev=42, cfg=cfg, prev=None, pending=None, user=None, boot=time.time() - 912345, revs=[
         {"revision": 42, "ts": time.time() - 7200, "user": "admin", "comment": "Bloqueio de jogos"}, {"revision": 41, "ts": time.time() - 90000, "user": "admin", "comment": "Link reserva"},
@@ -415,7 +417,7 @@ def status_doc():
             "interfaces": [{"id": i.id, "device": i.device, "role": i.role, "up": i.id != "wan1" or up, "addresses": i.addresses.get("a", ["198.51.100.77/24"]), "rx_bps": value("if_rx_bps", i.id, t), "tx_bps": value("if_tx_bps", i.id, t)} for i in c.interfaces],
             "cpu_pct": value("cpu_pct", "", t), "mem_pct": 31.4, "disk_pct": 12.8, "conntrack": {"count": int(value("conntrack", "", t)), "max": 262144},
             "dns": {"queries_24h": 0 if MODE["empty"] else 184213, "blocked_24h": 0 if MODE["empty"] else 27114, "domains_blocked": 0 if MODE["empty"] else 412873}, "fw": {"drops_24h": 0 if MODE["empty"] else 9312},
-            "warnings": MODE.get("warnings", [])}
+            "dns_paused_until": S.get("dns_paused"), "warnings": MODE.get("warnings", [])}
 
 
 @app.get("/api/status")
@@ -438,6 +440,8 @@ def nameless(row):
 def dns_row(i, t):
     r = random.Random(i)
     n = r.choice(NAMES)
+    if i % 40 == 5:
+        return {"id": i, "ts": t, "client": "192.168.0.104", "name": "intranet.example.com", "qtype": "A", "status": "blocked", "reason": "rebind", "policy": "default", "ms": 12}
     b = n in ("anuncios.example.org", "apostas.example", "rastreador.example.net")
     return {"id": i, "ts": t, "client": f"192.168.0.{r.randint(100, 118)}", "name": n, "qtype": r.choice(["A", "A", "AAAA", "HTTPS"]), "status": "blocked" if b else r.choice(["allowed", "cached"]),
             "reason": ("Domínio bloqueado na política" if n == "apostas.example" else "Lista: Anúncios e rastreadores") if b else "", "policy": "default", "ms": 0 if b else r.randint(1, 40)}
@@ -479,6 +483,38 @@ def logs(kind: str, q: str = "", status: str = "", client: str = "", rule: str =
     return out
 
 
+@app.get("/api/logs/{kind}/export")
+def logs_export(kind: str, request: Request):
+    MODE["export"] = {"kind": kind, **request.query_params}
+    return Response("\ufeffHorário;Resultado\r\n", media_type="text/csv")
+
+
+@app.post("/api/dns/pause")
+async def dns_pause(request: Request):
+    m = (await request.json()).get("minutes")
+    if not isinstance(m, int) or not 1 <= m <= 1440:
+        return err(422, "Escolha de 1 a 1440 minutos.")
+    S["dns_paused"] = time.time() + m * 60
+    return {"until": S["dns_paused"]}
+
+
+@app.delete("/api/dns/pause")
+def dns_resume():
+    S["dns_paused"] = None
+    return {}
+
+
+@app.post("/api/system/power")
+async def power(request: Request):
+    b = await request.json()
+    if b.get("confirm") != "argos-a":
+        return err(422, "O nome do firewall não confere.")
+    if S["cfg"].ha.enabled and MODE.get("peer_down"):
+        return err(409, "O outro firewall não responde. Use o console deste equipamento.", "peer_not_ready")
+    MODE["power"] = b["action"]
+    return {}
+
+
 @app.get("/api/top/{kind}")
 def top(kind: str, hours: int = 24, limit: int = 6):
     if kind == "clients" and not sees_clients():
@@ -498,12 +534,12 @@ def counters():
 def feeds():
     t = time.time()
     return [{"id": a.id, "entries": 11873 if n else 8421, "updated": t - 7200, "error": "O servidor da lista não respondeu." if a.kind == "url" and a.id not in S.get("fed", {}) else None,
-             "updating": t < S.get("fed", {}).get(a.id, 0)} for n, a in enumerate(x for x in S["cfg"].firewall.aliases if x.kind in ("url", "country"))]
+             "updating": t < S.get("fed", {}).get(a.id, 0)} for n, a in enumerate(x for x in S["cfg"].firewall.aliases if x.kind in ("url", "country", "host"))]
 
 
 @app.post("/api/feeds/{fid}/update")
 def feeds_update(fid: str):
-    if not any(a.id == fid and a.kind in ("url", "country") for a in S["cfg"].firewall.aliases):
+    if not any(a.id == fid and a.kind in ("url", "country", "host") for a in S["cfg"].firewall.aliases):
         return err(404, "Esta lista não existe ou ainda não foi aplicada.", "not_found")
     S.setdefault("fed", {})[fid] = time.time() + 1
     return {}
