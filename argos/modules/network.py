@@ -184,6 +184,13 @@ def _addresses(text):
     return {l[8:] for l in text.splitlines() if l.startswith("Address=")}
 
 
+def _fixed_now():
+    """device -> addresses that did not come from a lease or an announcement"""
+    return {l["ifname"]: {f"{a['local']}/{a['prefixlen']}" for a in l.get("addr_info", [])
+                          if a.get("scope") == "global" and "local" in a and not a.get("dynamic")}
+            for l in json.loads(cmd("ip", "-j", "addr")) if "ifname" in l}
+
+
 class Network:
     name = "network"
 
@@ -191,6 +198,7 @@ class Network:
         self.cfg = None
         self.warnings = []
         self.auto = Auto()
+        self.before = {}                     # device -> fixed addresses it had when ARGOS first took it
 
     def render(self, cfg, node):
         for i in cfg.interfaces:
@@ -263,12 +271,14 @@ class Network:
         if old:
             self._load(set(), {}, old)
         DROPIN.unlink(missing_ok=True)
-        self.cfg = None
+        self.cfg, self.before = None, {}
 
     def _load(self, devices, want, old):
         for name, text in old.items():       # networkd neither changes nor removes a device it created
             if name.endswith(".netdev") and want.get(name) != text:
                 cmd("ip", "link", "del", name[len(PREFIX):-len(".netdev")], check=False)
+        if not old:
+            self.before = _fixed_now()
         released = self._ifupdown(devices)
         NETWORKD.mkdir(parents=True, exist_ok=True)
         for name in set(old) - set(want):
@@ -279,8 +289,9 @@ class Network:
         # KeepConfiguration also keeps our own previous addresses. They go before networkd reloads,
         # because the next owner of the card may put the same address there.
         for name, text in old.items():
-            for a in _addresses(text) - _addresses(want.get(name, "")):
-                cmd("ip", "addr", "del", a, "dev", name[len(PREFIX):-len(".network")], check=False)
+            dev = name[len(PREFIX):-len(".network")]
+            for a in _addresses(text) - _addresses(want.get(name, "")) - (set() if want else self.before.get(dev, set())):
+                cmd("ip", "addr", "del", a, "dev", dev, check=False)
         fresh = not DROPIN.exists() or DROPIN.read_text() != DROPIN_TEXT
         if fresh:
             DROPIN.parent.mkdir(parents=True, exist_ok=True)
@@ -293,15 +304,22 @@ class Network:
             cmd("systemctl", "restart", "systemd-networkd")
         else:
             cmd("networkctl", "reload")
-        # networkd may read the previous owner's file before it hears that we took our address away, and then
-        # believe the card still has it. Asking again, card by card, puts it back.
-        for name in () if want else old:
-            dev = name[len(PREFIX):-len(".network")]
-            if name.endswith(".network") and dev not in released:
-                cmd("networkctl", "reconfigure", dev, check=False)
         for dev in released:
             cmd("ip", "addr", "flush", "dev", dev, "scope", "global", check=False)
             cmd("ifup", dev, check=False)
+        if not want:
+            self._give_back({n[len(PREFIX):-len(".network")] for n in old if n.endswith(".network")} - released)
+
+    def _give_back(self, devices):
+        """The previous addresses return even when no file describes them. networkd may still be letting go
+        of the card, so look for a moment."""
+        want = {(d, a) for d in devices for a in self.before.get(d, ())}
+        for _ in range(6 if want else 0):
+            now = _fixed_now()
+            for dev, a in sorted(want):
+                if a not in now.get(dev, ()):
+                    cmd("ip", "addr", "replace", a, "dev", dev, check=False)
+            time.sleep(0.5)
 
     def _ifupdown(self, devices):
         """Take the devices from Debian's ifupdown; return the ones it gets back."""

@@ -14,8 +14,10 @@ finish() { [ -n "${KEEP:-}" ] || lab down "$LAB"; exit $failed; }
 trap 'failed=1; finish' INT TERM
 lab up "$LAB" fw1 fw2 client isp || { failed=1; finish; }
 P1=2804:14c:aa00:: P2=2804:14c:bb00::
-# VirtualBox's own network announces itself as an IPv6 router on mgmt0, and leads nowhere.
-for v in fw1 fw2 client isp; do on $v 'd=/etc/systemd/network/10-netplan-mgmt0.network.d; mkdir -p $d; printf "[Network]\nIPv6AcceptRA=no\n" > $d/ra.conf
+# VirtualBox's own network announces itself as an IPv6 router on mgmt0, and leads nowhere. The provider hears
+# its own announcements on wan0 and wan1.
+for v in fw1 fw2 client isp; do on $v 'c=mgmt0; [ $(hostname) = isp ] && c="mgmt0 wan0 wan1"
+  for i in $c; do d=/etc/systemd/network/10-netplan-$i.network.d; mkdir -p $d; printf "[Network]\nIPv6AcceptRA=no\n" > $d/ra.conf; done
   networkctl reload; for i in $(seq 40); do ip -6 route show default | grep -q mgmt0 || exit 0; ip -6 route del default dev mgmt0; sleep .25; done; exit 1'; check "$v: no router from the lab itself" $?; done
 for v in fw1 fw2 isp; do on $v 'mkdir -p /opt/argos-test'; lab push "$LAB" $v argos/ /opt/argos-test/argos/; done
 lab push "$LAB" isp tests/provider6.py /root/provider6.py
@@ -87,8 +89,14 @@ on fw1 'echo master > /run/role'
 until_ok 20 fw1 "ip -6 addr show dev lan0 | grep -q '${P1}1/64'"; check "active node holds the inside address" $?
 on fw1 "ip -6 route show type unreachable | grep -q '^unreachable $P1/56' && nft list set inet argos pd6_wan0 | grep -q '$P1/56'"; check "unused part of the prefix is unreachable, firewall knows the prefix" $?
 on fw1 'ip -6 route show default | grep -q "via fe80::1 dev wan0 proto 241" && ! ip -6 route show default | grep -q "proto ra"'; check "default route belongs to wan, none from networkd in the main table" $?
-until_ok 20 client "ip -6 addr show dev lan0 | grep -q ${P1%::}: && ip -6 route show default | grep -q lan0"; check "client got address and router" $?
+until_ok 20 client "ip -6 addr show dev lan0 | grep ${P1%::}: | grep -qv tentative && ip -6 route show default | grep -q lan0"; check "client got address and router" $?
 w=$(seen); [[ "$w" == ${P1%::}:* ]]; check "client leaves with its own address ($w)" $?
+if [[ "$w" != ${P1%::}:* ]]; then       # where does the packet stop?
+  for v in fw1 isp; do on $v 'timeout 8 tcpdump -nli any "ip6 and (tcp port 80 or icmp6)" 2>/dev/null | head -60' | sed "s/^/  $v: /" & done; sleep 3; seen; seen; wait
+  on fw1 'ip -6 rule; ip -6 route show table all | grep -v "^local\|^ff00\|^anycast\|^multicast"; ip -6 neigh; nft list table inet argos' | sed 's/^/  fw1: /'
+  a=$(on client "ip -6 -o addr show dev lan0 | grep -o '${P1%::}:[0-9a-f:]*' | head -1")
+  on isp "ip -6 addr; ip -6 route; ip -6 route get $a; ip -6 neigh; ss -6tnl; journalctl -b -u systemd-networkd -o cat | tail -20" | sed 's/^/  isp: /'
+fi
 
 echo "== link lost"
 until_ok 30 fw1 'ip -6 rule | grep -q ^1102:'; watch /root/g1; lab link "$LAB" fw1 wan0 off; sleep 6
@@ -100,7 +108,7 @@ g=$(gap /root/g1); w=$(seen); [[ "$w" == ${P1%::}:* ]]; check "client leaves wit
 echo "== provider changes the prefix"
 on isp "sed -i 's|$P1|$P2|' /root/p0.json"
 until_ok 50 fw1 "ip -6 addr show dev lan0 | grep -q '${P2}1/64' && ! ip -6 addr show dev lan0 | grep -q '${P1}1/64'"; check "inside address follows at the next renewal" $?
-until_ok 10 client "ip -6 addr show dev lan0 | grep ${P1%::}: | grep -q deprecated && ip -6 addr show dev lan0 | grep ${P2%::}: | grep -qv deprecated"; check "client: old address deprecated, new one in use" $?
+until_ok 10 client "ip -6 addr show dev lan0 | grep ${P1%::}: | grep -q deprecated && ip -6 addr show dev lan0 | grep ${P2%::}: | grep -qv 'deprecated\|tentative'"; check "client: old address deprecated, new one in use" $?
 w=$(seen); [[ "$w" == ${P2%::}:* ]]; check "new connections use the new prefix ($w)" $?
 
 echo "== the pair"
