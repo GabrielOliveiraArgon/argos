@@ -15,6 +15,7 @@ is() { if [[ "$2" == $3 ]]; then ok "$1"; else bad "$1: got '$2', wanted '$3'"; 
 lab up "$N" fw1 client isp || exit 2
 lab ssh "$N" fw1 mkdir -p /opt/argos/argos
 lab push "$N" fw1 "$HERE/argos/" /opt/argos/argos/ || exit 2
+lab push "$N" fw1 "$HERE/packaging/units/argos-locked@.service" /etc/systemd/system/ || exit 2
 
 # ---------- a fake internet: DNS over TLS with its own CA, plain DNS, and a list server ----------
 on isp <<'EOF' >/dev/null 2>&1
@@ -69,8 +70,9 @@ server:
   local-data: ". 60 IN A 10.9.9.9"
   local-data: ". 60 IN PTR pc.rede.interna."
 X
+for a in 50 80 99; do ip addr add 203.0.113.$a/32 dev lo; done
 systemctl reset-failed; systemd-run -q --unit=office-dns unbound -d -c /etc/unbound/office.conf; systemd-run -q --unit=isp-dns unbound -d -c /etc/unbound/isp.conf
-systemd-run -q --unit=isp-web python3 -m http.server 80 --bind 10.10.1.1 -d /srv/www
+systemd-run -q --unit=isp-web python3 -m http.server 80 --bind 0.0.0.0 -d /srv/www
 EOF
 on client <<'EOF' >/dev/null 2>&1
 apparmor_parser -R /etc/apparmor.d/sbin.dhclient     # the test keeps its lease file apart
@@ -102,6 +104,10 @@ sys.path.insert(0, "/opt/argos")
 from argos.contracts import Context
 from argos.model import Config
 from argos.modules import dhcp, dns
+try:
+    from argos.modules import firewall
+except ImportError:                      # this branch alone
+    firewall = None
 
 class Store:
     def event(self, *a): print("event", *a, flush=True)
@@ -116,7 +122,7 @@ def load(): return Config(**json.load(open("/tmp/cfg.json")))
 
 def apply(cfg):
     dhcp.module.state = {"ha_role": role()}
-    for m in (dns.module, dhcp.module):
+    for m in ([firewall.module] if cfg.by_role("wan") else []) + [dns.module, dhcp.module]:
         changed = []
         for f in m.render(cfg, "a"):
             t = pathlib.Path(tempfile.mkdtemp()) / "x"; t.write_text(f.content)
@@ -259,9 +265,13 @@ is "DNS over HTTPS for clients" "$(lab ssh "$N" client "dig +https -p 8053 +shor
 is "extra client network" "$(lab ssh "$N" isp "dig +time=2 +tries=1 +short -b 198.51.100.9 @10.10.1.2 www.example.net")" "203.0.113.80"
 is "log without client addresses" "$(lab ssh "$N" fw1 "sleep 1; grep -c . /tmp/rows; grep -c 192.168.50 /tmp/rows")" "[1-9]*?0"
 
+if [ -f "$HERE/argos/modules/firewall.py" ]; then
 echo "--- only what is allowed"
-base ',"danger_domains":["golpe.gov.br"]' | sed 's/"name":"Bad",/"name":"Bad","beats_allowed":true,/; s/"clients":\["192.168.50.5"\],/&"default_action":"deny","allowed_domains":["gov.br","example.org","www.google.com","orgao.example.net"],/; s/^{/{"devices":{"unrecorded_policies":["balcao"]},/' | put
+base ',"danger_domains":["golpe.gov.br"]' | sed 's/"name":"Bad",/"name":"Bad","beats_allowed":true,/; s/"clients":\["192.168.50.5"\],/&"default_action":"deny","allowed_domains":["gov.br","example.org","www.google.com","orgao.example.net"],/; s/"192.168.50.2\/24"\]}}\]/"192.168.50.2\/24"]}},{"id":"wan1","device":"wan0","role":"wan"},{"id":"mgmt","device":"mgmt0","role":"sync"}],"firewall":{"rules":[{"id":"lan_out","action":"allow","interfaces":["lan"]}]}/' > /tmp/argos-deny-$$; put < /tmp/argos-deny-$$
+lab ssh "$N" fw1 "ip route replace 203.0.113.0/24 via 10.10.1.1"
+reach() { lab ssh "$N" client "curl -s -o /dev/null -m 4 --interface $1 http://$2/ads.txt && echo open || echo closed"; }
 apply; daemon; wait_for 's["dns"]["domains_blocked"]==3 and not s["dns"]["updating"]'
+is "restricted group: no address before a lookup" "$(reach 192.168.50.5 203.0.113.80)" "closed"
 asks <<EOF
 allowed domain | 192.168.50.5 | www.receita.gov.br | A | NOERROR 203.0.113.80
 anything else is closed | 192.168.50.5 | www.example.com | A | NXDOMAIN
@@ -274,7 +284,26 @@ own record | 192.168.50.5 | servidor.lan | A | NOERROR 192.168.50.7
 danger name in the default group | $D | golpe.gov.br | A | NXDOMAIN
 the default group stays open | $D | www.example.com | A | NOERROR 203.0.113.80
 EOF
+SETS='nft list set inet argos ok4_balcao | grep -oE "[0-9]+(\.[0-9]+){3}" | sort | tr "\n" " "'
+is "only addresses of allowed names enter the set" "$(lab ssh "$N" fw1 "$SETS")" "192.168.50.7 203.0.113.80 203.0.113.99 "
+is "restricted group: the address of an allowed name opens" "$(reach 192.168.50.5 203.0.113.80)" "open"
+is "restricted group: any other address stays closed" "$(reach 192.168.50.5 203.0.113.50)" "closed"
+is "the default group reaches it" "$(reach $D 203.0.113.50)" "open"
+is "lookup and connection at once, 50 times" "$(lab ssh "$N" client 'f=0; for i in $(seq 50); do a=$(dig +short -b 192.168.50.5 @192.168.50.2 n$i.gov.br | tail -1); curl -s -o /dev/null -m 4 --interface 192.168.50.5 http://$a/ads.txt || f=$((f+1)); done; echo $f')" "0"
+sleep 1; ROWS=$(lab ssh "$N" fw1 cat /tmp/rows)
+is "restricted group in the log, with its client" "$(row www.example.com 192.168.50.5) $(row www.google.com 192.168.50.5)" "blocked/not_allowed/balcao/A */safe_search/balcao/A"
+is "nothing in the log from the resolver itself" "$(grep -c '127\.0\.1\.' <<<"$ROWS")" "0"
+sed 's/^{/{"devices":{"unrecorded_policies":["balcao"]},"ha":{"enabled":true,"secret":"0123456789012345678901234567890123","nodes":{"a":{"sync_address":"172.31.0.1"},"b":{"sync_address":"172.31.0.2"}}},/' /tmp/argos-deny-$$ | put; rm -f /tmp/argos-deny-$$
+lab ssh "$N" fw1 "echo master > /run/argos/role"; apply; daemon; wait_for 's["dns"]["domains_blocked"]==3 and not s["dns"]["updating"]'
+ask 192.168.50.5 www.receita.gov.br >/dev/null; ask $D www.example.com >/dev/null
 is "a group that is not recorded" "$(lab ssh "$N" fw1 "sleep 1; grep -c '\"default\"' /tmp/rows; grep -c '\"balcao\"' /tmp/rows")" "[1-9]*?0"
+is "the active node shares the addresses" "$(lab ssh "$N" fw1 "sleep 5; cat /var/lib/argos/shared/resolved.json")" '*"ok4_balcao": *"203.0.113.80"*'
+is "a standby node loads them" "$(lab ssh "$N" fw1 "nft flush set inet argos ok4_balcao; echo backup > /run/argos/role; sleep 7; $SETS")" "*203.0.113.80 *"
+base | put; apply
+is "its resolver stops with the restriction" "$(lab ssh "$N" fw1 "systemctl is-active argos-locked@balcao; nft delete table inet argos; echo standalone > /run/argos/role")" "inactive"
+else
+  echo "SKIP restricted group: needs the firewall module"
+fi
 
 echo "--- 200 thousand domains"
 BIG=',{"id":"big","name":"Big","url":"http://10.10.1.1/big.txt"}'; BIGID=',"big"'

@@ -120,6 +120,49 @@ def test_danger_allow_block_default_order():
         assert (ask(n, "192.168.50.9") == "always_nxdomain") == (reason == "danger"), n
 
 
+LOCKED = [{"id": "default", "name": "T"}, {"id": "balcao", "name": "B", "clients": ["192.168.50.5"], "default_action": "deny",
+                                           "allowed_domains": ["gov.br"]}]
+
+
+def test_locked_group_has_its_own_resolver():
+    cfg = config(policies=LOCKED)
+    main, own = D.module.render(cfg, "a")
+    assert own.path.endswith("/locked-balcao.conf")
+    for line in ("port=5401", "server=127.0.0.1#53@127.0.1.2", "cache-size=0", "nftset=/#/4#inet#argos#ok4_balcao,6#inet#argos#ok6_balcao"):
+        assert line in own.content.splitlines()
+    _, conf = build(cfg)
+    assert 'access-control-tag: 127.0.1.2 "b_balcao a_balcao"' in conf    # what it asks gets the group's answer
+    assert len(D.module.render(config(policies=[LOCKED[0], {**LOCKED[1], "only_resolved": False}]), "a")) == 1
+
+
+def test_locked_group_log():
+    m = D.DnsModule()
+    m.view, _ = build(config(policies=LOCKED))
+    r = m.row("dnsmasq: query[A] www.site.com from 192.168.50.5")
+    assert (r["client"], r["status"], r["reason"], r["policy"]) == ("192.168.50.5", "blocked", "not_allowed", "balcao")
+    assert m.row("dnsmasq: query[AAAA] www.gov.br from 192.168.50.5")["status"] == "allowed"
+    assert m.row("dnsmasq: forwarded www.gov.br to 127.0.0.1") is None
+    assert m.row("[1] unbound[1:0] reply: 127.0.1.2 www.gov.br. A IN NOERROR 0.01 0 56") is None
+
+
+def test_addresses_given_out_travel(tmp_path, monkeypatch):
+    locked, sent = D.locked_policies(config(policies=LOCKED).dns), []
+
+    class R:
+        returncode, stderr = 0, ""
+        stdout = '{"nftables": [{"metainfo": {}}, {"set": {"elem": [{"elem": {"val": "203.0.113.9", "timeout": 3600, "expires": 9}}]}}]}'
+    monkeypatch.setattr(D, "GIVEN", tmp_path / "resolved.json")
+    monkeypatch.setattr(D, "run", lambda *a, **k: R)
+    monkeypatch.setattr(D.subprocess, "run", lambda *a, input, **k: sent.append(input) or R)
+    assert D.DnsModule._given(locked) == {"ok4_balcao": ["203.0.113.9"], "ok6_balcao": ["203.0.113.9"]}
+    D.GIVEN.write_text('{"ok4_balcao": ["203.0.113.9", "2001:db8::1"], "other": ["1.1.1.1"]}')
+    D.DnsModule._load_given(locked, True)
+    assert sent == ["flush set inet argos ok4_balcao\nadd element inet argos ok4_balcao { 203.0.113.9 }\nflush set inet argos ok6_balcao\n"]
+    D.GIVEN.write_text('{"ok4_balcao": ["1.1.1.1 }; flush ruleset"]}')
+    with pytest.raises(ValueError):
+        D.DnsModule._load_given(locked, True)
+
+
 def test_schedule():
     s = Schedule(days=[0, 4], start="22:00", end="06:00")
     at = lambda d, h: D.in_schedule(s, datetime(2026, 12, d, h))

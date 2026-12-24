@@ -8,10 +8,15 @@ shares a tag with the client; within one zone tags count in the order they were 
 
 unbound.conf is rendered from the configuration. The filters depend on downloaded lists as well, so
 they are compiled into /var/lib/argos/lists/filters.conf, which unbound.conf includes. That file ends
-in a private TXT record with a hash of everything loaded, which proves a reload really took effect."""
+in a private TXT record with a hash of everything loaded, which proves a reload really took effect.
+
+A restricted group with only_resolved ("locked") asks a small dnsmasq of its own, which writes every address it
+answers into the group's nftables sets before it replies, and passes the question on to unbound from an address
+that carries the group's tags. The firewall lets the group reach only what is in those sets."""
 import asyncio
 import hashlib
 import ipaddress
+import json
 import logging
 import os
 import re
@@ -29,8 +34,8 @@ from typing import Any, Dict, Iterator, List, Optional, Set, Tuple
 from zoneinfo import ZoneInfo
 
 from .. import lists
-from ..contracts import ETC, RENDERED, Context, File
-from ..model import Config, Dns, Schedule
+from ..contracts import ETC, RENDERED, VAR, Context, File
+from ..model import Config, Dns, LockedPolicy, Schedule, ip, locked_policies
 
 log = logging.getLogger("argos.dns")
 UNIT = "argos-unbound"
@@ -42,6 +47,9 @@ MARKER = "argos-check.invalid"
 BUILTIN = {"10.in-addr.arpa", "168.192.in-addr.arpa", "254.169.in-addr.arpa", "d.f.ip6.arpa", "home.arpa", "test",
            *(f"{n}.172.in-addr.arpa" for n in range(16, 32))}
 PRIVATE = ["10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "fc00::/7", "fe80::/10"]
+GIVEN = VAR / "shared" / "resolved.json"             # copied to the other node by ha
+MAX_GIVEN = 20000
+QUERY = re.compile(r"query\[(\S+)\] (\S+) from (\S+)\s*$")
 REPLY = re.compile(r"reply: (\S+) (\S+) (\S+) IN (\S+) ([\d.]+) ([01]) \d+\s*$")
 
 
@@ -54,6 +62,14 @@ def tool_errors(r: subprocess.CompletedProcess, what: str) -> List[str]:
         return []
     text = (r.stderr + r.stdout).strip().splitlines()
     return [f"{what}: {line.strip()[:300]}" for line in text[:5]] or [f"{what}: código {r.returncode}"]
+
+
+def locked_unit(l: LockedPolicy) -> str:
+    return f"argos-locked@{l.policy.id}.service"
+
+
+def locked_conf(l: LockedPolicy) -> str:
+    return str(RENDERED / f"locked-{l.policy.id}.conf")
 
 
 def suffixes(name: str) -> Iterator[str]:
@@ -253,8 +269,9 @@ def compile_filters(cfg: Config, view: View) -> Tuple[List[str], Dict[str, List[
     base = [ipaddress.ip_network(n) for n in networks(cfg)]
     nets = set(base) | {c for p in view.policies for c in p.nets
                         if any(c.version == b.version and c.subnet_of(b) for b in base)}
-    for net in sorted(nets, key=lambda n: (n.version, n)):
-        p = view.policy(str(net))
+    asking = [(n, view.policy(str(n))) for n in sorted(nets, key=lambda n: (n.version, n))]
+    asking += [(l.source, next(p for p in view.policies if p.id == l.policy.id)) for l in locked_policies(cfg.dns)]
+    for net, p in asking:
         out.append(f"access-control: {net} allow\n")
         if p not in pols:
             continue
@@ -349,7 +366,15 @@ class DnsModule:
         for z in forwards:
             out += ["forward-zone:", f'name: "{z.domain}."'] + [f"forward-addr: {a}" for a in z.servers]
         # Group unbound: a reload reads the file again without root.
-        return [File(CONF, "\n".join(out) + "\n", 0o640, "root:unbound")]
+        return [File(CONF, "\n".join(out) + "\n", 0o640, "root:unbound")] + [self._locked_file(l, dns) for l in locked_policies(dns)]
+
+    @staticmethod
+    def _locked_file(l: LockedPolicy, dns: Dns) -> File:
+        out = ["# Written by ARGOS. Changes here are lost.", f"port={l.port}", "no-resolv", "no-hosts", "log-facility=-",
+               f"server=127.0.0.1#53@{l.source}", "dns-forward-max=1000",
+               # A cached answer would leave the address out of the sets; a short life brings the client back here.
+               "cache-size=0", "max-ttl=60", f"nftset=/#/4#inet#argos#{l.set4},6#inet#argos#{l.set6}"]
+        return File(locked_conf(l), "\n".join(out + ["log-queries", "log-async=50"] * dns.log_queries) + "\n")
 
     @staticmethod
     def _records(dns: Dns) -> List[str]:
@@ -374,6 +399,11 @@ class DnsModule:
         return out
 
     def check(self, staged: Dict[str, Path]) -> List[str]:
+        for path, copy in staged.items():
+            if path != CONF:
+                errors = tool_errors(run("dnsmasq", "--test", "-C", str(copy)), "DNS")
+                if errors:
+                    return errors
         if CONF not in staged:
             return []
         text = Path(staged[CONF]).read_text()
@@ -402,10 +432,22 @@ class DnsModule:
             if changed or not same or not marker():
                 self.view = None                     # until it loads, a retry must not take the short way
                 self._load()
+            self._run_locked(changed)
+
+    def _run_locked(self, changed: List[str]) -> None:
+        locked = {locked_unit(l): locked_conf(l) for l in locked_policies(self.cfg.dns)}
+        r = run("systemctl", "list-units", "--all", "--plain", "--no-legend", "argos-locked@*")
+        for unit in {line.split()[0] for line in r.stdout.splitlines() if line.strip()} - set(locked):
+            run("systemctl", "stop", unit)
+        for unit, path in locked.items():
+            if path in changed or run("systemctl", "is-active", "--quiet", unit).returncode:
+                r = run("systemctl", "restart", unit)
+                if r.returncode:
+                    raise RuntimeError(f"DNS: o serviço do grupo restrito não iniciou: {r.stderr.strip()[:300]}")
 
     def unload(self) -> None:
         with self.lock:
-            run("systemctl", "stop", UNIT)
+            run("systemctl", "stop", UNIT, "argos-locked@*")
             FILTERS.unlink(missing_ok=True)
             INDEX.unlink(missing_ok=True)
             self.cfg = self.view = self.listening = None
@@ -468,7 +510,7 @@ class DnsModule:
         return False
 
     async def run(self, ctx: Context) -> None:
-        await asyncio.gather(self._updates(ctx), self._tail(ctx))
+        await asyncio.gather(self._updates(ctx), self._tail(ctx), self._share(ctx))
 
     async def _updates(self, ctx: Context) -> None:
         """Keep the lists fresh and unbound loaded with them."""
@@ -507,12 +549,66 @@ class DnsModule:
             if self.cfg is None:                     # daemon start: nothing applied yet
                 self.cfg, self.node = ctx.get_config(), ctx.node
             self._load()
+            self._run_locked([])
+
+    async def _share(self, ctx: Context) -> None:
+        """Keep the addresses given to locked groups on both nodes, so open sites survive a failover."""
+        role, last, at = None, None, 0.0
+        while True:
+            try:
+                cfg = ctx.get_config()
+                locked = locked_policies(cfg.dns) if cfg.ha.enabled else []
+                before, role = role, ctx.state.get("ha_role")
+                if locked and role == "master":
+                    if before != "master":           # add what the other node gave out before writing over it
+                        await asyncio.to_thread(self._load_given, locked, False)
+                        last = None
+                    given = await asyncio.to_thread(self._given, locked)
+                    if given != last:
+                        await asyncio.to_thread(lists.write, GIVEN, [json.dumps(given)], 0o600)
+                        last = given
+                elif locked and role and GIVEN.exists():
+                    # The copies expire in an hour like the originals, so load them again now and then.
+                    stamp = GIVEN.stat().st_mtime
+                    if stamp != last or time.monotonic() - at > 600:
+                        await asyncio.to_thread(self._load_given, locked, True)
+                        last, at = stamp, time.monotonic()
+            except Exception:
+                log.exception("addresses given out")
+            await asyncio.sleep(5)
+
+    @staticmethod
+    def _given(locked: List[LockedPolicy]) -> Dict[str, List[str]]:
+        found = []
+        for name in [n for l in locked for n in (l.set4, l.set6)]:
+            r = run("nft", "-j", "list", "set", "inet", "argos", name)
+            if r.returncode:
+                raise RuntimeError(r.stderr.strip()[:300])
+            for part in json.loads(r.stdout)["nftables"]:
+                found += [(e["elem"].get("expires", 0), name, e["elem"]["val"]) for e in part.get("set", {}).get("elem", [])]
+        out: Dict[str, List[str]] = {}
+        for _, name, address in sorted(found, reverse=True)[:MAX_GIVEN]:
+            out.setdefault(name, []).append(address)
+        return {n: sorted(a) for n, a in out.items()}
+
+    @staticmethod
+    def _load_given(locked: List[LockedPolicy], replace: bool) -> None:
+        if not GIVEN.exists():
+            return
+        given, script = json.loads(GIVEN.read_text()), []
+        for name, version in [x for l in locked for x in ((l.set4, 4), (l.set6, 6))]:
+            good = [a for a in map(ip, given.get(name, [])[:MAX_GIVEN]) if ipaddress.ip_address(a).version == version]
+            script += [f"flush set inet argos {name}"] * replace
+            script += [f"add element inet argos {name} {{ {', '.join(good)} }}"] * bool(good)
+        r = subprocess.run(["nft", "-f", "-"], input="\n".join(script) + "\n", capture_output=True, text=True, timeout=60)
+        if r.returncode:
+            raise RuntimeError(r.stderr.strip()[:300])
 
     async def _tail(self, ctx: Context) -> None:
         """Query log: unbound writes to the journal, which bounds its size even if this daemon is dead."""
         while True:
             proc = await asyncio.create_subprocess_exec(
-                "journalctl", "--namespace=*", "-u", UNIT, "-f", "-n0", "-o", "cat",
+                "journalctl", "--namespace=argos-dns", "-f", "-n0", "-o", "cat",
                 stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.DEVNULL)
             try:
                 rest = b""
@@ -529,10 +625,19 @@ class DnsModule:
             await asyncio.sleep(5)
 
     def row(self, line: str) -> Optional[Dict[str, Any]]:
-        m = REPLY.search(line)
-        if not m or not self.view:
+        if not self.view:
             return None
-        client, name, qtype, rcode, took, cached = m.groups()
+        if m := REPLY.search(line):
+            client, name, qtype, rcode, took, cached = m.groups()
+            if client.startswith("127.0.1."):        # a locked group: its dnsmasq logs the real client
+                return None
+            ms = round(float(took) * 1000, 1)
+        elif m := QUERY.search(line):
+            # shortcut: a locked group's rows have no time or error, add them from the reply lines if anyone misses them.
+            qtype, name, client = m.groups()
+            rcode, cached, ms = "NOERROR", "0", None
+        else:
+            return None
         name = name.lower().rstrip(".")
         if name == MARKER:
             return None
@@ -550,7 +655,7 @@ class DnsModule:
         if self.cfg and self.cfg.dns.anonymize_clients:
             client = ""
         return {"ts": time.time(), "client": client, "name": name, "qtype": qtype, "status": status,
-                "reason": reason, "policy": policy, "ms": round(float(took) * 1000, 1)}
+                "reason": reason, "policy": policy, "ms": ms}
 
     # ---------- for the API ----------
     def check_domain(self, domain: str, client: str) -> Dict[str, str]:
