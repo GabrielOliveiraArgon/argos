@@ -424,6 +424,9 @@ class Updater:
     def paired(self) -> bool:
         return self.engine.current()[1].ha.enabled
 
+    def peer_down(self) -> bool:
+        return self.paired() and not (self.ctx.state.get("peer") or {}).get("reachable")
+
     def check(self) -> None:
         try:
             got = latest()
@@ -446,6 +449,8 @@ class Updater:
         state = ("installing" if s.get("launched") else "undoing" if s.get("undo") else "idle" if not s.get("want") else
                  "handover" if s.get("handed") else "peer" if s.get("asked") else "preparing")
         v = self.available()
+        if state == "idle" and v and v not in rejected() and self.peer_down():
+            state = "waiting_peer"                   # not an error: it goes on by itself when the other one is back
         return {"current": __version__, "latest": v or __version__, "checked_at": s.get("checked_at"), "notes": s.get("notes") if v else None,
                 "state": state, "error": s.get("error"), "rejected": bool(v and v in rejected())}
 
@@ -462,7 +467,7 @@ class Updater:
             return "um pacote está sendo instalado, aguarde"
         if cfg.ha.enabled:
             peer = self.ctx.state.get("peer") or {}
-            if not peer.get("reachable"):
+            if self.peer_down():
                 return "o outro firewall não responde, e a dupla só atualiza com os dois no ar"
             if not (peer.get("in_sync") or peer.get("updating")):
                 return "a configuração dos dois firewalls está diferente"
@@ -567,7 +572,7 @@ class Updater:
             if time.time() - self.s.get("checked_at", 0) > 3600:
                 self.check()
             version = self.available()
-            if version and version not in rejected():
+            if version and version not in rejected() and not self.peer_down():
                 self.request(version)
         except UpdateError as e:
             self.next_try = now + RETRY_S

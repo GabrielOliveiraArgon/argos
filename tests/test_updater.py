@@ -508,6 +508,24 @@ def test_pair_only_starts_from_a_healthy_master(box, monkeypatch, releases):
             p.u[n].request(NEW)
 
 
+def test_waits_for_the_other_firewall_and_says_so(launched, monkeypatch):
+    at(monkeypatch, 0, 3)
+    u = ready(node(Engine(ha=True), ha_role="master", peer={"reachable": False}))
+    u.step()
+    st = u.status()
+    assert (st["state"], st["error"]) == ("waiting_peer", None) and not u.s.get("want")
+    with pytest.raises(up.UpdateError, match="não responde"):
+        u.request(NEW)
+    u.ctx.state["peer"] = {"reachable": True, "in_sync": True}
+    monkeypatch.setattr(u, "ask", lambda *a, **k: None)
+    u.step()
+    assert u.s["want"] == NEW and u.status()["state"] == "preparing"
+    up.note_job(rejected=[NEW])
+    u.put(want=None)
+    u.ctx.state["peer"] = {"reachable": False}
+    assert u.status()["state"] == "idle"
+
+
 def test_peer_cannot_push_an_unsigned_older_or_unasked_version(launched, releases):
     u = node(Engine("b", ha=True), ha_role="backup")
     tar, sig = (base64.b64encode(p.read_bytes()).decode() for p in releases.build(NEW))
