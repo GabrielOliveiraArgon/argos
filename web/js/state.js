@@ -15,13 +15,15 @@ export async function loadConfig() {
 }
 export function setStatus(s) { S.status = s; S.statusError = null; if (s.time) S.skew = s.time - Date.now() / 1000; emit("status", s); }
 
+/** A new rule may name only what it matches; the screens read every list the model has. */
+const complete = (r) => { r.interfaces ??= []; r.out_interfaces ??= []; for (const k of ["source", "destination"]) r[k] = { addresses: [], address_aliases: [], ports: [], port_aliases: [], invert: false, ...r[k] }; };
 /** Change the draft. Throws ApiError with the server's reasons and keeps the old draft when invalid. */
 let queue = Promise.resolve();
 export function edit(change) {
   const run = queue.then(async () => {
     if (!canEdit()) throw new ApiError(S.pending ? "Confirme ou desfaça a alteração em teste antes de editar." : S.reason || "Seu usuário só pode consultar.");
     const next = structuredClone(S.draft);
-    change(next);
+    change(next); next.firewall.rules.forEach(complete);
     const r = await api("config/validate", { config: next });
     if (!r.ok) throw new ApiError("Esta alteração não é válida.", { errors: r.errors });
     S.draft = next; emit("draft");

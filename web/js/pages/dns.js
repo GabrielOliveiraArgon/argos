@@ -120,7 +120,7 @@ function names(body, ctx) {
 // ---------- server ----------
 export function settings(title, sub, fields, get, put) {
   const f = form(fields, get());
-  const ok = h("button.btn.primary", { type: "submit" }, "Guardar alteração"); f.el.style.display = ""; f.el.classList.add("stack");
+  const ok = h("button.btn.primary", { type: "submit" }, "Guardar alteração"); f.el.style.display = ""; f.el.classList.add("stack", "settings");
   if (canEdit()) f.el.append(h("div", ok)); else f.el.querySelectorAll("input,select,textarea").forEach((i) => (i.disabled = true));
   f.el.addEventListener("submit", async (e) => { e.preventDefault(); const v = f.read(); if (!v || ok.disabled) return; ok.disabled = true; try { await edit((c) => put(c, v)); } catch (x) { f.fail(x); } finally { ok.disabled = false; } });
   return panel(title, f.el, { sub });

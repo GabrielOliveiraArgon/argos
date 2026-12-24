@@ -199,7 +199,11 @@ export function form(fields, value) {
       if (first) { first.wrap.closest("details")?.setAttribute("open", ""); first.input?.focus(); return null; }
       return out;
     },
-    fail(e) { top.hidden = false; mount(top, note("bad", h("strong", e.message), e.errors?.length > 0 && h("ul", e.errors.map((x) => h("li", x.message))))); top.scrollIntoView({ block: "nearest" }); },
+    /** Show a server refusal: next to the field its path names, and in the summary on top. */
+    fail(e) {
+      for (const x of e.errors || []) { const last = String(x.path || "").split(".").filter((s) => !/^\d+$/.test(s)).pop(), c = last && Object.entries(ctl).find(([k, c]) => !c.skip && shown[k] && k.split(".").pop() === last)?.[1]; if (c) flag(c, x.message); }
+      top.hidden = false; mount(top, note("bad", h("strong", e.message), e.errors?.length > 0 && h("ul", e.errors.map((x) => h("li", x.message))))); top.scrollIntoView({ block: "nearest" });
+    },
   };
 }
 

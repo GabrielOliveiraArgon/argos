@@ -6,7 +6,6 @@ Scenarios for tests: POST /mock {"key": value} merges into MODE, POST /mock/rese
 All data is invented; addresses come from the documentation ranges.
 """
 import asyncio
-import base64
 import json
 import math
 import random
@@ -190,7 +189,7 @@ def session():
 @app.post("/api/login")
 async def login(request: Request):
     b = await request.json()
-    u = next((u for u in S["cfg"].system.users if u.username == b.get("username")), None)
+    u = next((u for u in S["cfg"].system.users + demo().system.users if u.username == b.get("username")), None)
     if not u or b.get("password") != "argos-demo-1":
         return err(401, "Usuário ou senha incorretos.", "bad_credentials")
     if MODE.get("totp") and b.get("totp") != "123456":
@@ -296,13 +295,13 @@ def restore(n: int):
 
 @app.post("/api/backup")
 async def backup(request: Request):
-    return Response(b"ARGOS1" + (await request.json())["passphrase"].encode()[::-1], media_type="application/octet-stream")
+    return Response("ARGOS1" + (await request.json())["passphrase"][::-1])
 
 
 @app.post("/api/backup/restore")
 async def backup_restore(request: Request):
     b = await request.json()
-    if base64.b64decode(b["file"]) != b"ARGOS1" + b["passphrase"].encode()[::-1]:
+    if b["file"] != "ARGOS1" + b["passphrase"][::-1]:
         return err(422, "A senha não abre este arquivo, ou ele está danificado.")
     return replace_config()
 
@@ -451,6 +450,9 @@ def leases():
 @app.post("/api/tools/{tool}")
 async def tool(tool: str, request: Request):
     b = await request.json()
+    if tool == "capture":
+        return Response(b"pcap", media_type="application/vnd.tcpdump.pcap")
+    b.setdefault("target", b.get("mac", ""))
     if " " in b["target"]:
         return err(422, "Informe um IP ou um nome válido.")
     return {"ok": True, "output": f"PING {b['target']} 56(84) bytes of data.\n64 bytes: icmp_seq=1 ttl=57 time=12.4 ms\n64 bytes: icmp_seq=2 ttl=57 time=11.9 ms\n\n2 packets transmitted, 2 received, 0% packet loss"}

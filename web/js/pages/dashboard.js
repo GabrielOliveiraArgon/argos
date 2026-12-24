@@ -19,22 +19,23 @@ export function problems(s) {
   for (const w of s.warnings || []) out.push(["warn", w]);
   return out;
 }
+const title = () => h("h1.sr", "Painel");   // until the verdict takes its place
 const meter = (name, v, text) => h(`div.meter${v >= 90 ? ".bad" : v >= 75 ? ".warn" : ""}`, h("span", name), h("span.tn", text ?? pct(Math.round(v))), h("span.track", h("i", { style: { width: `${Math.min(100, v || 0)}%` } })));
 
 export default function (root, ctx) {
-  const top = h("section.panel", { "aria-label": "Situação geral" }, skeleton(3)), links = h("div"), health = h("div"), traffic = h("div"), feed = h("div"), pickBox = h("div");
+  const top = h("section.panel", { "aria-label": "Situação geral" }, title(), skeleton(3)), links = h("div"), health = h("div"), traffic = h("div"), feed = h("div"), pickBox = h("div");
   const list = (kind, opts, none) => { const el = h("div"); load(el, () => api(`top/${kind}?hours=24&limit=6`), (r) => (r.length ? bars(r, opts) : empty(none)), ctx.signal); return el; };
   mount(root, h("div.stack", top,
-    h("div.cols.wide-l", panel("Tráfego na última hora", traffic, { actions: [pickBox] }), panel("Links de internet", links, { sub: "Cada olho é um minuto. Fechado quer dizer sem conexão." })),
-    h("div.cols.three",
+    h("div.cols.wide-l.even", panel("Tráfego na última hora", traffic, { actions: [pickBox] }), panel("Links de internet", links, { sub: "Cada olho é um minuto. Fechado quer dizer sem conexão." })),
+    h("div.cols.three.even",
       panel("Sites mais bloqueados", list("blocked", { blocked: true, link: (k) => `#/registros/dns/${encodeURIComponent(k)}` }, "Nada bloqueado nas últimas 24 horas"), { sub: "Últimas 24 horas" }),
       panel("Quem mais consulta", list("clients", { link: (k) => `#/registros/dns/${encodeURIComponent(k)}` }, "Nenhuma consulta nas últimas 24 horas"), { sub: "Últimas 24 horas" }),
       panel("Portas mais atacadas", list("fw_ports", { blocked: true }, "Nenhuma tentativa bloqueada"), { sub: "Conexões recusadas em 24 horas" })),
-    h("div.cols.wide-l", panel("Acontecimentos recentes", feed, { actions: [h("a", { href: "#/registros/eventos" }, "Ver todos")] }), panel("Saúde do equipamento", health))));
+    h("div.cols.wide-l.even", panel("Acontecimentos recentes", feed, { actions: [h("a", { href: "#/registros/eventos" }, "Ver todos")] }), panel("Saúde do equipamento", health))));
 
   const paint = () => {
     const s = S.status;
-    if (!s) { if (S.statusError) { mount(top, failed(S.statusError)); mount(health, failed(S.statusError)); } return; }
+    if (!s) { if (S.statusError) { mount(top, title(), failed(S.statusError)); mount(links, failed(S.statusError)); mount(health, failed(S.statusError)); } return; }
     const bad = problems(s), worst = bad.some((p) => p[0] === "bad") ? "bad" : bad.length ? "warn" : "good";
     const role = { master: "Principal", backup: "Reserva", standalone: "Sozinho", fault: "Em falha" }[s.ha_role] || "–", d = s.dns;
     mount(top, h("div.verdict", eye(worst === "good" ? "open" : "half", worst), h("div", h("h1", worst === "good" ? "Tudo em ordem" : bad.length === 1 ? bad[0][1] : `${bad.length} pontos pedem atenção`),
@@ -55,7 +56,7 @@ export default function (root, ctx) {
     const s = S.status, gws = S.base.gateways.filter((g) => g.enabled);
     if (!gws.length) return mount(links, empty("Nenhum link cadastrado", "Cadastre os links para acompanhar a internet e trocar sozinho quando um cair.", h("a.btn", { href: "#/links" }, "Cadastrar link")));
     mount(links, gws.map((g) => { const x = s.gateways[g.id]; return h("div.link-row", h("div.row.between", h("strong", gwName(g.id, S.base)), !x ? tag("Medindo", "") : !x.up ? tag("Fora do ar", "bad") : x.active ? tag("Em uso", "good") : tag("De prontidão", "info", "clock")),
-      vigil(watch[g.id] || [], g.loss_down_pct, gwName(g.id, S.base)), h("div.row.between.small.muted", h("span", x?.up ? `${ms(x.latency_ms)}, ${pct(x.loss_pct)} de perda` : "sem resposta"), h("span", ifName(g.interface, S.base)))); }));
+      vigil(watch[g.id] || [], g.loss_down_pct, gwName(g.id, S.base)), h("div.row.between.small.muted", h("span", x?.up ? `${ms(x.latency_ms)}, ${pct(x.loss_pct)} de perda` : "sem resposta"), h("span", s.interfaces.find((i) => i.id === g.interface)?.device))); }));
   }
   const loadWatch = async () => { for (const g of S.base.gateways) watch[g.id] = await metric("gw_loss_pct", { label: g.id, points: 60 }).catch(() => []); if (!ctx.signal.aborted && S.status) paintLinks(); };
   paint(); on("status", paint, ctx.signal); on("live", paint, ctx.signal); loadWatch(); ctx.every(60000, loadWatch);

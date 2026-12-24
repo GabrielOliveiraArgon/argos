@@ -16,7 +16,7 @@ export default function (root, ctx) {
 function general(body, ctx) {
   const zones = Intl.supportedValuesOf("timeZone").filter((z) => z.startsWith("America/")); const tz = S.draft.system.timezone; if (!zones.includes(tz)) zones.unshift(tz);
   const keys = ["site_name", "timezone", "web_port", "web_interfaces", "ssh_port", "log_retention_days", "metrics_retention_days", "syslog_remote"];
-  ctx.draw(() => mount(body, settings("Geral", null, [{ k: "site_name", label: "Nome do cartório", len: 80 }, { k: "timezone", label: "Fuso horário", type: "select", opts: zones.map((z) => [z, z.replace("America/", "").replace(/_/g, " ").replace(/\//g, ", ")]) },
+  ctx.draw(() => mount(body, settings("Geral", null, [{ k: "site_name", label: "Nome do cartório", len: 80 }, { k: "timezone", label: "Fuso horário", type: "select", opts: zones.map((z) => [z, z.replace("America/", "").replace("Sao_Paulo", "São Paulo (Brasília)").replace(/_/g, " ").replace(/\//g, ", ")]) },
     { k: "web_interfaces", label: "Abrir o painel a partir de", type: "checks", opts: ifOpts(), help: "Nenhuma marcada: rede interna e SYNC. Evite liberar pela internet, prefira a VPN." }, { k: "log_retention_days", label: "Guardar registros por (dias)", type: "number", min: 1, max: 3650, req: true }, { k: "metrics_retention_days", label: "Guardar métricas por (dias)", type: "number", min: 1, max: 3650, req: true },
     { k: "web_port", label: "Porta do painel", type: "number", min: 1, max: 65535, req: true, more: true }, { k: "ssh_port", label: "Porta do SSH", type: "number", min: 1, max: 65535, req: true, more: true, help: "Precisa ser a mesma configurada no Debian." },
     { k: "syslog_remote", label: "Enviar registros para outro servidor", nul: true, ph: "192.168.0.10:514", more: true, check: (v) => { const [ip, p, x] = v.split(":"); return x === undefined && !V.ip4(ip) && p && !V.port(p) ? null : "Use IP e porta, como 192.168.0.10:514."; } }], () => S.draft.system, (c, v) => { for (const k of keys) c.system[k] = v[k]; })));
@@ -63,15 +63,13 @@ function backup(body) {
   const out = form([phrase("passphrase", { auto: "new-password", help: "Mínimo de 10 caracteres. Sem ela, ninguém abre o arquivo, nem o suporte." }), phrase("again", { label: "Repita a senha", help: null, auto: "new-password", check: (v, o) => (v === o.passphrase ? null : "As senhas são diferentes.") })], {}), save = h("button.btn.primary", { type: "submit" }, icon("save"), "Baixar backup");
   out.el.style.display = ""; out.el.classList.add("stack"); out.el.append(h("div", save));
   out.el.addEventListener("submit", async (e) => { e.preventDefault(); const v = out.read(); if (v) await busy(save, async () => {
-    const r = await fetch("/api/backup", { method: "POST", credentials: "same-origin", headers: { "Content-Type": "application/json", "X-Argos": "1" }, body: JSON.stringify({ passphrase: v.passphrase }) }).catch(() => null);
-    if (!r?.ok) throw new Error((await r?.json().catch(() => null))?.error?.message || "O ARGOS não respondeu. Tente de novo.");
-    const url = URL.createObjectURL(await r.blob()); h("a", { href: url, download: `argos-${new Date().toISOString().slice(0, 10)}.backup` }).click(); setTimeout(() => URL.revokeObjectURL(url), 10000); out.el.reset(); toast("Backup baixado. Guarde a senha em lugar seguro.");
+    await download("backup", { passphrase: v.passphrase }, `argos-${new Date().toISOString().slice(0, 10)}.backup`); out.el.reset(); toast("Backup baixado. Guarde a senha em lugar seguro.");
   }); });
   const file = h("input.input", { type: "file", id: "bkfile", accept: ".backup" }), back = form([phrase("passphrase")], {}), go = h("button.btn", { type: "submit" }, icon("undo"), "Restaurar");
   back.el.style.display = ""; back.el.classList.add("stack"); back.el.prepend(h("div.field", h("label", { for: "bkfile" }, "Arquivo de backup"), file)); back.el.append(h("div", go));
   back.el.addEventListener("submit", async (e) => { e.preventDefault(); const f = file.files[0]; if (!f) { file.focus(); return toast("Escolha o arquivo de backup.", "warn"); } const v = back.read(); if (!v || !(await ask("Restaurar backup", `Toda a configuração atual será trocada pela do arquivo ${f.name}. Você terá 60 segundos para confirmar.`, "Restaurar"))) return;
-    await busy(go, async () => { const b = new Uint8Array(await f.arrayBuffer()); let s = ""; for (let i = 0; i < b.length; i += 8192) s += String.fromCharCode(...b.subarray(i, i + 8192)); await api("backup/restore", { file: btoa(s), passphrase: v.passphrase }); await loadConfig(); }); });
-  mount(body, h("div.cols", panel("Fazer backup", out.el, { sub: "Um arquivo cifrado com toda a configuração, inclusive senhas e chaves." }), panel("Restaurar", back.el, { sub: "Use um arquivo baixado deste ou de outro ARGOS." })));
+    await busy(go, async () => { await api("backup/restore", { file: await f.text(), passphrase: v.passphrase }); await loadConfig(); }); });
+  mount(body, h("div.cols", panel("Fazer backup", out.el, { sub: "Um arquivo cifrado com toda a configuração, inclusive usuários, senhas e chaves." }), panel("Restaurar", back.el, { sub: "Os usuários e as senhas do painel também passam a ser os do arquivo." })));
 }
 
 // ---------- revisions ----------
@@ -85,11 +83,31 @@ function revisions(body, ctx) {
 }
 
 // ---------- tools ----------
+/** POST that answers with a file; saves it with the given name. */
+async function download(path, body, name) {
+  const r = await fetch("/api/" + path, { method: "POST", credentials: "same-origin", headers: { "Content-Type": "application/json", "X-Argos": "1" }, body: JSON.stringify(body) }).catch(() => null);
+  if (!r?.ok) throw new Error((await r?.json().catch(() => null))?.error?.message || "O ARGOS não respondeu. Tente de novo.");
+  const url = URL.createObjectURL(await r.blob()); h("a", { href: url, download: name }).click(); setTimeout(() => URL.revokeObjectURL(url), 10000);
+}
+const isHost = (v) => (!V.ip(v) || !V.domain(v) ? null : "Informe um IP ou um nome, sem espaços.");
+const TOOLS = {
+  ping: ["Ping", "8.8.8.8"], traceroute: ["Caminho até o destino", "exemplo.com.br"], dns: ["Resolver nome", "exemplo.com.br"], port: ["Testar porta", "192.168.0.10"], connections: ["Conexões abertas", "192.168.0.104"], wol: ["Ligar computador"], capture: ["Capturar tráfego"],
+};
 function tools(body, ctx) {
-  const out = h("div", { "aria-live": "polite" }), ph = { ping: "8.8.8.8", traceroute: "exemplo.com.br", dns: "exemplo.com.br", connections: "192.168.0.104" };
-  const f = form([{ k: "tool", label: "Teste", type: "seg", opts: [["ping", "Ping"], ["traceroute", "Caminho até o destino"], ["dns", "Resolver nome"], ["connections", "Conexões abertas"]] }, { k: "target", label: "IP ou nome", req: true, ph: ph.ping, check: (v) => (!V.ip(v) || !V.domain(v) ? null : "Informe um IP ou um nome, sem espaços.") }], { tool: "ping" });
-  const go = h("button.btn.primary", { type: "submit" }, "Executar"); f.el.style.display = ""; f.el.classList.add("stack"); f.el.append(h("div", go)); f.el.addEventListener("change", () => { f.ctl.target.input.placeholder = ph[f.ctl.tool.read()]; });
-  f.el.addEventListener("submit", async (e) => { e.preventDefault(); const v = f.read(); if (!v) return; await busy(go, () => load(out, () => api(`tools/${v.tool}`, { target: v.target }), (r) => h("div.stack.tight", tag(r.ok ? "Concluído" : "Sem resposta", r.ok ? "good" : "warn"), h("pre.break", { style: { margin: 0, whiteSpace: "pre-wrap", fontSize: ".8125rem" }, tabindex: 0 }, r.output || "Nada encontrado.")), ctx.signal)); });
   if (S.session.role !== "admin") return mount(body, panel(null, empty("Somente administradores", "Peça a um administrador para executar os testes de rede.")));
-  mount(body, h("div.cols", panel("Testar a rede", f.el, { sub: "O teste parte do próprio ARGOS." }), panel("Resultado", [out, h("p.muted.small", "O resultado do teste aparece aqui.")])));
+  const out = h("div", { "aria-live": "polite" }, h("p.muted", "Escolha um teste e execute. A resposta aparece aqui.")), is = (...t) => (v) => t.includes(v.tool), cap = is("capture"), onIf = is("wol", "capture");
+  const f = form([{ k: "tool", label: "Teste", type: "select", opts: Object.entries(TOOLS).map(([k, t]) => [k, t[0]]) },
+    { k: "target", label: "IP ou nome", req: true, ph: TOOLS.ping[1], check: isHost, if: (v) => !onIf(v) }, { k: "interface", label: "Porta de rede", type: "select", opts: ifOpts(), req: true, if: onIf },
+    { k: "port", label: "Porta", type: "number", min: 1, max: 65535, req: true, if: is("port") }, { k: "mac", label: "Endereço MAC do computador", req: true, check: V.mac, ph: "3c:52:82:10:aa:01", if: is("wol") },
+    { k: "host", label: "Só deste IP (opcional)", check: V.ip, if: cap }, { k: "cport", label: "Só desta porta (opcional)", type: "number", min: 1, max: 65535, if: cap }, { k: "protocol", label: "Protocolo", type: "select", opts: [[null, "Todos"], ["tcp", "TCP"], ["udp", "UDP"], ["icmp", "ICMP"]], if: cap },
+    { k: "seconds", label: "Durante (segundos)", type: "number", min: 1, max: 60, req: true, if: cap }, { k: "packets", label: "Até (pacotes)", type: "number", min: 1, max: 10000, req: true, if: cap, help: "O arquivo .pcap abre no Wireshark." }], { tool: "ping", interface: ifOpts(["lan"])[0]?.[0], seconds: 10, packets: 1000 });
+  const go = h("button.btn.primary", { type: "submit" }, "Executar"); f.el.style.display = ""; f.el.classList.add("stack"); f.el.append(h("div", go));
+  f.el.addEventListener("change", () => { f.ctl.target.input.placeholder = TOOLS[f.ctl.tool.read()][1] || ""; });
+  f.el.addEventListener("submit", async (e) => {
+    e.preventDefault(); const v = f.read(); if (!v || go.disabled) return;
+    const send = Object.fromEntries({ port: ["target", "port"], wol: ["interface", "mac"], capture: ["interface", "host", "protocol", "seconds", "packets"] }[v.tool]?.map((k) => [k, v[k]]).filter(([, x]) => x) || [["target", v.target]]);
+    if (v.tool === "capture") { if (v.cport) send.port = v.cport; return busy(go, async () => { mount(out, note("", `Capturando por até ${v.seconds} segundos…`)); try { await download("tools/capture", send, "captura.pcap"); mount(out, tag("Captura baixada", "good")); } catch (x) { mount(out, note("bad", x.message)); } }); }
+    await busy(go, () => load(out, () => api(`tools/${v.tool}`, send), (r) => h("div.stack.tight", tag(r.ok ? "Concluído" : "Sem resposta", r.ok ? "good" : "warn"), h("pre.break", { style: { margin: 0, whiteSpace: "pre-wrap", fontSize: ".8125rem" }, tabindex: 0 }, r.output || "Nada encontrado.")), ctx.signal));
+  });
+  mount(body, h("div.cols", panel("Testar a rede", f.el, { sub: "O teste parte do próprio ARGOS." }), panel("Resultado", out)));
 }

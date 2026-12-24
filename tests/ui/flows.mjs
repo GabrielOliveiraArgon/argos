@@ -1,0 +1,78 @@
+// What people do, end to end, against the mock: node flows.mjs PORT
+import { run } from "./harness.mjs";
+await run("flows", Number(process.argv[2] || 8105), async (p, t) => {
+  await p.size(1440, 900);
+  const apply = async (keep = true) => { await p.click("Revisar e aplicar"); await p.see("Revisar alterações"); await p.click("Aplicar agora", "dialog"); await p.see("em teste"); if (keep) { await p.click("Está funcionando, manter"); await p.until(() => !document.querySelector(".changebar")); } };
+  const field = (l) => p.eval((l) => document.getElementById([...document.querySelectorAll("label")].find((e) => e.textContent.trim() === l).htmlFor).value, l);
+  const must = (v, msg) => { if (!v) throw new Error(msg); };
+
+  await t.test("sign in: wrong password, then two steps", async () => {
+    await t.post("/mock/reset", {}); await t.post("/mock", { totp: true }); await p.goto(t.base + "/");
+    await p.fill("Usuário", "admin"); await p.fill("Senha", "errada"); await p.key("Enter"); await p.see("Usuário ou senha incorretos");
+    await p.fill("Senha", "argos-demo-1"); await p.key("Enter"); await p.see("Código do aplicativo");
+    await p.fill("Código do aplicativo", "123456"); await p.key("Enter"); await p.see("Tudo em ordem");
+  });
+  await t.test("F01 block a port, apply and confirm", async () => {
+    await t.open("regras"); await p.click("Bloquear porta"); await p.fill("Portas", "99999"); await p.click("Bloquear", "dialog"); await p.see("não é uma porta");
+    await p.fill("Portas", "3389, 5000-5100"); await p.click("Bloquear", "dialog"); await p.see("alteração aguardando"); await apply();
+    const r = (await t.config()).firewall.rules[0]; must(r.action === "drop" && r.destination.ports.join() === "3389,5000-5100" && r.interfaces.join() === "lan" && r.out_interfaces.join() === "wan1,wan2", JSON.stringify(r));
+  });
+  await t.test("F02 block a site pasted as an address", async () => {
+    await t.open("sites"); await p.fill("Sites bloqueados: domínio", "https://www.Cassino.example.com/jogar?x=1"); await p.key("Enter"); await p.see("www.cassino.example.com"); await apply();
+    must((await t.config()).dns.policies[0].blocked_domains.includes("www.cassino.example.com"), "not saved");
+  });
+  await t.test("F06 an unconfirmed change goes back by itself", async () => {
+    await t.post("/mock", { confirm_s: 2 }); await t.open("sites"); await p.click("Tirar apostas.example"); await p.see("aguardando"); await apply(false); await p.see("não foi confirmada");
+    must((await t.config()).dns.policies[0].blocked_domains.includes("apostas.example"), "not rolled back"); await t.post("/mock", { confirm_s: 60 });
+  });
+  await t.test("a stale edit is refused and can be reloaded", async () => {
+    await t.open("sites"); await p.click("Tirar apostas.example"); await p.see("aguardando");
+    const { revision } = await (await fetch(t.base + "/api/config")).json(); await t.post("/api/config/apply", { base_revision: revision, config: await t.config() }); await t.post("/api/config/confirm");
+    await p.click("Revisar e aplicar"); await p.click("Aplicar agora", "dialog"); await p.see("Outra pessoa aplicou"); await p.click("Carregar versão atual", "dialog"); await p.until(() => !document.querySelector("dialog") && !document.querySelector(".changebar"));
+  });
+  await t.test("rules: reorder with the keyboard keeps focus, edit keeps hidden fields", async () => {
+    await t.open("regras"); const before = (await t.config()).firewall.rules;
+    await p.until(() => { const b = [...document.querySelectorAll("button")].find((x) => x.getAttribute("aria-label")?.startsWith("Descer a regra Envio")); b?.focus(); return !!b; }); await p.key("Enter"); await p.see("aguardando");
+    must(await p.eval(() => document.activeElement.getAttribute("aria-label")?.startsWith("Descer a regra Envio")), "focus lost");
+    await p.click("Backup noturno pelo link reserva"); await p.fill("Descrição", "Backup"); await p.click("Salvar", "dialog"); await p.until(() => !document.querySelector("dialog")); await apply();
+    const after = (await t.config()).firewall.rules, b = after.find((r) => r.id === "backup"), old = before.find((r) => r.id === "backup"); must(JSON.stringify({ ...b, description: "" }) === JSON.stringify({ ...old, description: "" }), "edit changed other fields: " + JSON.stringify(b));
+    must(after.findIndex((r) => r.id === "sem_smtp") === before.findIndex((r) => r.id === "sem_smtp") + 1, "order"); must(after.length === before.length, "lost a rule");
+  });
+  await t.test("F07 why was it blocked, and allow it from there", async () => {
+    await t.open("registros/dns"); await p.click("Bloqueado", ".seg"); await t.sleep(500); await p.until(() => document.querySelector("tbody tr") && !document.querySelector(".skel")); await p.click("Pausar"); await p.click("Detalhes"); await p.see("Motivo"); await p.click("Liberar em Todos", "dialog"); await p.see("aguardando"); await p.click("Descartar"); await p.click("Descartar", "dialog"); await p.until(() => !document.querySelector(".changebar"));
+  });
+  await t.test("an alias in use cannot vanish, and the server's reason is shown", async () => {
+    await t.open("grupos"); await p.click("Remover Impressoras"); await p.click("Remover", "dialog"); await p.see("não é válida"); await p.see("impressoras"); must(!(await p.eval(() => !!document.querySelector(".changebar"))), "draft changed");
+  });
+  await t.test("text from the network is never markup", async () => {
+    await t.open("regras"); await p.click("Nova regra"); await p.fill("Descrição", "<img src=x onerror=alert(1)>"); await p.click("Salvar", "dialog"); await p.see("<img src=x"); must(!(await p.eval(() => document.querySelector("main img"))), "injected"); await p.click("Descartar"); await p.click("Descartar", "dialog");
+  });
+  await t.test("users: weak password refused, new one travels as password", async () => {
+    await t.open("sistema/usuarios"); await p.click("Novo usuário"); await p.fill("Usuário", "Maria"); await p.fill("Senha", "curta"); await p.click("Salvar", "dialog"); await p.see("pelo menos 10");
+    await p.fill("Senha", "senha-bem-longa"); await p.fill("Repita a senha", "senha-bem-longa"); await p.click("Salvar", "dialog"); await p.see("maria"); await apply(); must((await t.config()).system.users.some((u) => u.username === "maria"), "no user");
+  });
+  await t.test("F03 pairing code, and the switchover", async () => {
+    await t.post("/mock", { peer_down: true }); await t.open("ha"); await p.see("Sem contato"); await p.click("Adicionar segundo firewall"); await p.see("7KQ2-M9XD-4TPA"); await p.key("Escape"); await t.post("/mock", { peer_down: false });
+    await p.see("Sincronizados"); await p.click("Passar para o reserva"); await p.click("Passar o comando", "dialog"); await p.see("Voltar a disputar"); await t.open("regras"); must(await p.eval(() => !document.body.innerText.includes("Nova regra")), "editable on the backup"); await t.post("/mock", { ha_role: "master" });
+  });
+  await t.test("F05 a dead link shows on the dashboard and on Links", async () => { await t.post("/mock", { gw1: false }); await t.open("painel"); await p.see("Fibra principal está fora do ar"); await t.open("links"); await p.see("Fora do ar"); await t.post("/mock", { gw1: true }); });
+  await t.test("backup restore refuses a wrong password; tools answer", async () => { await t.open("sistema/ferramentas"); await p.fill("IP ou nome", "8.8.8.8"); await p.key("Enter"); await p.see("0% packet loss"); must((await t.post("/api/backup/restore", { file: "ARGOS1x", passphrase: "y" })).error, "accepted"); });
+  await t.test("settings keep every field they do not show", async () => {
+    const a = await t.config(); for (const [route, button] of [["sites/servidor"], ["sistema"], ["ha"], ["sistema/atualizacao"]]) { await t.open(route); await p.click("Guardar alteração"); await t.sleep(250); must(!(await p.eval(() => !!document.querySelector(".changebar"))), route + " changed something without an edit"); } void a;
+  });
+  await t.test("keyboard: skip link, dialog returns focus, chart arrows, Esc", async () => {
+    await t.open("regras"); await p.key("Tab"); must(await p.eval(() => document.activeElement.className === "skip"), "skip link is not first");
+    await p.eval(() => { [...document.querySelectorAll("main button")].find((b) => b.textContent.includes("Nova regra")).focus(); }); await p.key("Enter"); await p.until(() => !!document.querySelector("dialog[open]")); must(await p.eval(() => document.querySelector("dialog").contains(document.activeElement)), "focus not in dialog"); await p.key("Escape"); await p.until(() => !document.querySelector("dialog")); must(await p.eval(() => document.activeElement.textContent.includes("Nova regra")), "focus not returned");
+    await t.open("links"); await p.until(() => !!document.querySelector(".chart svg")); await p.eval(() => document.querySelector(".chart svg").focus()); await p.key("ArrowLeft"); must(await p.eval(() => !document.querySelector(".chart .tip").hidden), "no reading from the keyboard");
+  });
+  await t.test("phone: the menu opens, navigates and closes", async () => { await p.size(390, 844); await t.open("painel"); await p.click("Abrir menu"); await p.click("Métricas", "dialog"); await p.until(() => location.hash === "#/metricas" && !document.querySelector("dialog")); await p.size(1440, 900); });
+  await t.test("the session ending leads to sign in", async () => { await t.open("regras"); await t.post("/api/logout"); await p.see("Entrar no ARGOS"); });
+  await t.test("first run: wizard for a pair", async () => {
+    await t.post("/mock/reset", { setup: true }); await p.goto("about:blank"); await p.goto(t.base + "/"); await p.see("Primeiro acesso"); await p.fill("Código de instalação", "ARGOS-DEMO-TOKEN"); await p.fill("Usuário administrador", "admin"); await p.fill("Senha", "argos-demo-1"); await p.fill("Repita a senha", "argos-demo-1"); await p.click("Continuar");
+    await p.see("O cartório e a rede interna"); await p.fill("Nome do cartório", "2º Ofício de Teste"); await p.fill("IP que os computadores usam como gateway", "10.0.5.1/24"); await p.click("Distribuir IPs automaticamente (DHCP)"); await p.click("Continuar");
+    await p.see("Links de internet"); await p.click("Continuar"); await p.see("Dois firewalls"); must((await field("IP deste firewall na rede interna")) === "10.0.5.2/24", "node address not derived"); await p.click("Continuar"); await p.see("respostas são válidas"); await p.click("Concluir instalação"); await p.see("Tudo em ordem");
+    const a = (await t.post("/mock", {})).answered, want = { site_name: "2º Ofício de Teste", node: "a", lan: { device: "eth2", address: "10.0.5.2/24" }, sync: { device: "eth3", address: "172.31.255.1/30" }, dhcp: { enabled: true, start: "10.0.5.100", end: "10.0.5.200" } };
+    for (const k in want) must(JSON.stringify(a[k]) === JSON.stringify(want[k]), `${k}: ${JSON.stringify(a[k])}`); must(a.ha.lan_vip === "10.0.5.1/24" && a.ha.peer_lan === "10.0.5.3/24" && a.wans.length === 2 && a.wans[0].mode === "dhcp", JSON.stringify(a));
+  });
+  t.ok("no script or policy error", !p.errors.length, [...new Set(p.errors)].slice(0, 3).join(" | "));
+});

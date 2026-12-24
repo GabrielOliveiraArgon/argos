@@ -103,6 +103,7 @@ async function route() {
     if (signal.aborted) return;
     const box = h("div"); main.replaceChildren(box);
     mod.default(box, ctx);
+    box.querySelector(".tabs [aria-current]")?.scrollIntoView({ block: "nearest", inline: "center" });
     if (!same && drawer) main.focus({ preventScroll: true });
   } catch (e) { console.error(e); if (!signal.aborted) mount(main, failed(new Error("Esta tela não abriu. Atualize a página e tente de novo."), route)); }
   drawer = false;

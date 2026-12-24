@@ -1,6 +1,6 @@
 // S07
 import { h, mount, head, tag, sheet, empty, panel, kv, icon, skeleton } from "../ui.js";
-import { S, on, edit, newId, saveItem, ifName, ifOpts, gwName, now } from "../state.js";
+import { S, on, edit, newId, saveItem, ifOpts, gwName, now } from "../state.js";
 import { actions, addBtn, onOff } from "../crud.js";
 import { V, ms, pct, duration } from "../format.js";
 import { metric, metricChart, vigil } from "../charts.js";
@@ -35,7 +35,7 @@ export default function (root, ctx) {
       live[g.id] = h("div", skeleton(2)); const same = all.filter((x) => x.tier === g.tier && x.enabled), share = same.reduce((n, x) => n + x.weight, 0);
       if (!charts[g.id]) { charts[g.id] = h("div"); metricChart(charts[g.id], [{ metric: "gw_latency_ms", label: g.id, name: "Atraso" }], { fmt: ms, height: 170, label: `Atraso de ${gwName(g.id)} na última hora` }, ctx.signal); }
       return panel(gwName(g.id), h("div.cols.wide-l", h("div", h("h3", "Atraso na última hora"), charts[g.id]), live[g.id]), {
-        sub: `${TIER[g.tier]}${same.length > 1 && g.enabled ? `, com ${Math.round((g.weight / share) * 100)}% da carga` : ""} · ${ifName(g.interface)} · gateway ${g.address === "dhcp" ? "automático" : g.address} · testa ${g.monitor}`, actions: [onOff(gwName(g.id), gws, g), actions(gwName(g.id), gws, g, open)] });
+        sub: `${TIER[g.tier]}${same.length > 1 && g.enabled ? `, com ${Math.round((g.weight / share) * 100)}% da carga` : ""} · porta ${S.draft.interfaces.find((i) => i.id === g.interface)?.device} · gateway ${g.address === "dhcp" ? "automático" : g.address} · testa ${g.monitor}`, actions: [onOff(gwName(g.id), gws, g), actions(gwName(g.id), gws, g, open)] });
     }), all.length === 1 && h("p.muted.row", icon("info"), "Com um segundo link cadastrado, a internet continua quando este cair."));
     paint();
   });
