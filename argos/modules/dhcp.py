@@ -15,6 +15,8 @@ log = logging.getLogger("argos.dhcp")
 UNIT = "argos-dnsmasq"
 CONF = str(RENDERED / "dnsmasq.conf")
 LEASES = VAR / "dhcp.leases"
+SIZES = {None: "", 8: "b", 16: "s", 32: "i"}          # of a number; without one dnsmasq picks the smallest that fits
+UEFI = (6, 7, 8, 9, 10, 11)                          # option 93: machines that boot by UEFI
 
 
 def scopes(cfg: Config) -> List[DhcpScope]:
@@ -45,12 +47,22 @@ class DhcpModule:
                "dhcp-authoritative", f"dhcp-leasefile={LEASES}", "log-facility=-"]
         for dev in sorted({cfg.iface(s.interface).l3_device for s in scopes(cfg)}):
             out.append(f"interface={dev}")
+        if any(s.boot_file_uefi for s in scopes(cfg)):
+            out += [f"dhcp-match=set:boot-uefi,option:client-arch,{n}" for n in UEFI]
         for s in scopes(cfg):
             gw = s.router or router(cfg, s, node)
             out += [f"dhcp-range=set:{s.id},{s.range_start},{s.range_end},{s.netmask},{s.lease_minutes}m",
                     f"dhcp-option=tag:{s.id},option:router,{gw}",
                     f"dhcp-option=tag:{s.id},option:dns-server,{','.join(s.dns) or gw}",
                     f"dhcp-option=tag:{s.id},option:domain-name,{s.domain}"]
+            # Text goes between quotes, or dnsmasq would read "10.0.0.5" as an address and "5" as a number.
+            out += [f"dhcp-option=tag:{s.id},{o.code}," + (f'"{o.value}"' if o.kind == "text" else o.value + SIZES[getattr(o, "size", None)])
+                    for o in s.options]
+            if s.boot_server:                        # the hyphen: no scope can have this name
+                split = s.boot_file_uefi and s.boot_file_uefi != s.boot_file
+                out.append(f"dhcp-boot=tag:{s.id},{'tag:!boot-uefi,' if split else ''}{s.boot_file},,{s.boot_server}")
+                if split:
+                    out.append(f"dhcp-boot=tag:{s.id},tag:boot-uefi,{s.boot_file_uefi},,{s.boot_server}")
             out += [f"dhcp-host={r.mac.lower()},{r.address}" + (f",{r.hostname}" if r.hostname else "")
                     for r in s.reservations if r.enabled]
         return [File(CONF, "\n".join(out) + "\n")]
@@ -75,6 +87,9 @@ class DhcpModule:
             if mac in seen or address in seen:
                 errors.append(f"DHCP: reserva repetida: {mac} {address}")
             seen |= {mac, address}
+        errors += [f"DHCP: o número da opção {code} é grande demais: {n}"           # dnsmasq would cut it without a word
+                   for code, n, size in re.findall(r"^dhcp-option=tag:[^,]+,(\d+),(\d+)([bsi]?)$", text, re.M)
+                   if int(n) >> {"b": 8, "s": 16}.get(size, 32)]
         return errors or tool_errors(run("dnsmasq", "--test", "-C", str(staged[CONF])), "DHCP")
 
     def apply(self, cfg: Config, node: str, changed: List[str]) -> None:

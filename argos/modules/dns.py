@@ -35,7 +35,7 @@ from zoneinfo import ZoneInfo
 
 from .. import lists
 from ..contracts import ETC, RENDERED, VAR, Context, File
-from ..model import Config, Dns, LockedPolicy, Schedule, ip, locked_policies
+from ..model import Config, Dns, DnsRecord, LockedPolicy, Schedule, ip, locked_policies
 
 log = logging.getLogger("argos.dns")
 UNIT = "argos-unbound"
@@ -47,10 +47,15 @@ MARKER = "argos-check.invalid"
 BUILTIN = {"10.in-addr.arpa", "168.192.in-addr.arpa", "254.169.in-addr.arpa", "d.f.ip6.arpa", "home.arpa", "test",
            *(f"{n}.172.in-addr.arpa" for n in range(16, 32))}
 PRIVATE = ["10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "fc00::/7", "fe80::/10"]
+# What an outside server may not answer. Not 127.0.0.0/8: mail block lists answer there.
+INSIDE = ["10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "169.254.0.0/16", "fc00::/7", "fe80::/10", "::ffff:10.0.0.0/104",
+          "::ffff:172.16.0.0/108", "::ffff:192.168.0.0/112", "::ffff:169.254.0.0/112"]
 GIVEN = VAR / "shared" / "resolved.json"             # copied to the other node by ha
 MAX_GIVEN = 20000
+PAUSE = VAR / "shared" / "dns_pause.json"            # the same
+MAX_PAUSE_S = 86400
 QUERY = re.compile(r"query\[(\S+)\] (\S+) from (\S+)\s*$")
-REPLY = re.compile(r"reply: (\S+) (\S+) (\S+) IN (\S+) ([\d.]+) ([01]) \d+\s*$")
+REPLY = re.compile(r"reply: (\S+) (\S+) (\S+) IN (\S+) ([\d.]+) ([01]) (\d+)\s*$")
 
 
 def run(*args: str, timeout: float = 60) -> subprocess.CompletedProcess:
@@ -102,39 +107,62 @@ def active(cfg: Config, now: datetime) -> Tuple[str, ...]:
     return tuple(p.id for p in cfg.dns.policies if p.enabled and p.filtering and in_schedule(p.schedule, now))
 
 
+def paused_until() -> Optional[float]:
+    """End of the pause of the filter. A damaged file is no pause."""
+    try:
+        until, now = json.loads(PAUSE.read_text())["until"], time.time()
+        return float(until) if now < until <= now + MAX_PAUSE_S + 60 else None
+    except (OSError, ValueError, KeyError, TypeError):
+        return None
+
+
+def moment(cfg: Config) -> Tuple[Tuple[str, ...], bool]:
+    """What changes by itself with time: a View made at another moment is out of date."""
+    return active(cfg, local_now(cfg)), paused_until() is not None
+
+
+def trusted(dns: Dns) -> Set[str]:
+    """Domains that may answer with inside addresses. An own alias counts: somebody wrote its target by hand."""
+    return {*dns.may_be_inside(), *(r.value for r in dns.records if r.enabled and r.type == "CNAME")}
+
+
 # ---------- what the configuration means ----------
 class Policy:
     """A DnsPolicy ready to be asked about names. The compiler and the log reader both use it.
-    Order: danger lists, then allowed names, then blocks, then the group's default."""
+    Order: danger lists, then allowed names, then blocks, then the group's default.
+    A pause leaves the danger lists, and the block of encrypted DNS: a browser that got out would stay out after it."""
 
-    def __init__(self, p, dns: Dns, on: bool):
+    def __init__(self, p, dns: Dns, on: bool, paused: bool = False):
         self.id = p.id
         self.nets = [ipaddress.ip_network(c) for c in p.clients] if p.enabled else []
         used = [b for b in dns.blocklists if on and b.enabled and b.id in p.blocklists]
         self.danger: Set[str] = {b.id for b in used if b.beats_allowed}
-        self.lists: Set[str] = {b.id for b in used} - self.danger
+        self.lists: Set[str] = set() if paused else {b.id for b in used} - self.danger
         self.danger_names: Set[str] = set(dns.danger_domains) if on else set()
-        self.deny = on and p.default_action == "deny"
+        filters = on and not paused
+        self.deny = filters and p.default_action == "deny"
         # A domain with servers of its own is always meant to resolve.
         self.allowed: Set[str] = set(p.allowed_domains) | {z.domain for z in dns.forward_zones if z.enabled} if on else set()
-        self.safe = on and p.safe_search
+        self.safe = filters and p.safe_search
         self.own: Dict[str, str] = {}                # name -> reason
         if on and dns.block_encrypted_dns:
             self.own.update({d: "encrypted_dns" for d in lists.data("encrypted_dns")["domains"]})
-        for s in lists.data("services") if on else []:
+        for s in lists.data("services") if filters else []:
             if s["id"] in p.blocked_services:
                 self.own.update({d: f"service:{s['id']}" for d in s["domains"]})
-        if on:
+        if filters:
             self.own.update({d: "rule" for d in p.blocked_domains})
 
 
 class View:
     """The policies at one moment plus the list index: what happens to a name for a client, and why."""
 
-    def __init__(self, cfg: Config, now: datetime, index: Optional[lists.Index] = None):
+    def __init__(self, cfg: Config, now: datetime, index: Optional[lists.Index] = None, paused: bool = False):
         self.active = active(cfg, now)
+        self.moment = (self.active, paused)
+        self.trusted = trusted(cfg.dns) if cfg.dns.rebind_protection else None
         self.records = {r.name for r in cfg.dns.records if r.enabled}
-        self.policies = [Policy(p, cfg.dns, p.id in self.active) for p in cfg.dns.policies]
+        self.policies = [Policy(p, cfg.dns, p.id in self.active, paused) for p in cfg.dns.policies]
         self.default = next(p for p in self.policies if p.id == "default")
         self.index = index
         self.policy = lru_cache(4096)(self._policy)
@@ -323,6 +351,7 @@ class DnsModule:
         self.updating = False
         self.error = ""
         self.listening: Optional[Tuple[bool, bool]] = None
+        self.until: Optional[float] = None           # end of the pause in force
 
     def render(self, cfg: Config, node: str) -> List[File]:
         dns = cfg.dns
@@ -350,6 +379,8 @@ class DnsModule:
             out.append(f'domain-insecure: "{z.domain}."')
         for d in sorted({s for z in forwards for s in suffixes(z.domain) if s in BUILTIN}):
             out.append(f'local-zone: "{d}." nodefault')
+        if dns.rebind_protection:
+            out += [f"private-address: {n}" for n in INSIDE] + [f'private-domain: "{d}."' for d in sorted(trusted(dns))]
         # Everyone outside the networks that filters.conf allows is refused, which is unbound's default.
         out += self._records(dns)
         out += [f'include: "{FILTERS}*"']            # with a wildcard, a missing file is not an error
@@ -380,7 +411,7 @@ class DnsModule:
     def _records(dns: Dns) -> List[str]:
         recs = [r for r in dns.records if r.enabled]
         alias = {r.name: r.value for r in recs if r.type == "CNAME"}
-        hosts = {r.name for r in recs if r.type != "CNAME"}
+        hosts = {r.name for r in recs if r.type in ("A", "AAAA")}
         out = []
         for name in sorted({r.name for r in recs}):
             target, seen = name, set()
@@ -389,14 +420,21 @@ class DnsModule:
                 target = alias[target]
             # unbound follows an alias to the outside only in a redirect zone, and never into its own
             # local data, so an alias of an own record is written with that record's addresses.
-            outside = target not in hosts
+            outside = name in alias and target not in hosts
             wild = outside or any(r.wildcard for r in recs if r.name == name)
-            out.append(f'local-zone: "{name}." {"redirect" if wild else "transparent"}')
+            # A name with only TXT, MX or SRV of its own keeps the addresses it has outside.
+            out.append(f'local-zone: "{name}." {"redirect" if wild else "transparent" if target in hosts else "typetransparent"}')
             if outside:
                 out.append(f'local-data: "{name}. 300 IN CNAME {target}."')
             else:
-                out += [f'local-data: "{name}. 300 IN {r.type} {r.value}"' for r in recs if r.name == target and r.type != "CNAME"]
+                out += [f"local-data: '{name}. 300 IN {r.type} {DnsModule._rdata(r)}'" for r in recs if r.name == target and r.type != "CNAME"]
         return out
+
+    @staticmethod
+    def _rdata(r: DnsRecord) -> str:
+        if r.type == "TXT":                          # the whole line sits between single quotes
+            return '"' + r.value.replace("'", "\\039") + '"'
+        return {"MX": f"{r.priority} {r.value}.", "SRV": f"{r.priority} {r.weight} {r.port} {r.value}."}.get(r.type, r.value)
 
     def check(self, staged: Dict[str, Path]) -> List[str]:
         for path, copy in staged.items():
@@ -427,12 +465,26 @@ class DnsModule:
     def apply(self, cfg: Config, node: str, changed: List[str]) -> None:
         with self.lock:
             same = (self.view and self.cfg and cfg.dns == self.cfg.dns and networks(cfg) == networks(self.cfg)
-                    and active(cfg, local_now(cfg)) == self.view.active)
+                    and moment(cfg) == self.view.moment)
             self.cfg, self.node = cfg, node
             if changed or not same or not marker():
                 self.view = None                     # until it loads, a retry must not take the short way
                 self._load()
             self._run_locked(changed)
+            self._open_locked()
+
+    def _open_locked(self) -> None:
+        """Tell the firewall about the pause. The kernel ends it by itself, even if this daemon is dead."""
+        self.until = paused_until()
+        if not locked_policies(self.cfg.dns):
+            return
+        left = int((self.until or 0) - time.time())
+        script = "flush set inet argos dns_paused\n"
+        if left > 0:
+            script += f"add element inet argos dns_paused {{ ipv4 timeout {min(left, MAX_PAUSE_S)}s, ipv6 timeout {min(left, MAX_PAUSE_S)}s }}\n"
+        r = subprocess.run(["nft", "-f", "-"], input=script, capture_output=True, text=True, timeout=60)
+        if r.returncode:
+            raise RuntimeError(f"DNS: a pausa não chegou ao firewall: {r.stderr.strip()[:300]}")
 
     def _run_locked(self, changed: List[str]) -> None:
         locked = {locked_unit(l): locked_conf(l) for l in locked_policies(self.cfg.dns)}
@@ -459,7 +511,7 @@ class DnsModule:
             self.view, self.blocked_names = None, 0
             run("systemctl", "stop", UNIT)
             return
-        view = View(cfg, local_now(cfg))
+        view = View(cfg, local_now(cfg), paused=paused_until() is not None)
         lines, index = compile_filters(cfg, view)
         text = self.render(cfg, self.node)[0].content
         h = hashlib.sha256(text.encode())
@@ -510,7 +562,7 @@ class DnsModule:
         return False
 
     async def run(self, ctx: Context) -> None:
-        await asyncio.gather(self._updates(ctx), self._tail(ctx), self._share(ctx))
+        await asyncio.gather(self._updates(ctx), self._tail(ctx), self._share(ctx), self._follow(ctx))
 
     async def _updates(self, ctx: Context) -> None:
         """Keep the lists fresh and unbound loaded with them."""
@@ -526,8 +578,6 @@ class DnsModule:
                     dirty = dirty or changed
                     for name, msg in errors:
                         ctx.store.event("warn", "dns", f"Lista de bloqueio {name}: {msg}")
-                if self.view and active(cfg, local_now(cfg)) != self.view.active:
-                    dirty = True                     # a policy's schedule starts or ends
                 if dirty:
                     await asyncio.to_thread(self._sync, ctx)
                     dirty = False
@@ -550,6 +600,64 @@ class DnsModule:
                 self.cfg, self.node = ctx.get_config(), ctx.node
             self._load()
             self._run_locked([])
+            self._open_locked()
+
+    async def _follow(self, ctx: Context) -> None:
+        """Schedules and pauses start and end on time, whoever wrote the pause. Not in _updates: a slow download would hold it."""
+        said = ""
+        while True:
+            try:
+                cfg, until = ctx.get_config(), paused_until()
+                ctx.state["dns_paused_until"] = until
+                # A daemon that was off when the pause ended must not wait for the downloads either.
+                stale = self.view.moment != moment(cfg) if self.view else self.cfg is None
+                if cfg.dns.enabled and (stale or until != self.until):
+                    await asyncio.to_thread(self._sync, ctx)
+                said, wait = "", 1
+            except Exception as e:
+                log.exception("schedule or pause")
+                if str(e) != said:
+                    ctx.store.event("error", "dns", f"Falha ao mudar o filtro de DNS: {e}")
+                said, wait = str(e), 30
+            await asyncio.sleep(wait)
+
+    def pause(self, ctx: Context, minutes: int) -> Optional[float]:
+        """0 resumes. Returns the end of the pause once it is in force here; the other node follows the file."""
+        lists.write(PAUSE, [json.dumps({"until": time.time() + minutes * 60 if minutes else 0})], 0o600)
+        try:
+            self._sync(ctx)
+        except Exception:
+            if minutes:
+                lists.write(PAUSE, [json.dumps({"until": 0})], 0o600)
+            raise
+        ctx.state["dns_paused_until"] = paused_until()
+        return ctx.state["dns_paused_until"]
+
+    def router(self, engine: Any, ctx: Context) -> Any:
+        from fastapi import APIRouter, Body, HTTPException, Request
+        from ..auth import require_admin
+        r = APIRouter()
+
+        def change(request: Request, minutes: int) -> Dict[str, Any]:
+            user, cfg = require_admin(request), ctx.get_config()
+            if not cfg.dns.enabled:
+                raise HTTPException(409, "o filtro de sites está desligado")
+            if cfg.ha.enabled and ctx.state.get("ha_role") != "master":
+                raise HTTPException(409, "faça isso no firewall principal")
+            until = self.pause(ctx, minutes)
+            ctx.store.event("info", "audit", f"{user} pausou o filtro de sites por {minutes} min" if minutes else f"{user} retomou o filtro de sites",
+                            {"user": user, "until": until})
+            return {"dns_paused_until": until}
+
+        @r.post("/pause")
+        def pause(request: Request, minutes: int = Body(..., embed=True, ge=1, le=MAX_PAUSE_S // 60)):
+            return change(request, minutes)
+
+        @r.delete("/pause")
+        def resume(request: Request):
+            return change(request, 0)
+
+        return r
 
     async def _share(self, ctx: Context) -> None:
         """Keep the addresses given to locked groups on both nodes, so open sites survive a failover."""
@@ -628,14 +736,14 @@ class DnsModule:
         if not self.view:
             return None
         if m := REPLY.search(line):
-            client, name, qtype, rcode, took, cached = m.groups()
+            client, name, qtype, rcode, took, cached, size = m.groups()
             if client.startswith("127.0.1."):        # a locked group: its dnsmasq logs the real client
                 return None
             ms = round(float(took) * 1000, 1)
         elif m := QUERY.search(line):
             # shortcut: a locked group's rows have no time or error, add them from the reply lines if anyone misses them.
             qtype, name, client = m.groups()
-            rcode, cached, ms = "NOERROR", "0", None
+            rcode, cached, ms, size = "NOERROR", "0", None, 0
         else:
             return None
         name = name.lower().rstrip(".")
@@ -650,12 +758,21 @@ class DnsModule:
                 reason = "safe_search"
             if rcode not in ("NOERROR", "NXDOMAIN"):
                 status, reason = "error", rcode.lower()
+            elif self._rebind(name, qtype, rcode, int(size), reason):
+                status, reason = "blocked", "rebind"
             elif cached == "1":
                 status = "cached"
         if self.cfg and self.cfg.dns.anonymize_clients:
             client = ""
         return {"ts": time.time(), "client": client, "name": name, "qtype": qtype, "status": status,
                 "reason": reason, "policy": policy, "ms": ms}
+
+    def _rebind(self, name: str, qtype: str, rcode: str, size: int, reason: str) -> bool:
+        """unbound does not log that it dropped an inside address, but the answer is then only the question, with or without
+        EDNS (11 bytes): a real "no such address" also carries the zone's SOA.
+        shortcut: not seen behind an alias, or over DoT and DoH, whose answers are padded; read unbound's own word if it ever logs one."""
+        return (self.view.trusted is not None and rcode == "NOERROR" and qtype in ("A", "AAAA") and reason != "record"
+                and size in (len(name) + 18, len(name) + 29) and not any(s in self.view.trusted for s in suffixes(name)))
 
     # ---------- for the API ----------
     def check_domain(self, domain: str, client: str) -> Dict[str, str]:
@@ -675,7 +792,7 @@ class DnsModule:
 
     def status(self) -> Dict[str, Any]:
         warnings = [f"Lista de bloqueio com falha: {s['error']}" for s in lists.state().values() if s["error"]]
-        return {"domains_blocked": self.blocked_names, "updating": self.updating,
+        return {"domains_blocked": self.blocked_names, "updating": self.updating, "paused_until": paused_until(),
                 "warnings": warnings + ([self.error] if self.error else [])}
 
 

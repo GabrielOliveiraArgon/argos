@@ -1,7 +1,10 @@
 """The compiled filters are checked against View.verdict through a small model of unbound's tag matching.
 lab/test_dns.sh proves the same against the real unbound."""
+import asyncio
 import re
+import time
 from datetime import datetime
+from types import SimpleNamespace
 
 import httpx
 import pytest
@@ -180,7 +183,7 @@ def test_second_stage_render():
     assert 'interface-automatic-ports: "53 853 8053"' in t and "tls-service-key" in t
     assert 'local-zone: "168.192.in-addr.arpa." nodefault' in t
     assert 'name: "50.168.192.in-addr.arpa."\nforward-addr: 10.0.0.5\nforward-addr: fd00::5\n' in t
-    assert 'local-zone: "app.lan." redirect\nlocal-data: "app.lan. 300 IN A 10.0.0.8"' in t
+    assert 'local-zone: "app.lan." redirect\nlocal-data: \'app.lan. 300 IN A 10.0.0.8\'' in t
     assert "198.51.100.0/24" in D.networks(config(extra_clients=["198.51.100.0/24"]))
 
 
@@ -189,7 +192,7 @@ def test_render_upstreams_and_records():
         return D.module.render(config(**k), "a")[0].content
     t = text(**DNS)
     assert "forward-addr: 1.1.1.1@853#cloudflare-dns.com" in t and "forward-tls-upstream: yes" in t
-    assert 'local-data: "alias.lan. 300 IN A 192.168.50.7"' in t
+    assert "local-data: 'alias.lan. 300 IN A 192.168.50.7'" in t
     assert 'local-zone: "out.lan." redirect\nlocal-data: "out.lan. 300 IN CNAME example.org."' in t
     assert "forward-addr: 1.1.1.1@53\n" in text(upstream_mode="forward")
     assert "forward-zone" not in text(upstream_mode="recursive")
@@ -245,7 +248,7 @@ def test_update_keeps_the_old_copy_on_failure(monkeypatch):
 def test_log_line():
     m = D.DnsModule()
     m.view, _ = build(config(**DNS))
-    line = "[1700000000] unbound[1:0] reply: 192.168.50.200 {} A IN {} 0.012300 {} 56"
+    line = "[1700000000] unbound[1:0] reply: 192.168.50.200 {} A IN {} 0.012300 {} 99"
     assert m.row(line.format("www.Blocked.com.", "NXDOMAIN", 1))["status"] == "blocked"
     r = m.row(line.format("ok.com.", "NOERROR", 0))
     assert (r["status"], r["ms"], r["client"], r["qtype"]) == ("allowed", 12.3, "192.168.50.200", "A")
@@ -260,8 +263,149 @@ def test_log_line():
     assert m.row("[1] unbound[1:0] info: start of service") is None
 
 
+def test_text_mail_and_service_records():
+    recs = [{"id": "t", "name": "firm.com", "type": "TXT", "value": "v=spf1 it's ~all"},
+            {"id": "m1", "name": "firm.com", "type": "MX", "value": "mx1.firm.com"},
+            {"id": "m2", "name": "firm.com", "type": "MX", "value": "mx2.firm.com", "priority": 20},
+            {"id": "s", "name": "_sip._tcp.lan", "type": "SRV", "value": "pbx.lan", "port": 5060, "weight": 5},
+            {"id": "a", "name": "pbx.lan", "value": "10.0.0.8"}, {"id": "p", "name": "pbx.lan", "type": "TXT", "value": "x"},
+            {"id": "c", "name": "alias.lan", "type": "CNAME", "value": "firm.com"}]
+    t = D.module.render(config(records=recs), "a")[0].content
+    # typetransparent: the site of firm.com still opens
+    assert ("""local-zone: "firm.com." typetransparent\nlocal-data: 'firm.com. 300 IN TXT "v=spf1 it\\039s ~all"'\n"""
+            "local-data: 'firm.com. 300 IN MX 10 mx1.firm.com.'\nlocal-data: 'firm.com. 300 IN MX 20 mx2.firm.com.'\n") in t
+    assert "local-data: '_sip._tcp.lan. 300 IN SRV 10 5 5060 pbx.lan.'" in t and 'local-zone: "pbx.lan." transparent' in t
+    assert 'local-data: "alias.lan. 300 IN CNAME firm.com."' in t
+
+
+def test_inside_addresses_from_outside():
+    k = dict(rebind_exceptions=["intra.org"], forward_zones=[{"id": "z", "domain": "rede.interna", "servers": ["10.0.0.5"]}],
+             policies=[{"id": "default", "name": "T", "allowed_domains": ["gov.br"]}],
+             records=[{"id": "c", "name": "app.lan", "type": "CNAME", "value": "app.firm.com"}, {"id": "a", "name": "own.com", "value": "10.0.0.8"}])
+    t = D.module.render(config(**k), "a")[0].content
+    assert t.count("private-address: ") == 10 and "127.0.0.0" not in t
+    assert [x for x in t.splitlines() if x.startswith("private-domain")] == [
+        f'private-domain: "{d}."' for d in ("app.firm.com", "gov.br", "intra.org", "rede.interna")]
+    assert "private-" not in D.module.render(config(rebind_protection=False, **k), "a")[0].content
+    m = D.DnsModule()
+
+    def reason(name, size, qtype="A"):
+        return m.row(f"reply: 192.168.50.200 {name}. {qtype} IN NOERROR 0.001 0 {size}")["reason"]
+    m.view, _ = build(config(**k))
+    # sizes seen in unbound: nothing but the question, with EDNS and without
+    assert reason("bad.example.org", 44) == reason("bad.example.org", 33) == reason("bad.example.org", 44, "AAAA") == "rebind"
+    assert reason("bad.example.org", 81, "AAAA") == reason("bad.example.org", 44, "MX") == ""      # no such address: an SOA comes along
+    assert reason("own.com", 36, "AAAA") == "record" and reason("x.intra.org", 40) == ""
+    m.view, _ = build(config(rebind_protection=False))
+    assert reason("bad.example.org", 44) == ""
+
+
+def test_pause(monkeypatch, tmp_path):
+    monkeypatch.setattr(D, "PAUSE", tmp_path / "p.json")
+    put("ads", "ads.com")
+    put("bad", "bad.com")
+    pol = {"name": "T", "blocklists": ["ads", "bad"], "blocked_domains": ["b.com"], "blocked_services": ["tiktok"], "safe_search": True}
+    cfg = config(blocklists=[BL[0], {**BL[1], "beats_allowed": True}], danger_domains=["golpe.com"],
+                 policies=[{**pol, "id": "default"}, {**pol, "id": "deny", "clients": ["192.168.50.5"], "default_action": "deny"}])
+    view = D.View(cfg, datetime(2026, 12, 23, 10, 0), paused=True)
+    lines, index = D.compile_filters(cfg, view)
+    lists.write(lists.DIR / "index", (f"{d}\t{','.join(index[d])}\n" for d in sorted(index)))
+    view.index = lists.Index(lists.DIR / "index")
+    ask = unbound("".join(lines), view.records)
+    for client in ("192.168.50.200", "192.168.50.5"):
+        for name in ("ads.com", "b.com", "www.tiktok.com", "www.google.com", "other.org"):
+            assert view.verdict(name, client)[:2] == ("allowed", "") and ask(name, client) == "resolve"
+        for name, why in (("bad.com", "list:bad"), ("x.golpe.com", "danger"), ("use-application-dns.net", "encrypted_dns")):
+            assert view.verdict(name, client)[:2] == ("blocked", why) and ask(name, client) == "always_nxdomain"
+
+    now = time.time()
+    for text, on in ((f'{{"until": {now + 60}}}', True), (f'{{"until": {now - 1}}}', False), ('{"until": 0}', False), ("{", False), ("[]", False),
+                     ('{"until": "x"}', False), ('{"until": 9e99}', False), ('{"until": NaN}', False)):
+        D.PAUSE.write_text(text)
+        assert (D.paused_until() is not None) is on
+
+    sent = []
+    monkeypatch.setattr(D.subprocess, "run", lambda *a, **k: sent.append(k["input"]) or SimpleNamespace(returncode=0))
+    m = D.DnsModule()
+    m.cfg = cfg
+    lists.write(D.PAUSE, [f'{{"until": {now + 600}}}'])
+    m._open_locked()
+    assert re.fullmatch(r"flush set inet argos dns_paused\nadd element inet argos dns_paused \{ ipv4 timeout (59\d|600)s, ipv6 timeout \1s \}\n", sent[0])
+    lists.write(D.PAUSE, ['{"until": 0}'])
+    m._open_locked()
+    assert sent[1] == "flush set inet argos dns_paused\n"
+    m.cfg = config()
+    m._open_locked()
+    assert len(sent) == 2                            # no locked group: the set does not exist
+
+
+def test_pause_that_fails_is_undone(monkeypatch, tmp_path):
+    monkeypatch.setattr(D, "PAUSE", tmp_path / "p.json")
+    m, ctx = D.DnsModule(), SimpleNamespace(state={})
+    monkeypatch.setattr(m, "_sync", lambda ctx: None)
+    assert m.pause(ctx, 5) == ctx.state["dns_paused_until"] == D.paused_until()
+    assert m.pause(ctx, 0) is None and ctx.state["dns_paused_until"] is None
+
+    def fail(ctx):
+        raise RuntimeError("x")
+    monkeypatch.setattr(m, "_sync", fail)
+    with pytest.raises(RuntimeError):
+        m.pause(ctx, 5)
+    assert D.paused_until() is None
+
+
 def test_services_data():
     ids = [s["id"] for s in D.module.services()]
     assert len(ids) == len(set(ids)) > 50
     names = [d for s in lists.data("services") for d in s["domains"]] + lists.data("encrypted_dns")["domains"]
     assert all(norm_domain(n) == n and "." in n for n in names)
+
+
+def test_pause_route(monkeypatch, tmp_path):
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+    monkeypatch.setattr(D, "PAUSE", tmp_path / "p.json")
+    m, cfg, events, who = D.DnsModule(), [config()], [], ["ana", "admin"]
+    monkeypatch.setattr(m, "_sync", lambda ctx: None)
+    ctx = SimpleNamespace(state={}, get_config=lambda: cfg[0], store=SimpleNamespace(event=lambda *a: events.append(a)))
+    app = FastAPI()
+
+    async def signed(scope, receive, send):
+        scope["argos_user"] = tuple(who)
+        await app(scope, receive, send)
+    app.include_router(m.router(None, ctx), prefix="/api/dns")
+    http = TestClient(signed)
+    until = http.post("/api/dns/pause", json={"minutes": 15}).json()["dns_paused_until"]
+    assert 890 < until - time.time() <= 900 and m.status()["paused_until"] == until
+    assert events[0][1] == "audit" and "ana pausou o filtro de sites por 15 min" == events[0][2]
+    assert http.delete("/api/dns/pause").json() == {"dns_paused_until": None} and D.paused_until() is None
+    for bad in (0, 1441, "x", None):
+        assert http.post("/api/dns/pause", json={"minutes": bad}).status_code == 422
+    who[1] = "viewer"
+    assert http.post("/api/dns/pause", json={"minutes": 5}).status_code == 403
+    who[1], cfg[0] = "admin", config(enabled=False)
+    assert http.post("/api/dns/pause", json={"minutes": 5}).status_code == 409
+    ha = {"enabled": True, "secret": "x" * 32, "nodes": {"a": {"sync_address": "172.31.0.1"}, "b": {"sync_address": "172.31.0.2"}}}
+    cfg[0], ctx.state["ha_role"] = Config(ha=ha), "backup"
+    assert http.post("/api/dns/pause", json={"minutes": 5}).status_code == 409 and D.paused_until() is None
+
+
+def test_a_pause_of_the_other_node_starts_and_ends(monkeypatch, tmp_path):
+    monkeypatch.setattr(D, "PAUSE", tmp_path / "p.json")
+    m, cfg, seen = D.DnsModule(), config(), []
+    ctx = SimpleNamespace(state={}, get_config=lambda: cfg, store=SimpleNamespace(event=lambda *a: seen.append(a)))
+
+    def sync(ctx):
+        m.cfg, m.until = cfg, D.paused_until()
+        m.view = D.View(cfg, D.local_now(cfg), paused=m.until is not None)
+        seen.append(m.view.moment[1])
+    monkeypatch.setattr(m, "_sync", sync)
+
+    async def go():
+        t = asyncio.create_task(m._follow(ctx))
+        await asyncio.sleep(0.2)
+        lists.write(D.PAUSE, [f'{{"until": {time.time() + 1.5}}}'])
+        await asyncio.sleep(3.2)
+        t.cancel()
+    asyncio.run(go())
+    assert seen == [False, True, False]              # start of the daemon, pause, end by itself; nothing in between
