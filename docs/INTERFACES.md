@@ -38,6 +38,12 @@ Complements ARCHITECTURE.md and wins where they differ. Only the integrator edit
   `GET /ha/pair` with an HMAC of the code. argos-conntrackd starts before argos-keepalived; /run/argos survives restarts.
 - core: `argos.auth.hash_password(password) -> str`; at least 10 characters.
 
+## Known limits (the panel or the README says them)
+- A new block only counts for new connections; pausing or blocking a device also cuts the open ones.
+- Counters and per-source limits go back to zero when the rules are reloaded.
+- IPv6 on a WAN is by fixed address only: networkd ignores router announcements there on purpose. No automatic address nor delegated prefix yet.
+- No FTP helper. Passive FTP from inside works like any other connection; active FTP and an FTP server behind a port forward need their own rules.
+
 ## Marks
 - The outgoing gateway mark is set only on routed (forwarded) connections, not on ARGOS's own traffic.
 - Mask 0xfff belongs to the firewall: a new connection gets 0x100+n for the gateway it leaves by, saved in the ct mark.
