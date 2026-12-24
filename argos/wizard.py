@@ -3,6 +3,7 @@
 `build` changes nothing on the machine. Its only variable output is ha.secret, which is random.
 The answers format is in docs/ARCHITECTURE.md. A link in mode "pppoe" also has pppoe_user and pppoe_password.
 "state" ("SP") is optional and opens the sites of that state's notary bodies.
+"class" (1, 2 or 3) is the size class given by the CNJ, optional.
 "filter" is optional: {"mode": "deny" | "allow", "exempt": ["192.168.0.10"]}. deny, the default, opens only what is allowed.
 """
 import ipaddress
@@ -232,7 +233,7 @@ def build(answers: Dict[str, Any]) -> Config:
         "dhcp": dhcp,
         "ha": {"enabled": ha_on, "nodes": nodes, "virtual_ips": vips,
                **({"sync_interface": "sync", "secret": secrets.token_hex(32)} if ha_on else {})},
-        "system": {"site_name": str(a["site_name"]).strip()},
+        "system": {"site_name": str(a["site_name"]).strip(), "office_class": a.get("class") or None},
     }
     try:
         return Config.parse_obj(doc)

@@ -79,7 +79,7 @@ internet="ip route add default via 10.0.2.2 dev mgmt0 2>/dev/null; echo nameserv
 lab ssh "$LABNAME" fw1 "$internet
     apt-get purge -yq ulogd2-json ethtool >/dev/null 2>&1; ! dpkg -s ethtool >/dev/null 2>&1" || echo "note: could not remove the packages"
 
-A="|Cartorio de Teste||wan0|wan1|lan0|sync0"                 # firewall 1, name, state, ports
+A="|Cartorio de Teste|||wan0|wan1|lan0|sync0"                 # firewall 1, name, state, class, ports
 A="$A|Fibra|2|10.10.1.2/24|10.10.1.1||1"                    # WAN1 static, WAN2 DHCP
 A="$A|192.168.50.1/24|s|||172.31.0.1/30||n"                 # LAN, two firewalls, sync
 A="$A||||||||$PASSWORD|$PASSWORD"                             # DHCP, filter, confirm, user, password

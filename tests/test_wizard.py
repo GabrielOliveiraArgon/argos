@@ -67,6 +67,13 @@ def test_notary_profile():
     assert "arpensp.org.br" in policy("sp").allowed_domains and "arpensp.org.br" not in policy("MG").allowed_domains
 
 
+def test_office_class():
+    assert build(changed("class", 2)).system.office_class == 2
+    assert build(changed("class", 0)).system.office_class is None and build(FULL).system.office_class is None
+    with pytest.raises(AnswerError):
+        build(changed("class", 4))
+
+
 def test_pppoe():
     c = build(changed("wans.1", {"device": "eth1", "mode": "pppoe", "pppoe_user": "cliente@operadora", "pppoe_password": "x1#y"}))
     assert c.iface("wan2").l3_device == "ppp_wan2" and c.gateways[1].address == "dhcp"

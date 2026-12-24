@@ -257,6 +257,7 @@ def summary(c: Config) -> None:
     print("  Entrada pela internet bloqueada, saída pela rede interna liberada.")
     print("  Sites: " + ("só os liberados." if c.dns.policies[0].default_action == "deny" else "todos, menos os bloqueados.")
           + "".join(f" Sem filtro: {', '.join(p.clients)}." for p in c.dns.policies if not p.filtering))
+    print("  Recomendado depois, no painel: ligar a detecção de intrusão, primeiro só avisando e depois bloqueando.")
     print("  Sites de cartório (gov.br, CRC, e-Notariado, ONR, CENPROT...) sempre liberados.")
     via = os.environ.get("SSH_CONNECTION", "").split()
     if len(via) == 4:
@@ -360,11 +361,13 @@ def interactive(engine) -> None:
     if ask("Este é o firewall 1 (novo) ou vai se juntar a outro que já funciona (2)?", "1", lambda v: v in ("1", "2") or _raise("Digite 1 ou 2.")) == "2":
         install_second(ask_second(devs), engine)
         return
-    site, state = None, "SP"
+    site, state, size = None, "SP", "0"
     while True:
         site = ask("Nome do cartório", site)
         state = ask("Estado (sigla)", state, lambda v: re.fullmatch("[A-Za-z]{2}", v) or _raise("Digite a sigla, como SP."))
-        answers = ask_first(devs, site, state)
+        size = ask("Classe do cartório no CNJ: 1, 2 ou 3 (0 = não sei)", size,
+                   lambda v: v in ("0", "1", "2", "3") or _raise("Digite 1, 2, 3 ou 0."))
+        answers = {**ask_first(devs, site, state), "class": int(size)}
         try:
             summary(wizard.build(answers))
         except wizard.AnswerError as e:

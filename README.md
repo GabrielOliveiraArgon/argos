@@ -14,7 +14,7 @@ O instalador baixa tudo, faz algumas perguntas e coloca o firewall no ar. Enter 
 sugerido. Ele pergunta:
 
 - se esta máquina é o firewall 1 ou vai se juntar a outro que já funciona;
-- o nome e o estado do cartório;
+- o nome, o estado e a classe do cartório no CNJ (quem não souber a classe pode pular);
 - qual placa é WAN1, WAN2, LAN e SYNC (digite `p1` para a luz da placa 1 piscar);
 - se cada link de internet tem IP automático, fixo ou PPPoE;
 - o IP que os computadores usam como gateway;
