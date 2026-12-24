@@ -67,6 +67,11 @@ systemctl reset-failed; systemd-run -q --unit=office-dns unbound -d -c /etc/unbo
 systemd-run -q --unit=isp-web python3 -m http.server 80 --bind 10.10.1.1 -d /srv/www
 EOF
 on client <<'EOF' >/dev/null 2>&1
+cat > /root/answer.awk <<'X'
+/status:/ {sub(/,.*/, "", $6); s = $6}
+!/^;/ && NF {a = a " " $NF}
+END {print s a}
+X
 for a in 5 9 60; do ip addr add 192.168.50.$a/24 dev lan0; done
 EOF
 
@@ -135,13 +140,13 @@ put() { lab ssh "$N" fw1 "cat > /tmp/cfg.json"; }
 daemon() { lab ssh "$N" fw1 "systemctl stop drv 2>/dev/null; rm -f /tmp/rows /tmp/status; systemd-run -q --collect --unit=drv python3 /opt/argos/driver.py daemon"; }
 apply() { lab ssh "$N" fw1 "python3 /opt/argos/driver.py apply" 2>&1; }
 wait_for() { lab ssh "$N" fw1 "for i in \$(seq 100); do python3 -c 'import json;s=json.load(open(\"/tmp/status\"));raise SystemExit(not($1))' 2>/dev/null && exit 0; sleep 0.5; done; journalctl -u drv -n 20 --no-pager; exit 1"; }
-ANSWER='awk "/status:/{sub(/,.*/,\"\",\$6); s=\$6} !/^;/&&NF{a=a\" \"\$NF} END{print s a}"'
+ANSWER='awk -f /root/answer.awk'                     # status and the last field of each answer
 ask() { lab ssh "$N" client "dig +time=4 +tries=2 +noall +comments +answer -b $1 @${4:-192.168.50.2} $2 ${3:-A} | $ANSWER"; }
 # stdin: what | source | name | type | wanted answer. All asked at once, over one ssh connection.
 asks() {
   local t; t=$(cat); local i=0 got
   mapfile -t got < <(awk -F' *[|] *' -v a="$ANSWER" 'NF>4{printf "dig +time=4 +tries=2 +noall +comments +answer -b %s @%s %s %s | %s\n",$2,S,$3,$4,a}' S="${1:-192.168.50.2}" <<<"$t" | on client)
-  while IFS='|' read -r what _ _ _ want; do is "$(xargs <<<"$what")" "${got[i++]}" "$(xargs <<<"$want")"; done <<<"$t"
+  while IFS='|' read -r what _ _ _ want; do is "$(xargs <<<"$what")" "${got[i++]:-}" "$(xargs <<<"$want")"; done <<<"$t"
 }
 
 IFACES='"interfaces":[{"id":"lan","device":"lan0","role":"lan","mode":"static","addresses":{"a":["192.168.50.2/24"]}}]'
