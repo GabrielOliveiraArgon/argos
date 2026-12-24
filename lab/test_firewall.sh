@@ -294,7 +294,7 @@ is "loads with a block" "applied in*" "$(apply "$UPNP"',"rules":[{"id":"no","act
 try "the user's block wins" "FAILED TimeoutError*" isp 10.10.1.2 6001
 try "and the other port stays open" "10.10.1.1 on 6000" isp 10.10.1.2 6000
 gather
-is "loads without the package" "applied in*" "$(apply)"
+is "loads without the package" "applied in*" "$(apply '{}')"
 is "nothing opens" "FAILED TimeoutError*" "$(isp 10.10.1.2 6000)"
 on fw1 "nft delete table inet up"
 
