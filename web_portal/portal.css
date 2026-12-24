@@ -1,0 +1,33 @@
+/* Old phones open this page too: no light-dark(), no nesting. */
+:root {
+  color-scheme: light dark;
+  --bg: #f2f6f7; --surface: #ffffff; --border: #d8e2e5; --field: #7a8f96; --text: #10262d; --muted: #4d636b;
+  --accent: #0b657f; --accent-hover: #084f64; --on-accent: #ffffff;
+  --good: #17703f; --good-soft: #e2f3e9; --bad: #ac2230; --bad-soft: #fce8e8;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #0b1418; --surface: #121e24; --border: #26393f; --field: #66808a; --text: #e6eff1; --muted: #9db2b9;
+    --accent: #62c4dc; --accent-hover: #86d5e8; --on-accent: #06222b;
+    --good: #5ccb92; --good-soft: #143226; --bad: #ff9490; --bad-soft: #401d20;
+  }
+}
+* { box-sizing: border-box; }
+html { -webkit-text-size-adjust: 100%; }
+body { margin: 0; min-height: 100vh; display: flex; padding: 20px 16px; background: var(--bg); color: var(--text); font: 400 1rem/1.5 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
+main { width: 100%; max-width: 440px; margin: auto; padding: 32px 28px; background: var(--surface); border: 1px solid var(--border); border-radius: 14px; }
+.mark { display: block; width: 48px; height: 36px; margin-bottom: 18px; fill: none; stroke: var(--accent); stroke-width: 3.5; stroke-linecap: round; }
+.mark circle { fill: var(--accent); stroke: none; }
+h1 { margin: 0 0 20px; font-size: 1.5rem; line-height: 1.25; overflow-wrap: anywhere; }
+h2, label { display: block; margin: 0 0 6px; font-size: 1rem; font-weight: 600; }
+p { margin: 0 0 16px; }
+.terms { max-height: 38vh; overflow: auto; padding: 12px 14px; border: 1px solid var(--border); border-radius: 8px; font-size: .9375rem; white-space: pre-line; overflow-wrap: anywhere; }
+.note { margin: 8px 0 20px; color: var(--muted); font-size: .875rem; }
+.good, .bad { padding: 12px 14px; border-radius: 8px; font-weight: 600; }
+.good { color: var(--good); background: var(--good-soft); }
+.bad { color: var(--bad); background: var(--bad-soft); }
+input { width: 100%; min-height: 52px; padding: 0 14px; border: 1px solid var(--field); border-radius: 8px; background: transparent; color: inherit; font: 600 1.25rem/1 ui-monospace, Menlo, Consolas, monospace; letter-spacing: .08em; text-transform: uppercase; }
+input::placeholder { color: var(--muted); font-weight: 400; }
+button { width: 100%; min-height: 52px; border: 0; border-radius: 8px; background: var(--accent); color: var(--on-accent); font: inherit; font-size: 1.0625rem; font-weight: 600; cursor: pointer; }
+button:hover { background: var(--accent-hover); }
+:focus-visible { outline: 3px solid var(--accent); outline-offset: 2px; }
