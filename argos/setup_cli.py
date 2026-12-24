@@ -148,9 +148,13 @@ def ask_wan(i: int, dev: Dict[str, Any]) -> Dict[str, Any]:
     w: Dict[str, Any] = {"device": dev["device"], "monitor": wizard.MONITORS[i]}
     print(f"\n--- Internet {i + 1} ({dev['device']}) ---")
     w["name"] = ask("Nome do link (operadora)", f"Link {i + 1}")
-    fixed = ask("IP automático (1) ou IP fixo (2)", "1", lambda v: v in ("1", "2") or _raise("Digite 1 ou 2.")) == "2"
-    w["mode"] = "static" if fixed else "dhcp"
-    if fixed:
+    modes = {"1": "dhcp", "2": "static", "3": "pppoe"}
+    w["mode"] = modes[ask("IP automático (1), IP fixo (2) ou PPPoE, com usuário e senha (3)", "1",
+                          lambda v: v in modes or _raise("Digite 1, 2 ou 3."))]
+    if w["mode"] == "pppoe":
+        w["pppoe_user"] = ask("Usuário da operadora")
+        w["pppoe_password"] = getpass.getpass("Senha da operadora (não aparece na tela): ")
+    if w["mode"] == "static":
         w["address"] = ask("IP deste firewall com a máscara, ex. 200.0.0.2/29", next(iter(dev["addresses"]), None), _iface)
         w["gateway"] = ask("Gateway da operadora", dev["gateway"], _addr)
     return w
@@ -226,7 +230,7 @@ def ask_second(devs: List[Dict[str, Any]]) -> Dict[str, Any]:
 def summary(c: Config) -> None:
     print(f"\n=== Resumo: {c.system.site_name} ===")
     for i in c.interfaces:
-        text = "IP automático" if i.mode == "dhcp" else "como está hoje" if i.mode == "unmanaged" else \
+        text = "IP automático" if i.mode == "dhcp" else f"PPPoE ({i.pppoe_user})" if i.mode == "pppoe" else "como está hoje" if i.mode == "unmanaged" else \
             "  ".join(f"firewall {'1' if n == 'a' else '2'}: {', '.join(v)}" for n, v in sorted(i.addresses.items()))
         print(f"  {i.id.upper():<5} {i.device:<10} {text}")
     for v in c.ha.virtual_ips:

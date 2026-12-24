@@ -121,8 +121,8 @@ fw "systemctl disable argos" >/dev/null 2>&1
 check "reinicia sem o daemon" reboot_fw
 check "sem o daemon, regras e roteamento continuam" fw "$rules | grep -q 'hook forward' && ! systemctl is-active -q argos && test \$(cat /proc/sys/net/ipv4/ip_forward) = 1"
 check "regras corrompidas: bloqueio total" fw "cd /etc/argos/rendered; cp -p argos.nft /root/ok.nft; echo lixo >argos.nft
-    ! /opt/argos/packaging/argos-firewall-load && test \$(cat /proc/sys/net/ipv4/ip_forward) = 0 && test \$($rules | grep -c 'policy drop') = 2; r=\$?
-    cat /root/ok.nft >argos.nft; /opt/argos/packaging/argos-firewall-load; systemctl enable --now argos; exit \$r"
+    ! /opt/argos/current/packaging/argos-firewall-load && test \$(cat /proc/sys/net/ipv4/ip_forward) = 0 && test \$($rules | grep -c 'policy drop') = 2; r=\$?
+    cat /root/ok.nft >argos.nft; /opt/argos/current/packaging/argos-firewall-load; systemctl enable --now argos; exit \$r"
 
 fw "mkdir /root/bad && tar -xzf /root/push/argos.tar.gz -C /root/bad --strip-components=1 && echo 'broken = True' >/root/bad/argos/api.py"
 state='cd / && sha256sum etc/argos/config.json etc/argos/node.json etc/argos/tls.key var/lib/argos/revisions/*'
@@ -131,6 +131,7 @@ refuse "atualização com defeito é recusada" job bad "--source /root/bad"
 check "e a versão anterior volta ao ar" client "for i in \$(seq 30); do $panel && exit 0; sleep 1; done; exit 1"
 check "atualiza" job good "--source /root/push/argos.tar.gz"
 check "configuração e revisões intactas" test "$before" = "$(fw "$state")"
+check "guarda a versão anterior" fw "ls /opt/argos/releases; test \$(ls /opt/argos/releases | wc -l) = 2 && test -e /opt/argos/current/argos/__main__.py"
 check "regras continuam carregadas" fw "$rules | grep -q 'hook forward'"
 check "remove" job gone "--uninstall --purge"
 check "nada sobra" fw "! nft list table inet argos 2>/dev/null; for f in /opt/argos* /etc/argos /var/lib/argos /etc/systemd/system/argos* /etc/systemd/network/05-argos-*; do test ! -e \$f || { ls -d \$f; exit 1; }; done"

@@ -53,6 +53,11 @@ def test_single_node_one_wan():
     assert [r.id for r in c.firewall.rules] == ["lan_out"] and c.firewall.rules[0].out_interfaces == ["wan1"]
 
 
+def test_pppoe():
+    c = build(changed("wans.1", {"device": "eth1", "mode": "pppoe", "pppoe_user": "cliente@operadora", "pppoe_password": "x1#y"}))
+    assert c.iface("wan2").l3_device == "ppp_wan2" and c.gateways[1].address == "dhcp"
+
+
 @pytest.mark.parametrize("path,value,where", [
     ("site_name", " ", "site_name"),
     ("lan.address", "192.168.0.2", "lan.address"),
@@ -63,7 +68,8 @@ def test_single_node_one_wan():
     ("lan", None, "lan"),
     ("wans", [], "wans"),
     ("wans.0.gateway", "198.51.100.1", "wans.0.gateway"),
-    ("wans.0.mode", "pppoe", "wans.0.mode"),
+    ("wans.0.mode", "4g", "wans.0.mode"),
+    ("wans.1.mode", "pppoe", "wans.1.pppoe_user"),
     ("sync", None, "sync"),
     ("sync.address", "192.168.0.9/24", "ha.peer_sync"),
     ("dhcp.start", "192.168.1.100", "dhcp.start"),
@@ -114,7 +120,7 @@ def test_terminal_ha_mostly_enter(monkeypatch):
 
 
 def test_terminal_two_ports_asks_again_on_error(monkeypatch):
-    typed(monkeypatch, "", "eth0", "9", "", "", "3", "", "10.0.0.1", "10.0.0.1/24", "n")
+    typed(monkeypatch, "", "eth0", "9", "", "", "4", "", "10.0.0.1", "10.0.0.1/24", "n")
     c = build(setup_cli.ask_first(PORTS[:2], "Exemplo"))
     assert [(i.id, i.device) for i in c.interfaces] == [("lan", "eth1"), ("wan1", "eth0")] and not c.dhcp
 

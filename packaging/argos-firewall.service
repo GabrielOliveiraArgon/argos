@@ -11,7 +11,7 @@ ConditionPathExists=/etc/argos/config.json
 [Service]
 Type=oneshot
 RemainAfterExit=yes
-ExecStart=/opt/argos/packaging/argos-firewall-load
+ExecStart=/opt/argos/current/packaging/argos-firewall-load
 
 [Install]
 WantedBy=sysinit.target

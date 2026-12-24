@@ -12,6 +12,7 @@ set -euo pipefail
 
 REPO=GabrielOliveiraArgon/argos
 DEST=/opt/argos
+RELEASES=$DEST/releases            # one directory per version; $DEST/current points to the one in use
 UNITS=/etc/systemd/system
 JOURNAL=/etc/systemd/journald@argos-dns.conf
 TMPFILES=/etc/tmpfiles.d/argos.conf
@@ -19,7 +20,7 @@ RESOLV_OLD=/etc/resolv.conf.before-argos
 APPARMOR=/etc/apparmor.d/local/usr.sbin.unbound
 PACKAGES="nftables unbound dns-root-data keepalived conntrackd conntrack dnsmasq-base ulogd2 ulogd2-json
 python3-fastapi python3-uvicorn python3-pydantic python3-httpx python3-cryptography python3-ldap3 iproute2 iputils-ping iputils-arping
-traceroute bind9-dnsutils tcpdump ethtool curl ca-certificates openssl"
+traceroute bind9-dnsutils tcpdump ethtool ppp curl ca-certificates openssl"
 # ARGOS runs these programs with its own units. Debian's nftables.service flushes every rule when it stops.
 DISTRO_UNITS="nftables unbound unbound-resolvconf keepalived conntrackd ulogd2"
 
@@ -36,7 +37,7 @@ uninstall() {
     done
     sysctl -qw net.ipv4.ip_forward=0
     nft delete table inet argos 2>/dev/null || true
-    rm -rf "$DEST" "$DEST.old" "$DEST.new" /usr/local/bin/argos /run/argos "$JOURNAL" "$TMPFILES"
+    rm -rf "$DEST" /usr/local/bin/argos /run/argos "$JOURNAL" "$TMPFILES"
     if [ -f "$APPARMOR" ]; then sed -i '/# BEGIN ARGOS/,/# END ARGOS/d' "$APPARMOR"; fi
     if [ -e "$RESOLV_OLD" ] || [ -L "$RESOLV_OLD" ]; then
         mv -f "$RESOLV_OLD" /etc/resolv.conf
@@ -71,8 +72,8 @@ install_packages() {
     apt-get install -yq --no-install-recommends $missing </dev/null
 }
 
-fetch() { # source ref -> $DEST.new
-    local src=$1 tmp=$WORK/src part
+fetch() { # source ref -> $RELEASES/.new, and VERSION
+    local src=$1 tmp=$WORK/src new=$RELEASES/.new part
     mkdir "$tmp"
     if [ -z "$src" ]; then
         say "Baixando o ARGOS de github.com/$REPO ($2)"
@@ -86,30 +87,55 @@ fetch() { # source ref -> $DEST.new
         tar -xzf "$src" -C "$tmp" --strip-components=1 --no-same-owner
     fi
     [ -f "$tmp/argos/__main__.py" ] || die "Isto não parece ser o ARGOS: falta argos/__main__.py."
-    rm -rf "$DEST.new"
-    mkdir "$DEST.new"
+    rm -rf "$new"
+    mkdir -p "$new"
     for part in argos web packaging install.sh README.md; do
-        if [ -e "$tmp/$part" ]; then cp -r "$tmp/$part" "$DEST.new/"; fi
+        if [ -e "$tmp/$part" ]; then cp -r "$tmp/$part" "$new/"; fi
     done
-    chown -R root:root "$DEST.new"
-    chmod -R u=rwX,go=rX "$DEST.new"
-    PYTHONPATH=$DEST.new python3 -P -c 'import argos.__main__' || die "Esta versão do ARGOS não abre neste Debian. Nada foi trocado."
-    python3 -m compileall -q "$DEST.new/argos"
+    chown -R root:root "$new"
+    chmod -R u=rwX,go=rX "$new"
+    VERSION=$(PYTHONPATH=$new python3 -P -c 'import argos, argos.__main__; print(argos.__version__)') ||
+        die "Esta versão do ARGOS não abre neste Debian. Nada foi trocado."
+    [[ $VERSION =~ ^[0-9]+\.[0-9]+\.[0-9]+[a-z0-9.-]*$ ]] || die "Número de versão inesperado: $VERSION"
+    python3 -m compileall -q "$new/argos"
+}
+
+point_to() { # release name; the link changes in one step
+    ln -sfn "releases/$1" "$DEST/current.new"
+    mv -T "$DEST/current.new" "$DEST/current"
+}
+
+# Sets PREVIOUS to the release that was in use, if any.
+switch_release() {
+    PREVIOUS=$(basename "$(readlink "$DEST/current" || true)")
+    if [ -d "$RELEASES/$VERSION" ]; then       # the same version again
+        rm -rf "$RELEASES/$VERSION.previous"
+        mv "$RELEASES/$VERSION" "$RELEASES/$VERSION.previous"
+        if [ "$PREVIOUS" = "$VERSION" ]; then
+            PREVIOUS=$VERSION.previous
+            point_to "$PREVIOUS"
+        fi
+    fi
+    mv "$RELEASES/.new" "$RELEASES/$VERSION"
+    point_to "$VERSION"
 }
 
 place_files() {
-    install -m 644 "$DEST"/packaging/*.service "$UNITS/"
-    install -m 644 "$DEST/packaging/$(basename "$JOURNAL")" "$JOURNAL"
-    install -m 644 "$DEST/packaging/argos.tmpfiles" "$TMPFILES"
+    local unit
+    for unit in "$DEST"/current/packaging/*.service "$DEST"/current/packaging/units/*.service; do
+        if [ -e "$unit" ]; then install -m 644 "$unit" "$UNITS/"; fi
+    done
+    install -m 644 "$DEST/current/packaging/$(basename "$JOURNAL")" "$JOURNAL"
+    install -m 644 "$DEST/current/packaging/argos.tmpfiles" "$TMPFILES"
     systemd-tmpfiles --create "$TMPFILES"
     # -P: never import from the directory the command is typed in
-    printf '#!/bin/sh\nPYTHONPATH=/opt/argos exec /usr/bin/python3 -P -m argos "$@"\n' >/usr/local/bin/argos
+    printf '#!/bin/sh\nPYTHONPATH=/opt/argos/current exec /usr/bin/python3 -P -m argos "$@"\n' >/usr/local/bin/argos
     chmod 755 /usr/local/bin/argos
     systemctl daemon-reload
     if [ -d /etc/apparmor.d/local ]; then
         touch "$APPARMOR"
         sed -i '/# BEGIN ARGOS/,/# END ARGOS/d' "$APPARMOR"
-        { echo "# BEGIN ARGOS"; cat "$DEST/packaging/apparmor-unbound"; echo "# END ARGOS"; } >>"$APPARMOR"
+        { echo "# BEGIN ARGOS"; cat "$DEST/current/packaging/apparmor-unbound"; echo "# END ARGOS"; } >>"$APPARMOR"
         if [ -f /etc/apparmor.d/usr.sbin.unbound ] && command -v apparmor_parser >/dev/null; then
             apparmor_parser -r /etc/apparmor.d/usr.sbin.unbound || true
         fi
@@ -179,9 +205,7 @@ main() {
     install_packages
     fetch "$source" "$ref"
     install -d -m 711 /etc/argos /var/lib/argos
-    rm -rf "$DEST.old"
-    if [ -d "$DEST" ]; then mv "$DEST" "$DEST.old"; fi
-    mv "$DEST.new" "$DEST"
+    switch_release
     place_files
     make_tls
     take_dns
@@ -191,15 +215,19 @@ main() {
         enable_units
         systemctl restart argos
         if ! panel_answers; then
-            [ -d "$DEST.old" ] || die "O painel não respondeu. Veja: journalctl -u argos"
+            [ -n "$PREVIOUS" ] || die "O painel não respondeu. Veja: journalctl -u argos"
             say "A versão nova não respondeu. Voltando para a anterior"
-            rm -rf "$DEST"
-            mv "$DEST.old" "$DEST"
+            point_to "$PREVIOUS"
+            rm -rf "${RELEASES:?}/$VERSION"
             place_files
             systemctl restart argos
             die "A atualização foi desfeita e a versão anterior voltou. Veja: journalctl -u argos"
         fi
-        say "ARGOS atualizado."
+        local old
+        for old in "$RELEASES"/*; do
+            case $(basename "$old") in "$VERSION" | "$PREVIOUS") ;; *) rm -rf "$old" ;; esac
+        done
+        say "ARGOS atualizado para a versão $VERSION."
         return
     fi
 

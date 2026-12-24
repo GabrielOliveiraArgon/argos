@@ -16,7 +16,7 @@ sugerido. Ele pergunta:
 - se esta máquina é o firewall 1 ou vai se juntar a outro que já funciona;
 - o nome do cartório;
 - qual placa é WAN1, WAN2, LAN e SYNC (digite `p1` para a luz da placa 1 piscar);
-- se cada link de internet tem IP automático ou fixo;
+- se cada link de internet tem IP automático, fixo ou PPPoE;
 - o IP que os computadores usam como gateway;
 - se vai existir um segundo firewall e os IPs próprios de cada um;
 - se o ARGOS distribui IP (DHCP) e a faixa;

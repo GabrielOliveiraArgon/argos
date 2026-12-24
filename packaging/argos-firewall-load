@@ -5,6 +5,6 @@ if nft -f /etc/argos/rendered/argos.nft; then
     exec sysctl -qw net.ipv4.ip_forward=1
 fi
 sysctl -qw net.ipv4.ip_forward=0
-nft -f /opt/argos/packaging/fallback.nft
+nft -f /opt/argos/current/packaging/fallback.nft
 echo "argos: as regras salvas nao carregaram; bloqueio total ativado" >&2
 exit 1

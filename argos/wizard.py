@@ -1,7 +1,7 @@
 """First-run answers -> Config. One source for the terminal and the web wizard.
 
 `build` changes nothing on the machine. Its only variable output is ha.secret, which is random.
-The answers format is in docs/ARCHITECTURE.md.
+The answers format is in docs/ARCHITECTURE.md. A link in mode "pppoe" also has pppoe_user and pppoe_password.
 """
 import ipaddress
 import json
@@ -119,12 +119,17 @@ def build(answers: Dict[str, Any]) -> Config:
         mode = w.get("mode", "dhcp")
         iface = {"id": id_, "role": "wan", "device": w.get("device"), "description": name}
         vip: Optional[ipaddress.IPv4Interface] = None
-        if mode not in ("dhcp", "static", "keep"):
-            _fail(f"{path}.mode", f"{name}: escolha dhcp, static ou keep.")
+        if mode not in ("dhcp", "static", "pppoe", "keep"):
+            _fail(f"{path}.mode", f"{name}: escolha dhcp, static, pppoe ou keep.")
         if mode != "static" and (extra.get("vip") or extra.get("peer_address")):
             _fail(f"ha.wans.{i}.vip", f"{name}: o IP virtual exige IP fixo no link.")
         if mode == "dhcp":
             iface["mode"], gateway = "dhcp", "dhcp"
+        elif mode == "pppoe":
+            if not w.get("pppoe_user") or not w.get("pppoe_password"):
+                _fail(f"{path}.pppoe_user", f"{name}: informe o usuário e a senha da operadora.")
+            iface.update(mode="pppoe", pppoe_user=w["pppoe_user"], pppoe_password=w["pppoe_password"])
+            gateway = "dhcp"
         elif mode == "static":
             ip = host(w.get("address"), f"{path}.address")
             gw = address(w.get("gateway"), f"{path}.gateway")
