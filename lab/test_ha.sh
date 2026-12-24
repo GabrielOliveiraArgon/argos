@@ -227,5 +227,10 @@ within 10 "fw1 lets the addresses go" vips fw1 no
 sleep 3; alive; ok $? "the same download goes on"; gap "LAN cable" 10
 lab link "$L" fw1 lan0 on
 
+echo "== unload"
+on fw2 "cd /opt/argos && for i in 1 2; do python3 -c 'from argos.modules.ha import module; module.unload()' || exit 1; done; ! systemctl is-active -q argos-keepalived && ! systemctl is-active -q argos-conntrackd && [ ! -e /run/argos/ha.state ]"
+ok $? "unload stops both services, twice in a row"
+vips fw2 no; ok $? "and leaves no virtual IP behind"
+
 [ $FAILED = 0 ] && echo "ALL PASS" || { echo "SOME FAILED"; for n in fw1 fw2; do echo "-- $n"; on $n "journalctl -b -u argos-keepalived -u argos-conntrackd -u lab-argos --no-pager | tail -${LOGS:-40}"; done; }
 exit $FAILED

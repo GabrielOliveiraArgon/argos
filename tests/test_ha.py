@@ -87,6 +87,17 @@ def test_yield_only_to_a_peer_that_can_serve():
         assert not y(c, True, down, bad)
 
 
+def test_unload_stops_both_and_clears_the_state(tmp_path, monkeypatch):
+    calls = []
+    monkeypatch.setattr(ha, "_ctl", lambda *a: calls.append(a))
+    for n in ("STATE", "YIELD", "RELEASED"):
+        monkeypatch.setattr(ha, n, tmp_path / n)
+        (tmp_path / n).touch()
+    ha.module.unload()
+    ha.module.apply(config(enabled=False), "a", [])
+    assert calls == [("stop", "argos-keepalived", "argos-conntrackd")] * 2 and not list(tmp_path.iterdir())
+
+
 def test_only_the_master_is_edited_while_both_are_in_touch():
     def ask(role, reachable, cfg=config()):
         ctx = SimpleNamespace(get_config=lambda: cfg, state={"ha_role": role, "peer": {"reachable": reachable, "name": "argos-a"}})

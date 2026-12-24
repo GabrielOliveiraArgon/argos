@@ -22,7 +22,6 @@ NOTIFY = RENDERED / "ha-notify.sh"
 STATE = RUN / "ha.state"            # written by NOTIFY: MASTER, BACKUP or FAULT
 YIELD = RUN / "ha.yield"            # 1: keepalived gives the addresses up; watched by keepalived
 PREEMPT_DELAY = 30                  # a returning node first copies connections and configuration
-UNITS = ("argos-conntrackd", "argos-keepalived")
 
 # Runs without the daemon, so a takeover never depends on it.
 SCRIPT = f"""#!/bin/sh
@@ -117,6 +116,12 @@ def _run(*cmd: str) -> subprocess.CompletedProcess:
     return subprocess.run(cmd, capture_output=True, text=True, timeout=40)
 
 
+def _ctl(*args: str) -> None:
+    r = _run("systemctl", *args)
+    if r.returncode:
+        raise RuntimeError(f"systemctl {' '.join(args)}: {r.stderr.strip()[-400:]}")
+
+
 def should_yield(cfg: Config, released: bool, gateways: dict, peer: dict) -> bool:
     """Give the addresses up only to a peer that can really take them, or nobody would serve."""
     if not peer.get("reachable") or peer.get("role") == "fault":
@@ -148,33 +153,31 @@ class Ha:
         r = _run("keepalived", "-t", "-l", "-f", str(conf))
         return [f"keepalived: {(r.stderr or r.stdout).strip()[-800:]}"] if r.returncode else []
 
-    def apply(self, cfg: Config, node: str, changed: List[str]) -> None:
-        def ctl(*a: str) -> None:
-            r = _run("systemctl", *a)
-            if r.returncode:
-                raise RuntimeError(f"systemctl {' '.join(a)}: {r.stderr.strip()[-400:]}")
+    def unload(self) -> None:
+        """Leave nothing running. keepalived takes the virtual IPs off when it stops."""
+        _ctl("stop", "argos-keepalived", "argos-conntrackd")
+        for f in (STATE, YIELD, RELEASED):
+            f.unlink(missing_ok=True)
 
-        RUN.mkdir(parents=True, exist_ok=True)
-        if not (cfg.ha.enabled and cfg.ha.sync_states):
-            ctl("stop", "argos-conntrackd")
+    def apply(self, cfg: Config, node: str, changed: List[str]) -> None:
         if not cfg.ha.enabled:
-            ctl("stop", "argos-keepalived")
-            for f in (STATE, YIELD, RELEASED):
-                f.unlink(missing_ok=True)
-            return
+            return self.unload()
+        RUN.mkdir(parents=True, exist_ok=True)
+        if not cfg.ha.sync_states:
+            _ctl("stop", "argos-conntrackd")
         if not YIELD.exists():
             _put(YIELD, "0\n")
         if cfg.ha.sync_states:
             if str(CONNTRACKD) in changed:
-                ctl("restart", "argos-conntrackd")
+                _ctl("restart", "argos-conntrackd")
                 for _ in range(10):                  # ask the peer for its connections again, once it listens
                     if not _run("conntrackd", "-C", str(CONNTRACKD), "-n").returncode:
                         break
                     time.sleep(0.2)
             else:
-                ctl("start", "argos-conntrackd")
+                _ctl("start", "argos-conntrackd")
         # a reload keeps the role; it also starts a stopped unit
-        ctl("reload-or-restart" if str(KEEPALIVED) in changed else "start", "argos-keepalived")
+        _ctl("reload-or-restart" if str(KEEPALIVED) in changed else "start", "argos-keepalived")
 
     # ---------- live state ----------
     def _role(self, cfg: Config) -> str:
