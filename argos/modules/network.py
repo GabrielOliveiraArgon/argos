@@ -293,6 +293,12 @@ class Network:
             cmd("systemctl", "restart", "systemd-networkd")
         else:
             cmd("networkctl", "reload")
+        # networkd may read the previous owner's file before it hears that we took our address away, and then
+        # believe the card still has it. Asking again, card by card, puts it back.
+        for name in () if want else old:
+            dev = name[len(PREFIX):-len(".network")]
+            if name.endswith(".network") and dev not in released:
+                cmd("networkctl", "reconfigure", dev, check=False)
         for dev in released:
             cmd("ip", "addr", "flush", "dev", dev, "scope", "global", check=False)
             cmd("ifup", dev, check=False)

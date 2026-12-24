@@ -88,3 +88,13 @@ mostra na tela. Apague o arquivo depois. Para instalar de uma pasta ou de um `.t
 
 As regras continuam valendo mesmo com o serviço parado e entram antes da rede quando a máquina liga.
 Se o arquivo de regras estiver corrompido, o ARGOS bloqueia tudo.
+
+## Limites conhecidos
+
+- Memória: com a configuração básica, 100 mil conexões e 200 mil sites bloqueados, o firewall usou cerca de
+  640 MB em uma máquina virtual. Os pacotes opcionais somam a isso; a detecção de intrusão pede uns 700 MB a mais.
+- Quando um firewall cai, um site aberto pela primeira vez nos últimos segundos pode precisar de uma nova tentativa.
+- Em grupos restritos, sites que dividem o mesmo endereço (CDN) abrem juntos para quem forja o nome de propósito.
+- Importação do pfSense: usuários, senhas do painel, chaves de SSH e certificados não são importados. VLAN, PPPoE e
+  agregação de placas foram testadas só com arquivos inventados. Confira a senha do DNS dinâmico depois de importar.
+- Login pelo diretório: testado com OpenLDAP, ainda não com um Active Directory de verdade.
