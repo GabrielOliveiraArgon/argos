@@ -319,6 +319,8 @@ def test_first_installation_undone_keeps_the_addresses_that_were_there(tmp_path,
     have = {"lan0": {"10.1.0.2/24"}, "wan0": set()}
 
     def cmd(*args, check=True):
+        if args == ("ip", "-j", "link"):
+            return json.dumps([{"ifname": d} for d in have])
         if args == ("ip", "-j", "addr"):
             return json.dumps([{"ifname": d, "addr_info": [
                 {"local": a.split("/")[0], "prefixlen": int(a.split("/")[1]), "scope": "global"} for a in l]} for d, l in have.items()])
@@ -343,3 +345,73 @@ def test_first_installation_undone_keeps_the_addresses_that_were_there(tmp_path,
     have["lan0"] = set()                     # networkd dropped it on the way out
     n._load(set(), {}, ours)
     assert have["lan0"] == {"10.1.0.2/24"}
+
+
+def test_mac_and_bond_mode_files(tmp_path):
+    ifs = config().dict()["interfaces"] + [
+        {"id": "bo", "device": "bond0", "role": "opt", "mode": "static", "kind": "bond", "members": ["eth7", "eth8"],
+         "bond_mode": "802.3ad", "mac_address": {"a": "02:00:00:00:00:0A", "b": "02:00:00:00:00:0b"}}]
+    ifs[1]["mac_address"] = {"a": "02:00:00:00:00:01"}
+    wan_file, cfg = f"05-argos-{ifs[1]['device']}.network", config(interfaces=ifs)
+    f = files(network.module, cfg)
+    bond = f["05-argos-bond0.netdev"].content
+    assert "Mode=802.3ad\nTransmitHashPolicy=layer3+4\nLACPTransmitRate=fast\n" in bond and "MACAddress=02:00:00:00:00:0a" in bond
+    assert "MACAddress=02:00:00:00:00:01" in f[wan_file].content and "MACAddress" not in f["05-argos-bond0.network"].content
+    other = {Path(x.path).name: x.content for x in network.module.render(cfg, "b")}
+    assert "MACAddress" not in other[wan_file] and "02:00:00:00:00:0b" in other["05-argos-bond0.netdev"]
+    ifs[1].update(mode="unmanaged", addresses={})
+    with pytest.raises(ValueError, match="trocar o MAC"):
+        network.module.render(config(interfaces=ifs), "a")
+
+
+def test_card_gets_its_own_mac_back(monkeypatch):
+    own, spoof, earlier = "52:00:00:00:00:01", "02:00:00:00:00:01", "02:00:00:00:00:99"
+    card, downs = {"now": own, "up": True, "live": True}, []
+
+    def cmd(*args, check=True):
+        if args == ("ip", "-j", "link"):
+            return json.dumps([{"ifname": "test9", "address": card["now"], **({"permaddr": own} if card["now"] != own else {})}])
+        if args[-1] in ("up", "down"):
+            card["up"] = args[-1] == "up"
+            downs.append(args[-1])
+        elif card["up"] and not card["live"]:
+            raise RuntimeError("busy")
+        else:
+            card["now"] = args[-1]
+        return ""
+    monkeypatch.setattr(network, "cmd", cmd)
+    n = network.Network()
+    ours = network._macs({"05-argos-test9.network": f"[Link]\nMACAddress={spoof}\n", "05-argos-x.network": "[Link]\n"})
+    assert ours == {"test9": spoof}
+    n._change_macs({}, {**ours, "gone0": spoof}, undo=False)
+    assert card["now"] == spoof
+    n._change_macs(ours, {}, undo=False)
+    assert card["now"] == own and downs == []
+    card["live"] = False                     # a driver that refuses while the card is up
+    n._change_macs({}, ours, undo=False)
+    assert card["now"] == spoof and downs == ["down", "up"] and card["up"]
+    n.macs = {"test9": earlier}              # undo: what was there before ARGOS, not the factory address
+    n._change_macs(ours, {}, undo=True)
+    assert card["now"] == earlier
+
+
+def test_warns_about_ports_the_switch_left_out(tmp_path, monkeypatch):
+    monkeypatch.setattr(network, "SYS", tmp_path)
+    cfg = config(interfaces=config().dict()["interfaces"] + [
+        {"id": "bo", "device": "bond0", "role": "opt", "mode": "static", "kind": "bond", "members": ["eth7", "eth8"], "bond_mode": "802.3ad"}])
+
+    def put(path, text):
+        (tmp_path / path).parent.mkdir(parents=True, exist_ok=True)
+        (tmp_path / path).write_text(text + "\n")
+    put("bond0/bonding/ad_aggregator", "1"), put("bond0/bonding/ad_partner_mac", "00:11:22:33:44:55")
+    for port, group in ("eth7", "1"), ("eth8", "2"):
+        put(f"{port}/bonding_slave/mii_status", "up"), put(f"{port}/bonding_slave/ad_aggregator_id", group)
+    n = network.Network()
+    assert n._outside_bond(cfg) == []        # the first look may be in the middle of the talk
+    warning, = n._outside_bond(cfg)
+    assert "eth8" in warning
+    put("bond0/bonding/ad_partner_mac", "00:00:00:00:00:00")
+    n._outside_bond(cfg)
+    assert len(n._outside_bond(cfg)) == 2    # nobody on the other side talks LACP
+    put("eth8/bonding_slave/mii_status", "down")
+    assert len(n._outside_bond(cfg)) == 1    # no cable is another problem
