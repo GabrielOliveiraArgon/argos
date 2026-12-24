@@ -22,6 +22,7 @@ PackageId = Literal["wireguard", "openvpn", "ipsec", "ids", "qos", "portal", "ha
 VPN_ID = r"^[a-z0-9]{1,10}\Z"                     # becomes a device name
 KEY32 = r"^[A-Za-z0-9+/]{43}=\Z"                  # WireGuard keys
 PEM = r"^(-----BEGIN [A-Z0-9 ]+-----\n[A-Za-z0-9+/=\n]+-----END [A-Z0-9 ]+-----\n?)+\Z"
+OVPN_KEY = r"^-----BEGIN OpenVPN Static key V1-----\n[0-9a-f\n]+-----END OpenVPN Static key V1-----\n?\Z"
 HOST = re.compile(r"^([A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?\.)*[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?\Z")
 ID = r"^[a-z0-9][a-z0-9_]{0,30}\Z"
 IFNAME = r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,14}\Z"
@@ -313,7 +314,7 @@ class Firewall(M):
     aliases: List[Alias] = []
     rules: List[Rule] = []
     port_forwards: List[PortForward] = []
-    outbound_mode: Literal["automatic", "manual"] = "automatic"  # automatic: masquerade LAN on every WAN
+    outbound_mode: Literal["automatic", "manual"] = "automatic"   # automatic: ARGOS does the WANs; `outbound` still counts elsewhere (VPN links)
     outbound: List[OutboundNat] = []
     log_default_drop: bool = True
     ping_wan: bool = False
@@ -505,9 +506,14 @@ class WgTunnel(Item):                                # device wg_<id>
 
 
 class OvpnClient(Item):
+    address: Optional[str] = None                    # inside the server's network. None: chosen by ARGOS, may change
     certificate: str = Field(..., max_length=20000, regex=PEM)
     private_key: Optional[str] = Field(None, max_length=20000, regex=PEM, secret=True)
     revoked: bool = False
+
+    @validator("address")
+    def _a(cls, v):
+        return ip4(v) if v else None
 
 
 class OvpnServer(Item):                              # device ov_<id>
@@ -521,7 +527,7 @@ class OvpnServer(Item):                              # device ov_<id>
     ca_key: str = Field(..., max_length=20000, regex=PEM, secret=True)
     cert: str = Field(..., max_length=20000, regex=PEM)
     key: str = Field(..., max_length=20000, regex=PEM, secret=True)
-    tls_crypt: str = Field(..., max_length=2000, regex=r"^-----BEGIN OpenVPN Static key V1-----\n[0-9a-f\n]+-----END OpenVPN Static key V1-----\n?\Z", secret=True)
+    tls_crypt: str = Field(..., max_length=2000, regex=OVPN_KEY, secret=True)
     clients: List[OvpnClient] = []
 
     @validator("network")
@@ -538,6 +544,16 @@ class OvpnServer(Item):                              # device ov_<id>
     def _h(cls, v):
         return norm_host(v) if v else None
 
+    @root_validator(skip_on_failure=True)
+    def _addresses(cls, v):
+        net = ipaddress.ip_network(v["network"])
+        fixed = [c.address for c in v["clients"] if c.address]
+        if len(fixed) != len(set(fixed)):
+            raise ValueError("two VPN clients have the same address")
+        if any(ipaddress.ip_address(a) not in net or a in (str(net[0]), str(net[1]), str(net[-1])) for a in fixed):
+            raise ValueError("a VPN client's address must be a free one inside the server's network")
+        return v
+
 
 class OvpnLink(Item):                                # device oc_<id>: this firewall calls a server, such as a monitoring one
     id: str = Field(..., regex=VPN_ID)
@@ -548,8 +564,15 @@ class OvpnLink(Item):                                # device oc_<id>: this fire
     ca_cert: str = Field(..., max_length=20000, regex=PEM)
     cert: str = Field(..., max_length=20000, regex=PEM)
     key: str = Field(..., max_length=20000, regex=PEM, secret=True)
+    tls_auth: Optional[str] = Field(None, max_length=2000, regex=OVPN_KEY, secret=True)   # at most one of the two
+    tls_auth_direction: Optional[Literal[0, 1]] = 1  # None: no direction set on the server either
+    tls_crypt: Optional[str] = Field(None, max_length=2000, regex=OVPN_KEY, secret=True)
+    username: str = Field("", max_length=128)        # goes to a 0600 file, never to the configuration text
+    password: str = Field("", max_length=128, secret=True)
     networks: List[str] = []                         # reached through it. Routes the server pushes are ignored
     legacy_lzo: bool = False                         # the server still compresses with LZO
+
+    _login = validator("username", "password", allow_reuse=True)(one_line)
 
     @validator("server")
     def _h(cls, v):
@@ -558,6 +581,14 @@ class OvpnLink(Item):                                # device oc_<id>: this fire
     @validator("networks", each_item=True)
     def _n(cls, v):
         return norm_net(v)
+
+    @root_validator(skip_on_failure=True)
+    def _one_key(cls, v):
+        if v["tls_auth"] and v["tls_crypt"]:
+            raise ValueError("choose tls_auth or tls_crypt, not both")
+        if bool(v["username"]) != bool(v["password"]):
+            raise ValueError("a VPN login needs both user and password")
+        return v
 
 
 class IpsecTunnel(Item):                             # device xf_<id>, IKEv2 route-based
@@ -631,6 +662,77 @@ class Qos(M):
         if sum(c.min_pct for c in v["classes"] if c.enabled) > 100:
             raise ValueError("the guaranteed shares add up to more than 100%")
         return v
+
+
+# ---------- devices on the network ----------
+class Quota(M):
+    megabytes: int = Field(..., ge=1, le=100_000_000)            # both directions, internet only
+    period: Literal["day", "week", "month"] = "day"
+    action: Literal["notify", "block"] = "notify"
+
+
+class Limits(M):
+    download_kbit: Optional[int] = Field(None, ge=64, le=100_000_000)
+    upload_kbit: Optional[int] = Field(None, ge=64, le=100_000_000)
+    allowed_times: List[Schedule] = Field([], max_items=10)      # internet only in these periods; empty: always
+    quota: Optional[Quota] = None
+
+
+class Person(Item):
+    name: str = Field(..., max_length=80)            # free text: never emit
+    department: str = Field("", max_length=60)       # free text: never emit
+    _names = validator("name", "department", allow_reuse=True)(one_line)
+
+
+class Device(Item):
+    """A known device. Its filter group is the DNS policy whose clients cover its address."""
+    name: str = Field(..., max_length=64)            # free text: never emit
+    kind: Literal["computer", "phone", "printer", "server", "camera", "network", "other"] = "other"
+    macs: List[str] = Field([], max_items=20)
+    addresses: List[str] = Field([], max_items=20)   # only for what has no MAC here: VPN clients, networks behind a router
+    person: Optional[str] = None
+    blocked: bool = False
+    limits: Optional[Limits] = None                  # replaces the group's as a whole
+    _name = validator("name", allow_reuse=True)(one_line)
+
+    @validator("macs", each_item=True)
+    def _m(cls, v):
+        if not re.fullmatch(r"([0-9a-fA-F]{2}:){5}[0-9a-fA-F]{2}", v) or int(v[:2], 16) & 1:
+            raise ValueError("not the MAC of a device")
+        return v.lower()
+
+    @validator("addresses", each_item=True)
+    def _a(cls, v):
+        return ip(v)
+
+    @root_validator(skip_on_failure=True)
+    def _identity(cls, v):
+        if not v["macs"] and not v["addresses"]:
+            raise ValueError("a device needs a MAC or an address")
+        return v
+
+
+class GroupLimits(M):
+    policy: str                                      # DnsPolicy id
+    limits: Limits
+
+
+class Devices(M):
+    known: List[Device] = Field([], max_items=5000)
+    people: List[Person] = Field([], max_items=2000)
+    group_limits: List[GroupLimits] = []
+    approval: Literal["off", "learn", "enforce"] = "learn"       # learn: only report new ones. enforce: unknown ones wait
+    approval_interfaces: List[str] = []              # where "enforce" holds; empty: nowhere
+    quarantine_allow: List[str] = []                 # networks an unapproved device may reach
+    site_reports: bool = False                       # sites per device and person: only after the office confirms it told its staff
+    unrecorded_policies: List[str] = []              # groups whose sites are never recorded, such as visitors
+    sites_days: int = Field(30, ge=1, le=90)
+    flows_days: int = Field(7, ge=1, le=90)
+    usage_months: int = Field(12, ge=1, le=60)
+
+    @validator("quarantine_allow", each_item=True)
+    def _q(cls, v):
+        return norm_net(v)
 
 
 # ---------- intrusion detection ----------
@@ -857,6 +959,7 @@ class User(M):
     username: str = Field(..., regex=r"^[a-z][a-z0-9._-]{0,31}\Z")
     password_hash: str = Field(..., max_length=300, regex=r"^[A-Za-z0-9$./+=,:_-]+\Z", secret=True)  # argos.auth format
     role: Literal["admin", "viewer"] = "viewer"
+    site_reports: bool = False                       # may open the reports of sites per person; being admin is not enough
     totp_secret: Optional[str] = Field(None, regex=r"^[A-Z2-7]{16,64}\Z", secret=True)
 
 
@@ -892,6 +995,7 @@ class System(M):
     ldap: Ldap = Ldap()
     site_name: str = Field("", max_length=80)        # the notary office, shown in the UI; never emitted to files
     _site = validator("site_name", allow_reuse=True)(one_line)
+    office_class: Optional[Literal[1, 2, 3]] = None  # class of the notary office in the CNJ rules; only changes advice
     timezone: str = Field("America/Sao_Paulo", regex=r"^[A-Za-z0-9_+-]+(/[A-Za-z0-9_+-]+)*\Z")
     web_port: int = Field(8443, ge=1, le=65535)
     web_interfaces: List[str] = []                   # interface ids allowed to open the UI; empty = lan and sync
@@ -972,6 +1076,7 @@ class Config(M):
     packages: List[PackageId] = []                   # a section without its package is kept but does nothing
     vpn: Vpn = Vpn()
     qos: Qos = Qos()
+    devices: Devices = Devices()
     ids: Ids = Ids()
     portal: Portal = Portal()
     services: Services = Services()
@@ -1048,6 +1153,18 @@ class Config(M):
             need([x.interface], ifs, x.id)
         for p in dns.policies:
             need(p.blocklists, lists, f"DNS policy {p.id}")
+        dev = v["devices"]
+        people = ids(dev.people, "person"); ids(dev.known, "device")
+        for d in dev.known:
+            need([d.person] if d.person else [], people, f"device {d.id}")
+        owned = [x for d in dev.known for x in d.macs + d.addresses]
+        if len(owned) != len(set(owned)):
+            raise ValueError("a MAC or address belongs to two devices")
+        groups = [g.policy for g in dev.group_limits]
+        if len(groups) != len(set(groups)):
+            raise ValueError("a group has two sets of limits")
+        need(groups + dev.unrecorded_policies, pols, "devices")
+        need(dev.approval_interfaces, {i.id for i in v["interfaces"] if i.role in ("lan", "opt")}, "devices.approval_interfaces")
         if "default" not in pols:
             raise ValueError('a DNS policy with id "default" is required')
         if ha.enabled:
