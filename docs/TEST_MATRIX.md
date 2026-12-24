@@ -26,6 +26,8 @@
 | 23 | a real PPPoE link; automatic IPv6 with a delegated prefix, prefix change | traffic flows and fails over; nothing enters from outside |
 | 24 | rows older than `sites_days`, `log_retention_days` and `audit_retention_days`, with a flood of other rows | the client leaves the DNS log, old rows go, audit stays |
 | 25 | devices with the real firewall and qos: block, pause, quota, speed limit in both directions, across a failover | holds on both nodes, usage is not counted twice |
-| 26 | a backup or document that asks for ids | refused or ignored with a clear text, never installed |
+| 26 | intrusion detection: a known attack in detect and in block mode, Suricata stopped, rules updated, failover | event logged; blocked; traffic goes on with a warning; both nodes the same |
 | 27 | VPN: a phone (WireGuard and OpenVPN), office to office (IPsec), a link imported from a client file, outbound NAT on vpn_<id> | traffic flows, returns after a WAN failover and a node switch; the far side sees the right address |
 | 28 | memory: every module on, 200k blocked domains and a list of 100k networks, updated live, with 512 MB, 1 GB and 2 GB | peak recorded; sets the minimum and the advised size in the README |
+| 29 | guest portal: before and after sign-in, code expired, failover | only signed-in guests browse, and stay signed in |
+| 30 | the notary profile on a real browser list: gov, CRC, banks allowed; ports 8085 and 8443 out, never in | opens; the rest is refused |

@@ -180,7 +180,7 @@ def test_unavailable_package_is_never_installed(s, monkeypatch):
     r = c.post("/api/packages/ids/install")
     assert r.status_code == 409 and pk.CATALOG["ids"]["unavailable"] in r.json()["detail"]
     assert not pk.ready("ids") and not pk.needs_backports(["ids"])
-    with pytest.raises(RuntimeError, match="correções de segurança"):
+    with pytest.raises(RuntimeError, match=pk.CATALOG["ids"]["unavailable"]):
         pk.apt_install("ids")
     assert calls == []
     row = next(p for p in c.get("/api/packages").json() if p["id"] == "ids")

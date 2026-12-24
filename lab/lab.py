@@ -28,7 +28,7 @@ VM_MB = int(os.environ.get("ARGOS_LAB_MEM", 512))
 PACKAGES = ("linux-image-amd64 ppp pppoe nftables unbound dns-root-data keepalived conntrackd conntrack dnsmasq-base "
             "python3-fastapi python3-uvicorn python3-pydantic python3-httpx python3-pytest "
             "iproute2 iputils-ping iputils-arping curl ca-certificates openssl git tcpdump "
-            "dnsutils netcat-openbsd iperf3 ulogd2 ulogd2-json rsync ethtool traceroute isc-dhcp-client openssh-server").split()
+            "bind9-dnsutils python3-cryptography python3-ldap3 netcat-openbsd iperf3 ulogd2 ulogd2-json rsync ethtool traceroute isc-dhcp-client openssh-server").split()
 # segment -> addresses per VM
 NET = {
     "fw1": {"lan0": "192.168.50.2/24", "wan0": "10.10.1.2/24", "wan1": "10.10.2.2/24", "sync0": "172.31.0.1/30"},

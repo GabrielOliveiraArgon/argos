@@ -43,6 +43,7 @@ Complements ARCHITECTURE.md and wins where they differ. Only the integrator edit
 - Counters and per-source limits go back to zero when the rules are reloaded.
 - A rule that ties a computer to an IPv4 gateway does not tie its IPv6, which follows the default route.
 - The recursive DNS mode with DNSSEC needs TCP 53 open to the internet at the provider; without it the network has no DNS. Not tested here.
+- Intrusion detection sees only routed traffic, not what is sent to ARGOS itself.
 - No FTP helper. Passive FTP from inside works like any other connection; active FTP and an FTP server behind a port forward need their own rules.
 
 ## Automatic IPv6 (network and wan; after the current commit is approved)
@@ -180,9 +181,9 @@ Based on the design in the project files (`controle-dispositivos/projeto.md`); t
 
 ## Notary office rules (CNJ)
 - `system.office_class` (1, 2, 3 or not told) only changes advice. The wizard asks it, optional ("class"). No text of ARGOS claims compliance.
-- `ids`: Suricata 8 from trixie-backports, pinned to that package alone, with detect and block modes. In block mode, if Suricata stops, traffic
-  goes on and a warning shows (queue bypass). It stays "unavailable" in the catalog until the module is joined. Rules are downloaded by each
-  firewall, never kept in the repository.
+- `ids`: Suricata 8 from trixie-backports, pinned to it and suricata-update, with detect and block modes. It reads nft queues 40 to 43 (reserved)
+  and has its socket in /run/argos/ids.sock. If it stops, traffic goes on and a warning shows (queue bypass). Rules are downloaded by each firewall,
+  never kept in the repository.
 
 ## Monitoring (services)
 - Packages `nrpe` (nagios-nrpe-server, monitoring-plugins-basic) and `node_exporter` (prometheus-node-exporter), on 5666 and 9100, only for
