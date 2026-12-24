@@ -79,6 +79,14 @@ def _own_fingerprint() -> str:
     return _sha(ssl.PEM_cert_to_DER_cert(pem[pem.index("-----BEGIN"):pem.index(end) + len(end)]))
 
 
+def writable(ctx: Any) -> Tuple[bool, str]:
+    """Edits happen on the master only while the nodes see each other. Used by the API."""
+    there = ctx.state.get("peer") or {}
+    if ctx.get_config().ha.enabled and there.get("reachable") and ctx.state.get("ha_role") != "master":
+        return False, f"Este firewall é o reserva. Faça a alteração no principal ({there.get('name')})."
+    return True, ""
+
+
 # ---------- client ----------
 class Link:
     """One authenticated TLS connection to the other node."""

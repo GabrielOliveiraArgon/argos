@@ -87,6 +87,15 @@ def test_yield_only_to_a_peer_that_can_serve():
         assert not y(c, True, down, bad)
 
 
+def test_only_the_master_is_edited_while_both_are_in_touch():
+    def ask(role, reachable, cfg=config()):
+        ctx = SimpleNamespace(get_config=lambda: cfg, state={"ha_role": role, "peer": {"reachable": reachable, "name": "argos-a"}})
+        return sync.writable(ctx)
+    assert ask("master", True) == (True, "")
+    assert ask("backup", True) == (False, "Este firewall é o reserva. Faça a alteração no principal (argos-a).")
+    assert ask("backup", False)[0] and ask("standalone", True, Config())[0]
+
+
 # ---------- two nodes over real TLS ----------
 class Recorder:
     name = "ha"
