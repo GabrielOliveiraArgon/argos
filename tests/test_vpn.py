@@ -365,6 +365,18 @@ def test_profiles(pki):
     assert vpn.public_key(k["private_key"]) == k["public_key"] != k["private_key"]
 
 
+def test_qr_code_has_no_gaps_and_no_key_in_the_arguments(monkeypatch):
+    seen = []
+    monkeypatch.setattr(vpn, "cmd", lambda *args, stdin=None: seen.append((args, stdin)) or "<svg/>")
+    assert vpn.qr_code("PrivateKey = x") == "<svg/>"
+    (args, stdin), = seen
+    assert "--svg-path" in args and stdin == "PrivateKey = x" and "PrivateKey" not in " ".join(args)
+    if shutil.which("qrencode"):
+        monkeypatch.undo()
+        svg = vpn.qr_code("PrivateKey = x")
+        assert "<path" in svg and svg.count("<rect") == 1        # only the background
+
+
 def test_api(monkeypatch, pki):
     from fastapi import FastAPI, HTTPException
     from fastapi.testclient import TestClient
