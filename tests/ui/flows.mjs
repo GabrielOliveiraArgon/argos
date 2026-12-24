@@ -83,6 +83,12 @@ await run("flows", Number(process.argv[2] || 8105), async (p, t) => {
   });
   await t.test("F05 a dead link shows on the dashboard and on Links", async () => { await t.post("/mock", { gw1: false }); await t.open("painel"); await p.see("Fibra principal está fora do ar"); await t.open("links"); await p.see("Fora do ar"); await t.post("/mock", { gw1: true }); });
   await t.test("backup restore refuses a wrong password; tools answer", async () => { await t.open("sistema/ferramentas"); await p.fill("IP ou nome", "8.8.8.8"); await p.key("Enter"); await p.see("0% packet loss"); must((await t.post("/api/backup/restore", { file: "ARGOS1x", passphrase: "y" })).error, "accepted"); });
+  await t.test("update: every step is named, a failed version is not offered again", async () => {
+    await t.open("sistema/atualizacao"); await p.click("Procurar atualização"); await p.see("Versão 0.2.0 disponível"); await p.click("Atualizar agora"); await p.click("Atualizar", "dialog"); await p.see("Preparando a atualização"); const none = () => p.eval(() => ![...document.querySelectorAll("main button")].some((b) => b.textContent.includes("Atualizar agora"))); must(await none(), "button during the update");
+    for (const [state, text] of [["waiting_peer", "A versão 0.2.0 está pronta e espera o outro firewall voltar"], ["peer", "Atualizando o outro firewall"], ["handover", "Passando o comando"], ["installing", "Instalando neste firewall"], ["undoing", "Voltando à versão anterior"]]) { await t.post("/mock", { update_state: state }); await p.see(text); must(await none(), "button in " + state); }
+    await t.post("/mock", { update_state: "idle", rejected: true, update_error: "A versão 0.2.0 não respondeu a tempo." }); await p.see("não funcionou neste firewall"); await p.see("não respondeu a tempo"); must(await none(), "a rejected version is offered");
+    await t.post("/mock", { update_state: "installing", rejected: false, update_error: null }); await t.open("sistema/atualizacao"); await p.see("Instalando neste firewall"); await t.post("/mock", { current: "0.2.0", update_state: "idle" }); await p.see("O ARGOS está atualizado");
+  });
   await t.test("settings keep every field they do not show", async () => {
     const a = await t.config(); for (const [route, button] of [["sites/servidor"], ["sistema"], ["ha"], ["sistema/atualizacao"]]) { await t.open(route); await p.click("Guardar alteração"); await t.sleep(250); must(!(await p.eval(() => !!document.querySelector(".changebar"))), route + " changed something without an edit"); } void a;
   });

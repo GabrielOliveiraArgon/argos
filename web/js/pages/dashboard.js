@@ -1,7 +1,7 @@
 // S02
 import { h, mount, eye, icon, tag, panel, bars, load, empty, skeleton, failed, seg, note } from "../ui.js";
 import { api } from "../api.js";
-import { S, on, ifName, gwName, now } from "../state.js";
+import { S, on, seesClients, ifName, gwName, now } from "../state.js";
 import { bps, compact, duration, ms, num, pct, plural, stamp } from "../format.js";
 import { lineChart, metric, vigil } from "../charts.js";
 
@@ -27,9 +27,9 @@ export default function (root, ctx) {
   const list = (kind, opts, none) => { const el = h("div"); load(el, () => api(`top/${kind}?hours=24&limit=6`), (r) => (r.length ? bars(r, opts) : empty(none)), ctx.signal); return el; };
   mount(root, h("div.stack", top,
     h("div.cols.wide-l.even", panel("Tráfego na última hora", traffic, { actions: [pickBox] }), panel("Links de internet", links, { sub: "Cada olho é um minuto. Fechado quer dizer sem conexão." })),
-    h("div.cols.three.even",
+    h(seesClients() ? "div.cols.three.even" : "div.cols.even",
       panel("Sites mais bloqueados", list("blocked", { blocked: true, link: (k) => `#/registros/dns/${encodeURIComponent(k)}` }, "Nada bloqueado nas últimas 24 horas"), { sub: "Últimas 24 horas" }),
-      panel("Quem mais consulta", list("clients", { link: (k) => `#/registros/dns/${encodeURIComponent(k)}` }, "Nenhuma consulta nas últimas 24 horas"), { sub: "Últimas 24 horas" }),
+      seesClients() && panel("Quem mais consulta", list("clients", { link: (k) => `#/registros/dns/${encodeURIComponent(k)}` }, "Nenhuma consulta nas últimas 24 horas"), { sub: "Últimas 24 horas" }),
       panel("Portas mais atacadas", list("fw_ports", { blocked: true }, "Nenhuma tentativa bloqueada"), { sub: "Conexões recusadas em 24 horas" })),
     h("div.cols.wide-l.even", panel("Acontecimentos recentes", feed, { actions: [h("a", { href: "#/registros/eventos" }, "Ver todos")] }), panel("Saúde do equipamento", health))));
 

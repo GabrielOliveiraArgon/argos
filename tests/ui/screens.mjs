@@ -33,5 +33,14 @@ await run("screens-" + mode, Number(process.argv[3] || 8101), async (p, t) => {
     await t.open("regras"); t.ok("a viewer gets no edit controls", await p.eval(() => ![...document.querySelectorAll("main button")].some((b) => /nova|bloquear|remover|subir/i.test(b.getAttribute("aria-label") || b.textContent)) && [...document.querySelectorAll("main .switch")].every((s) => s.disabled)));
     await t.open("sites"); t.ok("a viewer cannot block a site", await p.eval(() => [...document.querySelectorAll("main form.inline")].every((f) => !f.checkVisibility())));
   }
+  if (mode === "viewer") {
+    const who = () => p.eval(() => /192\.168\.0\.1\d\d/.test(document.querySelector("main").innerText));
+    await t.open("registros/dns"); await p.see("Liberado"); await t.sleep(2600); t.ok("a viewer does not see who asked for a site", !(await who()) && await p.eval(() => !document.querySelector("main").innerText.includes("Computador")));
+    await p.fill("Buscar site", "cafe"); await p.see("digite um pedaço maior"); await t.sleep(2600); t.ok("the refusal stays while live lines arrive", await p.eval(() => document.body.innerText.includes("digite um pedaço maior")));
+    await t.open("painel"); await p.see("Sites mais bloqueados"); t.ok("no ranking of people", await p.eval(() => !document.body.innerText.includes("Quem mais consulta")));
+    await t.login("admin"); const { config, revision } = await (await fetch(t.base + "/api/config")).json(); config.system.users.find((u) => u.username === "consulta").site_reports = true;
+    await t.post("/api/config/apply", { base_revision: revision, config }); await t.post("/api/config/confirm"); await t.login("consulta");
+    await t.open("registros/dns"); await p.see("Computador"); t.ok("with the permission, the computer shows", await who());
+  }
   const wanted = mode === "fail" ? [] : p.errors; t.ok("no script or policy error", !wanted.length, [...new Set(wanted)].slice(0, 3).join(" | "));
 });

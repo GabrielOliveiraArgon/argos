@@ -8,6 +8,9 @@ export const on = (name, fn, signal) => bus.addEventListener(name, (e) => fn(e.d
 export const now = () => Date.now() / 1000 + S.skew;
 export const canEdit = () => S.writable && S.session?.role === "admin" && !S.pending;
 
+/** May this user see which computer asked for each site? The server decides; this only avoids asking in vain. */
+export const seesClients = () => S.session?.role === "admin" || !!S.base?.system.users.find((u) => u.username === S.session?.user)?.site_reports;
+
 export async function loadConfig() {
   const r = await api("config");
   Object.assign(S, { base: r.config, draft: structuredClone(r.config), revision: r.revision, pending: r.pending, writable: r.writable, reason: r.writable_reason });
@@ -31,6 +34,8 @@ export function edit(change) {
   queue = run.catch(() => {});
   return run;
 }
+/** Resolves when every edit already started is in the draft (or refused). */
+export const settled = () => queue;
 export function discard() { S.draft = structuredClone(S.base); emit("draft"); }
 export async function apply(comment) {
   const r = await api("config/apply", { base_revision: S.revision, config: S.draft, comment });

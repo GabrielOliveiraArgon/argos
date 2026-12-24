@@ -1,7 +1,7 @@
 // S09
 import { h, mount, head, table, tag, tabs, sheet, empty, panel, load, btn, note, search } from "../ui.js";
 import { api } from "../api.js";
-import { S, on, edit, canEdit, newId, saveItem, ifName, ifOpts, roleName } from "../state.js";
+import { S, on, edit, canEdit, seesClients, newId, saveItem, ifName, ifOpts, roleName } from "../state.js";
 import { actions, addBtn, onOff } from "../crud.js";
 import { V, bps, dateTime, plural } from "../format.js";
 
@@ -69,9 +69,9 @@ function devices(body, ctx) {
   let q = "", rows = []; const box = h("div");
   const reserve = (l) => { const n = (ip) => ip.split(".").reduce((a, b) => a * 256 + +b, 0), s = scopes(S.draft).find((s) => ((n(s.range_start) ^ n(l.address)) & n(s.netmask)) === 0) || scopes(S.draft)[0]; if (s) reserveForm(s, null, { mac: l.mac, address: l.address, hostname: l.hostname }); };
   const known = (l) => l.static || scopes(S.draft).some((s) => s.reservations.some((r) => r.mac.toLowerCase() === l.mac.toLowerCase()));
-  const draw = () => table([{ label: "Aparelho", cell: (l) => h("strong", l.hostname || "Sem nome") }, { label: "IP", cell: (l) => h("a", { href: `#/registros/dns/${l.address}`, title: "Ver consultas" }, l.address) }, { label: "MAC", cell: (l) => l.mac }, { label: "Validade", cell: (l) => (known(l) ? tag("IP reservado", "info", "check") : dateTime(l.expires)) }, { label: "", cls: "act", cell: (l) => canEdit() && !known(l) && scopes(S.draft).length > 0 && btn("Reservar este IP", () => reserve(l), { kind: "ghost sm", k: l.mac }) }],
+  const draw = () => table([{ label: "Aparelho", cell: (l) => h("strong", l.hostname || "Sem nome") }, { label: "IP", cell: (l) => !seesClients() ? l.address : h("a", { href: `#/registros/dns/${l.address}`, title: "Ver consultas" }, l.address) }, { label: "MAC", cell: (l) => l.mac }, { label: "Validade", cell: (l) => (known(l) ? tag("IP reservado", "info", "check") : dateTime(l.expires)) }, { label: "", cls: "act", cell: (l) => canEdit() && !known(l) && scopes(S.draft).length > 0 && btn("Reservar este IP", () => reserve(l), { kind: "ghost sm", k: l.mac }) }],
     rows.filter((l) => !q || `${l.hostname} ${l.address} ${l.mac}`.toLowerCase().includes(q)), { empty: q ? empty("Nenhum aparelho combina com o filtro") : empty("Nenhum aparelho recebeu IP", "Os aparelhos aparecem aqui quando pegam um endereço do DHCP do ARGOS.") });
-  mount(body, h("div.row", search("", (v) => { q = v.toLowerCase(); mount(box, draw()); }, "Filtrar por nome, IP ou MAC")), panel(null, box, { flush: true, foot: "Clique no IP para ver os sites que o aparelho consultou." }));
+  mount(body, h("div.row", search("", (v) => { q = v.toLowerCase(); mount(box, draw()); }, "Filtrar por nome, IP ou MAC")), panel(null, box, { flush: true, foot: seesClients() && "Clique no IP para ver os sites que o aparelho consultou." }));
   load(box, () => api("dhcp/leases"), (r) => { rows = r; return draw(); }, ctx.signal); on("draft", () => rows.length && mount(box, draw()), ctx.signal);
 }
 const routeForm = (x) => sheet(x ? "Editar rota" : "Nova rota", [{ k: "description", label: "Descrição", len: 200, ph: "Ex.: Unidade do centro" }, { k: "network", label: "Rede de destino", req: true, check: V.net, ph: "10.20.0.0/16" }, { k: "via", label: "Pelo roteador", req: true, check: V.ip, ph: "192.168.0.250" }], x || {}, (v) => edit((c) => saveItem(routes(c), { enabled: true, ...x, ...v, id: x?.id || newId("t") })));

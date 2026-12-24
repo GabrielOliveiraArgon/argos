@@ -9,6 +9,7 @@ import asyncio
 import json
 import math
 import random
+import re
 import sys
 import time
 from pathlib import Path
@@ -314,7 +315,8 @@ async def backup_restore(request: Request):
 
 @app.get("/api/update")
 def update():
-    return {"current": "0.1.0", "latest": MODE.get("latest", "0.1.0"), "checked_at": time.time() - 5000, "notes": "Correções e melhorias.", "state": "idle", "error": MODE.get("update_error")}
+    return {"current": MODE.get("current", "0.1.0"), "latest": MODE.get("latest", "0.1.0"), "checked_at": time.time() - 5000, "notes": "Correções e melhorias.",
+            "state": MODE.get("update_state", "idle"), "error": MODE.get("update_error"), "rejected": MODE.get("rejected", False)}
 
 
 @app.post("/api/update/check")
@@ -325,6 +327,7 @@ def update_check():
 
 @app.post("/api/update/install")
 def update_install():
+    MODE["update_state"] = "preparing"
     return {}
 
 
@@ -372,6 +375,15 @@ def status():
 NAMES = ["portal.example.gov", "mail.example.com", "cdn.example.net", "anuncios.example.org", "apostas.example", "video.example.com", "tj.example.org", "rastreador.example.net"]
 
 
+def sees_clients():
+    u = S["user"]
+    return bool(u) and (u["role"] == "admin" or any(x.username == u["username"] and x.site_reports for x in S["cfg"].system.users))
+
+
+def nameless(row):
+    return {k: v for k, v in row.items() if k != "client"}
+
+
 def dns_row(i, t):
     r = random.Random(i)
     n = r.choice(NAMES)
@@ -400,19 +412,26 @@ def event_row(i, t):
 
 @app.get("/api/logs/{kind}")
 def logs(kind: str, q: str = "", status: str = "", client: str = "", rule: str = "", before: int = 1000, limit: int = 100):
+    hide = kind == "dns" and not sees_clients()
+    if hide and client:
+        return err(403, "Seu usuário não pode ver quem acessou cada site.")
+    if hide and q and re.fullmatch(r"[0-9a-fA-F.:]+", q):
+        return err(422, "digite um pedaço maior do nome do site: esta busca também serviria para um endereço")
     make, gap = {"dns": (dns_row, 7), "fw": (fw_row, 11), "events": (event_row, 1500)}[kind]
     out, i = [], before - 1
     while len(out) < limit and i > 700 and not MODE["empty"]:
         r = make(i, time.time() - (1000 - i) * gap)
         st = r.get("status") or r.get("action") or r.get("level")
         if (not status or st == status) and (not q or q.lower() in json.dumps(r, ensure_ascii=False).lower()) and (not rule or r.get("rule") == rule) and (not client or r.get("client", r.get("src")) == client):
-            out.append(r)
+            out.append(nameless(r) if hide else r)
         i -= 1
     return out
 
 
 @app.get("/api/top/{kind}")
 def top(kind: str, hours: int = 24, limit: int = 6):
+    if kind == "clients" and not sees_clients():
+        return err(403, "Seu usuário não pode ver quem acessou cada site.")
     keys = {"domains": NAMES, "blocked": ["anuncios.example.org", "rastreador.example.net", "apostas.example", "jogos.example.com"], "clients": [f"192.168.0.{n}" for n in (104, 101, 117, 20, 110, 108)],
             "fw_sources": [f"198.51.100.{n}" for n in (23, 201, 77, 14, 9)], "fw_ports": ["23", "445", "3389", "22", "8080"]}[kind]
     return [] if MODE["empty"] else [{"key": k, "count": int(21000 / (i + 1.4))} for i, k in enumerate(keys[:limit])]
@@ -525,7 +544,7 @@ async def stream(request: Request):
             yield f"event: status\ndata: {json.dumps(status_doc())}\n\n"
             if not MODE["empty"]:
                 i += 1
-                yield f"event: dns\ndata: {json.dumps(dns_row(i, time.time()))}\n\nevent: fw\ndata: {json.dumps(fw_row(i, time.time()))}\n\n"
+                yield f"event: dns\ndata: {json.dumps(dns_row(i, time.time()) if sees_clients() else nameless(dns_row(i, time.time())))}\n\nevent: fw\ndata: {json.dumps(fw_row(i, time.time()))}\n\n"
             await asyncio.sleep(2)
     return StreamingResponse(gen(), media_type="text/event-stream")
 

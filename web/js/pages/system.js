@@ -48,12 +48,25 @@ function users(body, ctx, acts) {
 }
 
 // ---------- updates ----------
+const STEP = { waiting_peer: ["", "A dupla só atualiza com os dois firewalls no ar, para a rede não ficar sem reserva."], preparing: ["Preparando a atualização", "Baixando e conferindo a versão nova."], peer: ["Atualizando o outro firewall", "O reserva atualiza primeiro. Este continua cuidando da rede."], handover: ["Passando o comando", "O outro firewall, já atualizado, assume a rede antes de este ser atualizado."], installing: ["Instalando neste firewall", "O painel pode sair do ar por alguns segundos e volta sozinho."], undoing: ["Voltando à versão anterior", "A versão nova não funcionou. Sua configuração continua a mesma."] };
 function update(body, ctx) {
-  const box = h("div"); let conf = h("div"); mount(body, box, conf);
-  const show = (u) => { const fresh = u.latest && u.latest !== u.current; return h("div.stack.tight", h("div.row", h("h2", fresh ? `Versão ${u.latest} disponível` : "O ARGOS está atualizado"), u.error ? tag("Falhou", "bad") : tag(fresh ? "Nova" : "Em dia", fresh ? "info" : "good")), u.error && note("bad", u.error), kv([["Versão instalada", u.current], ["Última verificação", dateTime(u.checked_at)], fresh && u.notes && ["O que muda", u.notes]]),
-    h("p.muted.prose", "A atualização troca só o programa. A configuração, os registros e os usuários continuam como estão, e o bloqueio não para durante a troca. Se a versão nova não funcionar em 90 segundos, a anterior volta sozinha."),
-    S.session.role === "admin" && h("div.row", fresh && btn("Atualizar agora", async (e) => { const b = e.currentTarget; if (await ask("Atualizar o ARGOS", "O painel fica fora do ar por alguns segundos. A internet continua funcionando.", "Atualizar", { danger: false })) busy(b, async () => { await api("update/install", {}); toast("Atualização iniciada. Esta página volta em instantes."); }); }, { kind: "primary" }), btn("Procurar atualização", (e) => busy(e.currentTarget, async () => mount(box, panel(null, h("div", { style: { paddingTop: "14px" } }, show(await api("update/check", {})))))), { ic: "refresh" }))); };
-  load(box, () => api("update"), (u) => panel(null, h("div", { style: { paddingTop: "14px" } }, show(u))), ctx.signal);
+  const box = h("div"), conf = h("div"); let last = null; mount(body, box, conf);
+  const put = (u) => { last = u; mount(box, show(u)); };
+  const show = (u) => {
+    const step = STEP[u.state], fresh = u.latest && u.latest !== u.current, waiting = u.state === "waiting_peer", title = waiting ? `A versão ${u.latest} está pronta e espera o outro firewall voltar` : step ? step[0] : !fresh ? "O ARGOS está atualizado" : u.rejected ? `A versão ${u.latest} não funcionou neste firewall` : `Versão ${u.latest} disponível`;
+    return panel(null, h("div.stack.tight", { style: { paddingTop: "14px" } }, h("div.row", { role: "status" }, h("h2", title), waiting ? tag("Esperando", "warn", "clock") : step ? tag("Em andamento", "info", "clock") : u.error ? tag("Falhou", "bad") : fresh ? tag(u.rejected ? "Não instalada" : "Nova", u.rejected ? "warn" : "info") : tag("Em dia", "good")), step && h("p", step[1], waiting && (S.base.system.update.automatic ? " Quando ele voltar, ela segue sozinha no horário marcado." : " Quando ele voltar, o botão para atualizar aparece aqui.")), u.error && note("bad", u.error),
+      !step && u.rejected && note("warn", "Ela foi instalada, falhou, e a versão anterior voltou. O ARGOS não tenta de novo com ela: espera a próxima versão."),
+      kv([["Versão instalada", u.current], ["Última verificação", dateTime(u.checked_at)], fresh && u.notes && ["O que muda", u.notes]]),
+      h("p.muted.prose", "A atualização troca só o programa. A configuração, os registros e os usuários continuam como estão, e o bloqueio não para durante a troca. Se a versão nova não funcionar em 90 segundos, a anterior volta sozinha."),
+      S.session.role === "admin" && !step && h("div.row", fresh && !u.rejected && btn("Atualizar agora", async (e) => { const b = e.currentTarget; if (await ask("Atualizar o ARGOS", "O painel fica fora do ar por alguns segundos. A internet continua funcionando.", "Atualizar", { danger: false })) busy(b, async () => { await api("update/install", {}); put({ ...u, state: "preparing", error: null }); }); }, { kind: "primary" }), btn("Procurar atualização", (e) => busy(e.currentTarget, async () => put(await api("update/check", {}))), { ic: "refresh" }))));
+  };
+  load(box, () => api("update"), (u) => { last = u; return show(u); }, ctx.signal);
+  ctx.every(3000, async () => {
+    if (!STEP[last?.state]) return;
+    let u; try { u = await api("update"); } catch { return; }   // the panel restarts in the middle: keep the last step on screen
+    if (ctx.signal.aborted) return;
+    if (u.current !== last.current) location.reload(); else if (u.state !== last.state || u.error !== last.error) put(u);
+  });
   ctx.draw(() => mount(conf, settings("Atualização automática", null, [{ k: "automatic", label: "Atualizar sozinho", type: "switch", help: "Só versões publicadas e assinadas são instaladas." }, { k: "days", label: "Dias", type: "checks", req: true, opts: ["seg", "ter", "qua", "qui", "sex", "sáb", "dom"].map((d, i) => [i, d]), if: (v) => v.automatic }, { k: "hour", label: "Hora", type: "select", opts: Array.from({ length: 24 }, (_, i) => [i, `${String(i).padStart(2, "0")}:00`]), if: (v) => v.automatic, help: "Em um par, o reserva atualiza primeiro." }], () => S.draft.system.update, (c, v) => { Object.assign(c.system.update, v); })));
 }
 

@@ -1,6 +1,6 @@
 import { h, mount, icon, iconBtn, btn, eye, dialog, note, toast, tag, table, skeleton, failed, busy, ask, form } from "./ui.js";
 import { api } from "./api.js";
-import { S, on, emit, now, loadConfig, setStatus, discard, apply, confirm, rollback, changes } from "./state.js";
+import { S, on, emit, now, loadConfig, setStatus, discard, apply, confirm, rollback, changes, settled } from "./state.js";
 import { plural } from "./format.js";
 import { loginPage } from "./pages/login.js";
 
@@ -50,7 +50,8 @@ function drawBar() {
   mount(bar, h("section.changebar", { "aria-label": "Alterações não aplicadas" }, h("div.row", h("span.count", list.length), h("p", list.length === 1 ? "alteração aguardando" : "alterações aguardando", h("small", "Nada muda na rede até você aplicar."))),
     h("div.row", btn("Descartar", async () => { if (await ask("Descartar alterações", `${plural(list.length, "alteração será perdida", "alterações serão perdidas")}.`, "Descartar")) discard(); }, { k: "discard" }), btn("Revisar e aplicar", review, { kind: "primary", k: "review" }))));
 }
-function review() {
+async function review() {
+  await settled(); if (!S.draft || !changes().length) return;   // what is reviewed is what gets applied
   const list = changes(), f = form([{ k: "comment", label: "Comentário (opcional)", ph: "Ex.: bloqueio pedido pela recepção", len: 200, help: "Aparece no histórico de revisões." }], {});
   const err = h("div"), ok = btn("Aplicar agora", async () => {
     ok.disabled = true; ok.setAttribute("aria-busy", "true");
