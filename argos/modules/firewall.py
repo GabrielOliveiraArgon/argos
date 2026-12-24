@@ -5,6 +5,7 @@ rules (first match wins), port forwards, default drop.
 """
 import ipaddress
 import json
+import re
 import subprocess
 from datetime import datetime
 from itertools import product
@@ -566,6 +567,22 @@ class _Ruleset:
                     for v, name in ((4, x.set4), (6, x.set6))]
         return out + [f"set pd6_{i} {{ type ipv6_addr; flags interval; }}" for i in self.auto6]
 
+    @staticmethod
+    def _wait_for_lists(chains: Dict[str, List[str]]) -> Dict[str, List[str]]:
+        """nftables 1.1 refuses "meta nfproto @set" next to an address in one rule: each such test gets a rule of its
+        own, which jumps to the rest."""
+        out, extra = {}, {}
+        for name, rules in chains.items():
+            out[name] = []
+            for rule in rules:
+                ready = list(dict.fromkeys(re.findall(r"meta nfproto @ready_\w+", rule)))
+                rest = re.sub(r"meta nfproto @ready_\w+ ", "", rule)
+                for test in reversed(ready):
+                    extra[f"wait_{len(extra)}"] = [rest]
+                    rest = f"{test} jump wait_{len(extra) - 1}"
+                out[name].append(rest)
+        return {**extra, **out}
+
     def text(self) -> str:
         chains = [
             ("mark_in", "type filter hook prerouting priority mangle; policy accept;", self.mark_in()),
@@ -580,8 +597,8 @@ class _Ruleset:
             ("nat_out", "type nat hook postrouting priority srcnat; policy accept;", self.postrouting_nat()),
         ]
         body = [f"counter {c} {{ }}" for c in sorted(self.counters)] + self.alias_sets() + self.sets
-        for name, hook, rules in chains:
-            body += [f"chain {name} {{", f"\t{hook}", *(f"\t{r}" for r in rules), "}"]
+        for name, rules in self._wait_for_lists({name: [hook, *rules] for name, hook, rules in chains}).items():
+            body += [f"chain {name} {{", *(f"\t{r}" for r in rules), "}"]
         for name, rules in [("dns_force", self.dns_force()), ("dns_guard", self.dns_guard())] + self.lock_chains():
             if rules:
                 body += [f"chain {name} {{", *(f"\t{r}" for r in rules), "}"]

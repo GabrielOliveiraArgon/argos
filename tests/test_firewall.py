@@ -361,8 +361,14 @@ def test_inverted_fed_alias_waits_for_its_list(monkeypatch, tmp_path):
     c = chains(fw)
     assert "set ready_br { type nf_proto; }" in c["text"] and not lines(c["forward"], "r_gone")
     for action in ("drop", "allow"):
-        got = lines(c["forward"], f"counter name r_{action} ")
-        assert len(got) == 2 and all("meta nfproto @ready_br ip" in x for x in got)
+        # The test for the list stands alone in its rule, or nftables 1.1 (Debian 13) refuses the whole ruleset.
+        got = [name for name in c if name.startswith("wait_") and lines(c[name], f"counter name r_{action} ")]
+        assert len(got) == 2 and all(f"meta nfproto @ready_br jump {name}" in c["forward"] and "@alias" in c[name][0] for name in got)
+    two = {"aliases": [fw["aliases"][0], {"id": "ar", "kind": "country", "values": ["AR"]}],
+           "rules": [rule(family="ipv4", source={"address_aliases": ["br", "ar"], "invert": True})]}
+    c = chains(two)
+    assert c["wait_1"] == ["meta nfproto @ready_ar jump wait_0"] and "meta nfproto @ready_br jump wait_1" in c["forward"]
+    assert not [x for x in c["text"].splitlines() if "@ready_" in x and "@alias" in x]
     # A plain use needs no marker: an empty list matches nothing.
     assert not lines(chains({**fw, "rules": [rule(source={"address_aliases": ["br"]})]})["forward"], "@ready_br")
 
