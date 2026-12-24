@@ -86,6 +86,10 @@ def _network(iface, node, vlans):
     return "\n".join(out) + "\n"
 
 
+def _ifup_unit(dev):
+    return cmd("systemd-escape", "--template=ifup@.service", dev).strip()
+
+
 def ra_packet(networks, dns, lifetime):
     """Router Advertisement: we are a router for `lifetime` seconds, the prefixes, the DNS server."""
     out = struct.pack("!BBHBBHII", 134, 0, 0, 64, 0, lifetime, 0, 0)   # the kernel fills in the checksum
@@ -283,8 +287,13 @@ class Network:
         IFUPDOWN.write_text(text)
         state = Path("/run/network/ifstate")
         up = {l.split("=")[0] for l in state.read_text().splitlines()} if state.exists() else set()
-        for dev in (devices - before) & up:
-            cmd("ifdown", dev, check=False)  # stops its dhclient too
+        for dev in devices - before:
+            # The setting above covers "auto"; "allow-hotplug" cards come up through a unit that ignores it.
+            cmd("systemctl", "mask", _ifup_unit(dev))
+            if dev in up:
+                cmd("ifdown", dev, check=False)      # stops its dhclient too
+        for dev in before - devices:
+            cmd("systemctl", "unmask", _ifup_unit(dev))
         return before - devices
 
     def _sessions(self, want, changed):

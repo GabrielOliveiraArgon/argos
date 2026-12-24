@@ -13,6 +13,15 @@ check() { if [ "$2" = 0 ]; then echo "PASS $1"; else echo "FAIL $1"; failed=1; f
 finish() { [ -n "${KEEP:-}" ] || lab down "$LAB"; exit $failed; }
 trap 'failed=1; finish' INT TERM
 lab up "$LAB" fw1 client isp || { failed=1; finish; }
+# Not in the base image: ppp and ifupdown here, a PPPoE server on the provider's side, and
+# Debian's normal kernel (the cloud one has no PPPoE). Needs internet, about three minutes.
+prepare() { lab ssh "$LAB" "$1" "dpkg -s ${*:2} >/dev/null 2>&1 && modprobe pppoe 2>/dev/null && exit 0
+  ip route replace default via 10.0.2.2 dev mgmt0; rm -f /etc/resolv.conf; echo nameserver 10.0.2.3 > /etc/resolv.conf
+  export DEBIAN_FRONTEND=noninteractive; { apt-get update -q && apt-get install -yq --no-install-recommends linux-image-amd64 ${*:2}; } >/root/apt.log 2>&1 || { tail -5 /root/apt.log; exit 1; }
+  rm -f /boot/vmlinuz-*cloud* /boot/initrd.img-*cloud*; update-grub >/dev/null 2>&1; ip route del default via 10.0.2.2 dev mgmt0; systemd-run -q --on-active=1 reboot"; }
+prepare fw1 ppp ifupdown & prepare isp ppp pppoe & wait; sleep 12
+lab up "$LAB" fw1 client isp >/dev/null
+fw 'modprobe pppoe && command -v pppd ifup >/dev/null' && lab ssh "$LAB" isp 'modprobe pppoe && command -v pppoe-server >/dev/null'; check "ppp, pppoe and ifupdown available in the VMs" $?
 fw "mkdir -p /opt/argos-test"
 for l in wan0 wan1; do lab link "$LAB" fw1 $l on; done
 lab push "$LAB" fw1 argos/ /opt/argos-test/argos/ || { failed=1; finish; }
@@ -206,7 +215,7 @@ T0=$(now); lab link "$LAB" fw1 wan0 off; lab link "$LAB" fw1 wan1 off
 r=$(wait_event 'Nenhum link' 20); check "reported as critical after ${r}s" $?
 T0=$(now); lab link "$LAB" fw1 wan1 on; r=$(wait_event 'Link 2 voltou' 20); check "first link to answer is used at once, ${r}s" $?
 sleep 1; fw 'ip route show default | grep -q "dev wan1 proto 241"'; check "default route through the only live link" $?
-lab link "$LAB" fw1 wan0 on; driver; sleep 1; fw 'systemctl stop drv; for p in 1101 1102 1301 1302; do ip rule del pref $p; done'; driver
+lab link "$LAB" fw1 wan0 on; driver; sleep 1; fw 'systemctl stop drv; for p in 1101 1102 1301 1302; do ip rule del pref $p 2>/dev/null; done'; driver
 
 echo "== balancing"
 r=$(apply balance); sleep 2; w=$(client 'python3 /root/c.py spread'); [ "$r" = ok ] && [ "$w" = "10.10.1.2 10.10.2.2" ]; check "40 destinations leave by both links ($w)" $?
@@ -223,11 +232,7 @@ w=$(client 'python3 /root/c.py spread'); [[ "$w" == 10.10.2.1[01]? ]]; check "tr
 lab link "$LAB" fw1 wan0 on
 
 echo "== bridge, bond, PPPoE, IPv6"
-# Not in the base image: ppp here, ppp and a PPPoE server on the provider's side.
-packages() { lab ssh "$LAB" "$1" "d=\$(ip route show default); ip route replace default via 10.0.2.2 dev mgmt0; export DEBIAN_FRONTEND=noninteractive
-  dpkg -s ${*:2} >/dev/null 2>&1 || { grep -q . /etc/resolv.conf || echo nameserver 10.0.2.3 > /etc/resolv.conf; apt-get update -q; apt-get install -yq --no-install-recommends ${*:2}; } >/root/apt.log 2>&1; rc=\$?
-  ip route del default via 10.0.2.2 dev mgmt0; [ -n \"\$d\" ] && ip route replace \$(echo \"\$d\" | head -1); exit \$rc"; }
-fw 'systemctl stop drv'; packages fw1 ppp ifupdown; a=$?; packages isp ppp pppoe; [ $a$? = 00 ]; check "ppp, pppoe and ifupdown available in the VMs" $?
+fw 'systemctl stop drv'
 lab push "$LAB" fw1 packaging/units/ /root/units/; fw 'cp /root/units/argos-pppoe@.service /etc/systemd/system/; systemctl daemon-reload'
 lab ssh "$LAB" isp "pkill dnsmasq; modprobe pppoe; echo '\"cartorio@lab\" * \"se#nha'\''1\" *' > /etc/ppp/chap-secrets
   printf 'require-chap\nlcp-echo-interval 5\nlcp-echo-failure 3\nnoipv6\n' > /etc/ppp/pppoe-server-options
@@ -258,9 +263,12 @@ sys.path.insert(0, "/opt/argos-test")
 from argos.modules import network, wan
 wan.module.unload(); network.module.unload()
 E2
-fw 'printf "auto sync0\niface sync0 inet static\n  address 172.31.0.1/30\n" > /etc/network/interfaces; rm -f /run/systemd/network/10-netplan-sync0.network; networkctl reload; ip addr flush dev sync0; ifup sync0; ip route replace default via 10.10.1.1 dev wan0 proto static; sleep 1'
+fw 'printf "auto sync0\nallow-hotplug sync0\niface sync0 inet static\n  address 172.31.0.1/30\n" > /etc/network/interfaces; rm -f /run/systemd/network/10-netplan-sync0.network; networkctl reload; ip addr flush dev sync0; ifup sync0; ip route replace default via 10.10.1.1 dev wan0 proto static; sleep 1'
 r=$(fw 'python3 /root/drv.py conf ifupdown; python3 /root/drv.py unload'); [ "$r" = ok ]; check "unload gives cards, addresses and default route back" $?; [ "$r" = ok ] || echo "$r"
-fw 'python3 /root/drv.py conf ifupdown; systemctl stop drv; systemd-run -q --unit=drv python3 /root/drv.py run; sleep 4; . /etc/default/networking; echo "excluded: $EXCLUDE_INTERFACES"; ! grep -q sync0 /run/network/ifstate; a=$?; EXCLUDE_INTERFACES="$EXCLUDE_INTERFACES" ifup -a --read-environment -n -v 2>&1 | grep -q "sync0.*172\|ip addr add 172"; [ $a$? = 01 ]'; check "ifupdown leaves the cards alone at boot" $?
+fw 'ifquery --state sync0 >/dev/null'; check "ifupdown has its card back" $?
+driver; r=$(apply ifupdown); [ "$r" = ok ]; check "apply again ($r)" $?
+fw 'cmd() { ifup -a "$@" -n -v 2>&1 | grep -q 172.31.0.1; }
+  set -a; . /etc/default/networking; cmd && ! cmd --read-environment && ! systemctl start ifup@sync0 2>/dev/null && ! ifquery --state sync0 >/dev/null'; check "ifupdown leaves the card alone at boot, auto and allow-hotplug" $?
 echo "== events on fw1"; fw 'cat /run/events.log'
 [ $failed = 0 ] && echo "ALL PASS"
 finish
