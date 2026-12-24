@@ -144,6 +144,9 @@ _MODEL = [(re.compile(a), b) for a, b in (
     (r"a VPN client's address must be a free one inside the server's network", "o endereço do cliente da VPN precisa estar livre e dentro da rede do servidor"),
     (r"choose tls_auth or tls_crypt, not both", "escolha tls_auth ou tls_crypt, não os dois"),
     (r"a VPN login needs both user and password", "o login da VPN precisa de usuário e senha"),
+    (r"an IPv6 gateway needs an IPv6 address to monitor", "um link IPv6 precisa de um endereço IPv6 para monitorar"),
+    (r"two networks take the same part of the IPv6 prefix", "duas redes usam a mesma parte do prefixo IPv6"),
+    (r"automatic IPv6 is for WAN links, and its prefix for LAN and OPT networks", "o IPv6 automático é para links de internet, e o prefixo dele para as redes LAN e OPT"),
     (r"duplicate username", "nome de usuário repetido"),
 )]
 
