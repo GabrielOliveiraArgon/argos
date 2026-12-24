@@ -227,6 +227,10 @@ main() {
 
     WORK=$(mktemp -d)
     trap 'rm -rf "$WORK"' EXIT
+    # 2 GB of RAM show up as a little less here.
+    if [ "$(awk '/^MemTotal/ { print $2 }' /proc/meminfo)" -lt 1800000 ]; then
+        say "Aviso: esta máquina tem menos de 2 GB de memória, o recomendado para o ARGOS. A instalação continua."
+    fi
     umask 022                                 # the monitoring agent, not root, reads its checks in here
     install_packages
     fetch "$source" "$ref"

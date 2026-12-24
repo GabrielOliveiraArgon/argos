@@ -4,6 +4,8 @@ After=network.target argos-firewall.service
 Wants=network.target
 
 [Service]
+# The kernel killing one nft for lack of memory must not take the whole service down.
+OOMPolicy=continue
 Environment=PYTHONPATH=/opt/argos/current PYTHONUNBUFFERED=1
 ExecStart=/usr/bin/python3 -P -m argos daemon
 Restart=always
