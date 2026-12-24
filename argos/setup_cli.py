@@ -258,7 +258,6 @@ def summary(c: Config) -> None:
     print("  Entrada pela internet bloqueada, saída pela rede interna liberada.")
     print("  Sites: " + ("só os liberados." if c.dns.policies[0].default_action == "deny" else "todos, menos os bloqueados.")
           + "".join(f" Sem filtro: {', '.join(p.clients)}." for p in c.dns.policies if not p.filtering))
-    print("  Recomendado depois, no painel: ligar a detecção de intrusão, primeiro só avisando e depois bloqueando.")
     print("  Sites de cartório (gov.br, CRC, e-Notariado, ONR, CENPROT...) sempre liberados.")
     via = os.environ.get("SSH_CONNECTION", "").split()
     if len(via) == 4:
