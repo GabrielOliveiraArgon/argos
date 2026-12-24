@@ -386,7 +386,7 @@ try "and over IPv6" "fd00:50::100 on 80" client fd00:1::1 80
 gather
 is "use renews it for an hour" "1" "$(on fw1 "nft list set inet argos ok4_caixa | grep -c 'expires 59m'")"
 on fw1 "python3 -c \"print('add element inet argos ok4_caixa { ' + ', '.join(f'10.{a}.{b}.1' for a in range(20, 100) for b in range(250)) + ' }')\" | nft -f -"
-is "a reload with 20000 addresses" "applied in*" "$(apply "$LOCK" | tee /dev/stderr)"
+took=$(apply "$LOCK"); is "a reload with 20000 addresses ($took)" "applied in*" "$took"
 is "forgets none of them" "20001" "$(on fw1 "nft -j list set inet argos ok4_caixa | grep -o '\"val\"' | wc -l")"
 is "and the address still opens" "10.10.1.2 on 80" "$(client 203.0.113.10 80)"
 on fw1 "systemctl stop t-lock"
