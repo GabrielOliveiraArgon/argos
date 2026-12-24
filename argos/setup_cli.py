@@ -9,6 +9,7 @@ import ipaddress
 import json
 import os
 import pathlib
+import re
 import secrets
 import shutil
 import subprocess
@@ -21,6 +22,7 @@ from .model import Config, User
 
 SYS_NET = pathlib.Path("/sys/class/net")
 MIN_PASSWORD = 10
+USERNAME = r"[a-z][a-z0-9._-]{0,31}"
 
 
 # ---------- what the machine has ----------
@@ -235,3 +237,105 @@ def summary(c: Config) -> None:
     via = os.environ.get("SSH_CONNECTION", "").split()
     if len(via) == 4:
         print(f"  Atenção: você está conectado por SSH em {via[2]}. O ARGOS só aceita SSH pela LAN e pela SYNC.")
+
+
+# ---------- applying ----------
+def _admin(username: str, password: str) -> User:
+    from .auth import hash_password
+    return User(username=username, password_hash=hash_password(password), role="admin")
+
+
+def install_first(answers: Dict[str, Any], admin: User, engine) -> None:
+    cfg = wizard.build(answers)
+    engine.set_node(answers.get("node", "a"))
+    cfg.system.users = [admin]
+    engine.apply(cfg, "setup", "Instalação", confirm=False)
+
+
+def install_second(answers: Dict[str, Any], engine) -> None:
+    """Bring the SYNC port up by hand, just enough to fetch everything from the first firewall."""
+    from . import sync
+    link, join = answers["sync"], answers["join"]
+    subprocess.run(["ip", "link", "set", "dev", link["device"], "up"], check=True)
+    subprocess.run(["ip", "addr", "replace", str(_iface(link["address"])), "dev", link["device"]], check=True)
+    engine.set_node("b")
+    revision, cfg = sync.join(str(_addr(join["address"])), join["token"])
+    ours = {d["device"] for d in devices()}
+    absent = [i.device for i in cfg.interfaces if i.enabled and not i.vlan_parent and i.device not in ours]
+    if absent:
+        raise RuntimeError(f"O firewall 1 usa as placas {', '.join(absent)}, que não existem aqui. "
+                           "As placas precisam ter os mesmos nomes nos dois firewalls.")
+    engine.apply(cfg, "setup", "Entrada no par", revision=revision, confirm=False)
+
+
+def _finish(engine) -> None:
+    cfg = engine.current()[1]
+    vip = cfg.vips_on("lan")
+    ip = vip[0].address if vip else cfg.iface("lan").addresses[engine.node][0]
+    print(f"\nPronto. Painel: https://{ip.partition('/')[0]}:{cfg.system.web_port}")
+    print("O navegador avisa que o certificado é próprio do ARGOS. Isso é esperado.")
+
+
+def main(argv: List[str]) -> int:
+    p = argparse.ArgumentParser(prog="argos setup", description="Primeira configuração do ARGOS.")
+    p.add_argument("--answers", metavar="ARQUIVO", help="respostas em JSON, sem perguntas")
+    p.add_argument("--force", action="store_true", help="refaz a configuração desta máquina")
+    opts = p.parse_args(argv)
+    if os.geteuid():
+        print("Rode como administrador: sudo argos setup", file=sys.stderr)
+        return 1
+    from .engine import ApplyError, Engine, load_modules
+    engine = Engine(load_modules())
+    if engine.current()[0] and not opts.force:
+        print("O ARGOS já está configurado. Use o painel, ou argos setup --force para refazer tudo.", file=sys.stderr)
+        return 1
+    try:
+        if opts.answers:
+            answers = json.loads(pathlib.Path(opts.answers).read_text())
+            if answers.get("join"):
+                install_second(answers, engine)
+            else:
+                who = answers.pop("admin", None) or {}
+                password = who.get("password") or secrets.token_urlsafe(12)
+                install_first(answers, _admin(who.get("username", "admin"), password), engine)
+                if not who.get("password"):
+                    print(f"Usuário: {who.get('username', 'admin')}  Senha: {password}  (anote, ela não aparece de novo)")
+        else:
+            interactive(engine)
+    except (ApplyError, wizard.AnswerError) as e:
+        for x in e.errors:
+            print(f"  ! {x['message']}" + (f" ({x['path']})" if x["path"] else ""), file=sys.stderr)
+        return 1
+    except (EOFError, KeyboardInterrupt):
+        print("\nCancelado. Nada foi aplicado.", file=sys.stderr)
+        return 1
+    except (OSError, ValueError, KeyError, RuntimeError, subprocess.CalledProcessError) as e:
+        print(f"Não foi possível concluir: {e}", file=sys.stderr)
+        return 1
+    _finish(engine)
+    return 0
+
+
+def interactive(engine) -> None:
+    print("\nARGOS: primeira configuração. Enter aceita o valor entre colchetes.\n")
+    devs = devices()
+    if len(devs) < 2:
+        raise RuntimeError("O firewall precisa de pelo menos duas placas de rede (internet e rede interna).")
+    if ask("Este é o firewall 1 (principal) ou o 2 (reserva)?", "1", lambda v: v in ("1", "2") or _raise("Digite 1 ou 2.")) == "2":
+        install_second(ask_second(devs), engine)
+        return
+    site = None
+    while True:
+        site = ask("Nome do cartório", site)
+        answers = ask_first(devs, site)
+        try:
+            summary(wizard.build(answers))
+        except wizard.AnswerError as e:
+            print(f"\n  ! {e}\n  Vamos corrigir.\n")
+            continue
+        if yes("Confirma?", True):
+            break
+    print()
+    username = ask("Usuário do painel", "admin", lambda v: re.fullmatch(USERNAME, v) or _raise(
+        "Use letras minúsculas, números, ponto ou hífen, começando por letra."))
+    install_first(answers, _admin(username, ask_password()), engine)

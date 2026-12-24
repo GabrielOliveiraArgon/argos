@@ -8,3 +8,6 @@ ExecStart=/usr/sbin/conntrackd -C /etc/argos/rendered/conntrackd.conf
 ExecReload=/bin/kill -HUP $MAINPID
 Restart=on-failure
 RestartSec=2
+
+[Install]
+WantedBy=multi-user.target

@@ -8,15 +8,14 @@ Environment=PYTHONPATH=/opt/argos PYTHONUNBUFFERED=1
 ExecStart=/usr/bin/python3 -P -m argos daemon
 Restart=always
 RestartSec=2
-RuntimeDirectory=argos
-RuntimeDirectoryPreserve=yes
 StateDirectory=argos
 StateDirectoryMode=0711
 ConfigurationDirectory=argos
 ConfigurationDirectoryMode=0711
 CapabilityBoundingSet=CAP_NET_ADMIN CAP_NET_RAW CAP_NET_BIND_SERVICE CAP_CHOWN CAP_FOWNER CAP_DAC_OVERRIDE CAP_SETUID CAP_SETGID CAP_KILL
 NoNewPrivileges=yes
-ProtectSystem=full
+# The network module writes to /etc/systemd/network, so /etc stays writable.
+ProtectSystem=yes
 ProtectHome=yes
 PrivateTmp=yes
 ProtectClock=yes

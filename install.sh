@@ -14,6 +14,7 @@ REPO=GabrielOliveiraArgon/argos
 DEST=/opt/argos
 UNITS=/etc/systemd/system
 JOURNAL=/etc/systemd/journald@argos-dns.conf
+TMPFILES=/etc/tmpfiles.d/argos.conf
 APPARMOR=/etc/apparmor.d/local/usr.sbin.unbound
 PACKAGES="nftables unbound dns-root-data keepalived conntrackd conntrack dnsmasq-base ulogd2
 python3-fastapi python3-uvicorn python3-pydantic python3-httpx iproute2 iputils-ping iputils-arping
@@ -34,8 +35,11 @@ uninstall() {
     done
     sysctl -qw net.ipv4.ip_forward=0
     nft delete table inet argos 2>/dev/null || true
-    rm -rf "$DEST" "$DEST.old" "$DEST.new" /usr/local/bin/argos /run/argos "$JOURNAL"
+    rm -rf "$DEST" "$DEST.old" "$DEST.new" /usr/local/bin/argos /run/argos "$JOURNAL" "$TMPFILES"
     if [ -f "$APPARMOR" ]; then sed -i '/# BEGIN ARGOS/,/# END ARGOS/d' "$APPARMOR"; fi
+    # What the network module took over goes back to Debian at the next boot.
+    rm -f /etc/systemd/network/05-argos-* /etc/systemd/networkd.conf.d/argos.conf
+    if [ -f /etc/default/networking ]; then sed -i '/^# ARGOS$/,/^EXCLUDE_INTERFACES=/d' /etc/default/networking; fi
     for u in $DISTRO_UNITS; do systemctl unmask "$u.service" >/dev/null 2>&1 || true; done
     systemctl daemon-reload
     if [ -n "$1" ]; then
@@ -91,6 +95,8 @@ fetch() { # source ref -> $DEST.new
 place_files() {
     install -m 644 "$DEST"/packaging/*.service "$UNITS/"
     install -m 644 "$DEST/packaging/$(basename "$JOURNAL")" "$JOURNAL"
+    install -m 644 "$DEST/packaging/argos.tmpfiles" "$TMPFILES"
+    systemd-tmpfiles --create "$TMPFILES"
     # -P: never import from the directory the command is typed in
     printf '#!/bin/sh\nPYTHONPATH=/opt/argos exec /usr/bin/python3 -P -m argos "$@"\n' >/usr/local/bin/argos
     chmod 755 /usr/local/bin/argos
@@ -103,6 +109,18 @@ place_files() {
             apparmor_parser -r /etc/apparmor.d/usr.sbin.unbound || true
         fi
     fi
+}
+
+# argos-dnsmasq and argos-ulogd stay out: ARGOS starts them, DHCP only on the active firewall.
+enable_units() {
+    systemctl enable argos-firewall argos argos-unbound argos-conntrackd argos-keepalived >/dev/null 2>&1
+}
+
+make_tls() {
+    if [ -s /etc/argos/tls.key ] && [ -s /etc/argos/tls.crt ]; then return 0; fi
+    (umask 077 && openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes -days 3650 \
+        -subj "/CN=ARGOS" -addext "subjectAltName=DNS:argos,DNS:argos.lan" \
+        -keyout /etc/argos/tls.key -out /etc/argos/tls.crt 2>/dev/null)
 }
 
 panel_answers() {
@@ -133,6 +151,9 @@ main() {
     # shellcheck disable=SC1091
     [ "$(. /etc/os-release && echo "$ID $VERSION_ID")" = "debian 12" ] || die "O ARGOS precisa do Debian 12."
     [ -d /run/systemd/system ] || die "O ARGOS precisa do systemd."
+    if systemctl is-active -q NetworkManager; then
+        die "Esta máquina usa o NetworkManager, que disputa as placas com o ARGOS. Use um Debian 12 sem ambiente gráfico."
+    fi
     if [ -n "$answers" ] && [ ! -r "$answers" ]; then die "Não encontrei o arquivo $answers."; fi
     if [ -n "$source" ] && [ ! -e "$source" ]; then die "Não encontrei $source."; fi
 
@@ -145,10 +166,11 @@ main() {
     if [ -d "$DEST" ]; then mv "$DEST" "$DEST.old"; fi
     mv "$DEST.new" "$DEST"
     place_files
+    make_tls
 
     if [ -e /etc/argos/config.json ]; then
         say "Atualizando"
-        systemctl enable argos-firewall argos argos-unbound >/dev/null 2>&1
+        enable_units
         systemctl restart argos
         if ! panel_answers; then
             [ -d "$DEST.old" ] || die "O painel não respondeu. Veja: journalctl -u argos"
@@ -171,7 +193,7 @@ main() {
         # Nobody to ask: the questions are answered in the browser, with this code.
         (umask 077 && openssl rand -hex 16 >/etc/argos/setup.token)
     fi
-    systemctl enable argos-firewall argos argos-unbound >/dev/null 2>&1
+    enable_units
     systemctl start argos-firewall
     systemctl restart argos
     panel_answers || die "O painel não respondeu. Veja: journalctl -u argos"

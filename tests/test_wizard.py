@@ -2,6 +2,7 @@ import copy
 
 import pytest
 
+from argos import setup_cli
 from argos.wizard import AnswerError, build
 
 FULL = {
@@ -84,3 +85,42 @@ def test_overlapping_networks():
     a["ha"]["wans"] = []
     with pytest.raises(AnswerError, match="se mistura"):
         build(a)
+
+
+# ---------- the terminal ----------
+PORTS = [{"device": f"eth{i}", "mac": f"02:00:00:00:00:0{i}", "driver": "x", "link": True, "addresses": [], "gateway": None}
+         for i in range(4)]
+
+
+def typed(monkeypatch, *lines):
+    it = iter(lines)
+    monkeypatch.setattr("builtins.input", lambda _="": next(it))
+    return it
+
+
+def test_terminal_ha_mostly_enter(monkeypatch):
+    left = typed(monkeypatch, "", "", "", "",                 # ports in order
+                 "", "1", "Radio", "2", "203.0.113.2/29", "203.0.113.1",
+                 "192.168.0.1/24", "", "", "", "", "", "n",   # LAN, two firewalls, addresses, no WAN virtual address
+                 "", "", "")                                  # DHCP
+    a = setup_cli.ask_first(PORTS, "Exemplo")
+    assert next(left, None) is None
+    assert a["lan"] == {"device": "eth2", "address": "192.168.0.2/24"}
+    assert (a["dhcp"]["start"], a["dhcp"]["end"]) == ("192.168.0.100", "192.168.0.200")
+    c = build(a)
+    assert c.ha.virtual_ips[0].address == "192.168.0.1/24"
+    assert c.ha.nodes["b"].sync_address == "172.31.255.2"
+    assert [i.device for i in c.interfaces] == ["eth2", "eth0", "eth1", "eth3"]
+
+
+def test_terminal_two_ports_asks_again_on_error(monkeypatch):
+    typed(monkeypatch, "", "eth0", "9", "", "", "3", "", "10.0.0.1", "10.0.0.1/24", "n")
+    c = build(setup_cli.ask_first(PORTS[:2], "Exemplo"))
+    assert [(i.id, i.device) for i in c.interfaces] == [("lan", "eth1"), ("wan1", "eth0")] and not c.dhcp
+
+
+def test_terminal_second_firewall(monkeypatch):
+    typed(monkeypatch, "eth3", "", "", "abc")
+    assert setup_cli.ask_second(PORTS) == {
+        "node": "b", "sync": {"device": "eth3", "address": "172.31.255.2/30"},
+        "join": {"address": "172.31.255.1", "token": "abc"}}
