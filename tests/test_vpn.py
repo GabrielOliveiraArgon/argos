@@ -134,7 +134,7 @@ def test_client_addresses_stay_when_another_leaves():
 
 def test_openvpn_link():
     text = files(alone(oc=[OC]))["oc_monitor.conf"]
-    assert "remote vpn.example.org 5005" in text and "route-nopull" in text and "\nmark " not in text and "lzo" not in text
+    assert "remote vpn.example.org 5005" in text and "route-nopull" in text and "\nmark " not in text and "comp-lzo" not in text
     old = files(alone(oc=[dict(OC, gateway="g1", legacy_lzo=True, protocol="tcp")]))["oc_monitor.conf"]
     assert f"\nmark {0x102}\n" in old and "allow-compression asym\ncomp-lzo\n" in old and "proto tcp-client" in old
 

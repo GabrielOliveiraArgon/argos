@@ -213,8 +213,12 @@ def _link(cfg, t):
     if t.gateway:                                # while that gateway is down wan removes the rule and the main route serves
         n = next(n for n, g in enumerate(cfg.gateways, 1) if g.id == t.gateway)
         out.append(f"mark {0x100 + n}")
-    if t.legacy_lzo:                             # an old server: CBC too. Its compressed packets are read, ours never are compressed
-        out += ["allow-compression asym", "comp-lzo", f"data-ciphers {MODERN}:AES-256-CBC:AES-128-CBC",
+    # What a server decides to compress is read; ours never goes compressed. Without this a server that
+    # pushes compression is refused. legacy_lzo is for one that compresses and does not push it: set by
+    # mistake (or missing) the tunnel connects and carries nothing.
+    out.append("allow-compression asym")
+    if t.legacy_lzo:                             # an old server, so CBC too
+        out += ["comp-lzo", f"data-ciphers {MODERN}:AES-256-CBC:AES-128-CBC",
                 "data-ciphers-fallback AES-256-CBC"]
     else:
         out.append(f"data-ciphers {MODERN}")
