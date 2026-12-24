@@ -26,6 +26,7 @@ WANTS = Path("/etc/systemd/system/multi-user.target.wants")
 NETWORKD = Path("/etc/systemd/network")
 DROPIN = Path("/etc/systemd/networkd.conf.d/argos.conf")
 IFUPDOWN = Path("/etc/default/networking")
+WAIT_ONLINE = "systemd-networkd-wait-online.service"
 PREFIX = "05-argos-"                # sorts before netplan's 10-*, so ours wins
 PROTO = "240"                       # marks our static routes in the kernel
 # The gateway module owns rules and default routes: networkd must not clean them up.
@@ -298,8 +299,10 @@ class Network:
             DROPIN.write_text(DROPIN_TEXT)
         if subprocess.run(["systemctl", "is-enabled", "-q", "systemd-networkd"]).returncode:
             cmd("systemctl", "enable", "systemd-networkd")
-            # It would hold the boot for two minutes when a WAN cable is out.
-            cmd("systemctl", "disable", "systemd-networkd-wait-online.service", check=False)
+            cmd("systemctl", "disable", WAIT_ONLINE, check=False)
+        # None of our cards counts as required, so it would hold the boot, SSH included, for two minutes.
+        # Masked, because netplan starts it even when it is disabled.
+        cmd("systemctl", "mask" if want else "unmask", WAIT_ONLINE, check=False)
         if fresh or subprocess.run(["systemctl", "is-active", "-q", "systemd-networkd"]).returncode:
             cmd("systemctl", "restart", "systemd-networkd")
         else:

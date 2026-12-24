@@ -30,7 +30,7 @@ die() { printf '\033[1;31mErro:\033[0m %s\n' "$*" >&2; exit 1; }
 uninstall() {
     say "Removendo o ARGOS"
     local u
-    systemctl stop 'argos*' 2>/dev/null || true         # running instances of argos-pppoe@ too
+    systemctl stop 'argos*' 'system-argos*.slice' 2>/dev/null || true         # running instances of argos-pppoe@ too
     for u in "$UNITS"/argos*.service; do
         [ -e "$u" ] || continue
         systemctl disable --now "$(basename "$u")" >/dev/null 2>&1 || true
@@ -60,7 +60,7 @@ uninstall() {
         if [ "$(readlink "$u" || true)" = /dev/null ]; then rm -f "$u"; fi
     done
     if [ -f /etc/default/networking ]; then sed -i '/^# ARGOS$/,/^EXCLUDE_INTERFACES=/d' /etc/default/networking; fi
-    for u in $DISTRO_UNITS; do systemctl unmask "$u.service" >/dev/null 2>&1 || true; done
+    for u in $DISTRO_UNITS systemd-networkd-wait-online; do systemctl unmask "$u.service" >/dev/null 2>&1 || true; done
     for u in $optional; do systemctl unmask "$u" >/dev/null 2>&1 || true; done
     systemctl daemon-reload
     # apt took systemd-timesyncd out when chrony came in, so Debian's own chrony keeps the clock from here on.
