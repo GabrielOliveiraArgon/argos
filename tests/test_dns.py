@@ -153,11 +153,15 @@ def test_render_upstreams_and_records():
     assert "trust-anchor" not in text(dnssec=False)
 
 
-def test_check_needs_tls_name(tmp_path):
+def test_check_needs_tls_name(tmp_path, monkeypatch):
     f = tmp_path / "u"
     f.write_text(D.module.render(config(upstreams=["1.1.1.1"]), "a")[0].content)
     assert "nome TLS" in D.module.check({D.CONF: f})[0]
-    f.write_text(D.module.render(config(upstreams=[], upstream_mode="forward"), "a")[0].content)
+    inner = [{"id": "z", "domain": "rede.interna", "servers": ["10.0.0.5"]}]
+    monkeypatch.setattr(D.DnsModule, "_checkconf", staticmethod(lambda text, filters: []))
+    f.write_text(D.module.render(config(forward_zones=inner), "a")[0].content)
+    assert D.module.check({D.CONF: f}) == []         # an internal server needs no TLS name
+    f.write_text(D.module.render(config(upstreams=[], forward_zones=inner, upstream_mode="forward"), "a")[0].content)
     assert "ao menos um" in D.module.check({D.CONF: f})[0]
 
 
@@ -206,6 +210,7 @@ def test_log_line():
     assert m.row(line.format("ok.com.", "SERVFAIL", 0))["reason"] == "servfail"
     m.cfg = config(anonymize_clients=True)
     assert m.row(line.format("ok.com.", "NOERROR", 0))["client"] == ""
+    assert m.row(line.replace("50.200", "50.5").format("forcesafesearch.google.com.", "NOERROR", 0))["reason"] == "safe_search"
     m.cfg = Config(**{**config(**DNS).dict(), "devices": {"unrecorded_policies": ["strict"]}})
     assert m.row(line.format("ok.com.", "NOERROR", 0))
     assert m.row(line.replace("50.200", "50.5").format("ok.com.", "NOERROR", 0)) is None

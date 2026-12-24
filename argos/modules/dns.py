@@ -164,6 +164,11 @@ def safe_hosts() -> Dict[str, dict]:
     return {h: e for e in lists.data("safe_search") for h in e["hosts"]}
 
 
+@lru_cache(maxsize=1)
+def safe_targets() -> Set[str]:
+    return {e["target"] for e in lists.data("safe_search")}
+
+
 def networks(cfg: Config) -> List[str]:
     """Who may ask: private ranges and whatever is configured on the inside interfaces."""
     nets = {ipaddress.ip_network(n) for n in PRIVATE + cfg.dns.extra_clients}
@@ -373,11 +378,12 @@ class DnsModule:
             return []
         text = Path(staged[CONF]).read_text()
         errors = []
-        if 'name: "."\n' in text and not re.search(r'name: "\."\nforward-tls-upstream: \w+\nforward-addr', text):
+        main = text.partition('name: "."\n')[2].partition("forward-zone:")[0]
+        if main and "forward-addr:" not in main:
             errors.append("DNS: informe ao menos um servidor DNS externo ou use o modo recursivo")
-        if "forward-tls-upstream: yes" in text:
+        if "forward-tls-upstream: yes" in main:
             errors += [f"DNS: o servidor {a} precisa do nome TLS (ip@853#nome), sem ele a identidade não é conferida"
-                       for a in re.findall(r"^forward-addr: ([^#\n]+)$", text, re.M)]
+                       for a in re.findall(r"^forward-addr: ([^#\n]+)$", main, re.M)]
         # The filters on disk belong to the previous configuration; apply checks the new ones.
         return errors or self._checkconf(text, "/dev/null")
 
@@ -534,6 +540,9 @@ class DnsModule:
         if self.cfg and policy in self.cfg.devices.unrecorded_policies:
             return None
         if status == "allowed":
+            # unbound logs the alias it followed, not the search site that was asked.
+            if name in safe_targets() and next(p for p in self.view.policies if p.id == policy).safe:
+                reason = "safe_search"
             if rcode not in ("NOERROR", "NXDOMAIN"):
                 status, reason = "error", rcode.lower()
             elif cached == "1":

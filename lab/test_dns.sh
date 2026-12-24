@@ -69,6 +69,7 @@ systemctl reset-failed; systemd-run -q --unit=office-dns unbound -d -c /etc/unbo
 systemd-run -q --unit=isp-web python3 -m http.server 80 --bind 10.10.1.1 -d /srv/www
 EOF
 on client <<'EOF' >/dev/null 2>&1
+apparmor_parser -R /etc/apparmor.d/sbin.dhclient     # the test keeps its lease file apart
 cat > /root/answer.awk <<'X'
 /status:/ {sub(/,.*/, "", $6); s = $6}
 !/^;/ && NF {a = a " " $NF}
@@ -209,10 +210,10 @@ is "log: blocked by hand" "$(row www.blocked.test $D)" "blocked/rule/default/A"
 is "log: service" "$(row www.tiktok.com $D)" "blocked/service:tiktok/default/A"
 is "log: allowed" "$(row ok.blocked.test $D)" "allowed/allowed/default/A"
 is "log: other group" "$(row casino.example.org 192.168.50.5)" "blocked/list:bad/balcao/A"
-is "log: safe search" "$(row www.google.com 192.168.50.5)" "*/safe_search/balcao/A"
+is "log: safe search" "$(row forcesafesearch.google.com 192.168.50.5)" "*/safe_search/balcao/A"
 
 echo "--- encrypted upstream"
-is "no plain DNS left the firewall" "$(lab ssh "$N" isp "(timeout 4 tcpdump -ni wan0 -c1 port 53 and host 10.10.1.2 2>/dev/null | wc -l) & sleep 1; wait" & sleep 1.5; ask $D "n$RANDOM.example.net" >/dev/null; wait)" "0"
+is "no plain DNS left the firewall" "$(lab ssh "$N" isp "(timeout 4 tcpdump -ni wan0 -c1 src 10.10.1.2 and dst port 53 2>/dev/null) & sleep 1; wait" & sleep 1.5; ask $D "n$RANDOM.example.net" >/dev/null; wait)" ""
 base ',"upstreams":["10.10.1.1@853#wrong.name.test"]' | sed 's/"upstreams":\["10.10.1.1@853#dns.isp.test"\],//' | put; apply >/dev/null
 is "an upstream with the wrong certificate name is not used" "$(ask $D "n$RANDOM.example.net")" "SERVFAIL"
 base ',"upstreams":["10.10.1.1"]' | sed 's/"upstreams":\["10.10.1.1@853#dns.isp.test"\],//' | put
@@ -297,13 +298,17 @@ BIG=; BIGID=
 echo "--- internet: DNSSEC, public DoT, recursion"
 if lab ssh "$N" fw1 "ip route replace default via 10.0.2.2 dev mgmt0; timeout 5 bash -c '</dev/tcp/1.1.1.1/853'" 2>/dev/null; then
   for mode in forward_tls recursive; do
+    # Some networks let nobody but their own resolver use port 53.
+    if [ $mode = recursive ] && ! lab ssh "$N" fw1 "dig +time=3 +tries=2 +norec @198.41.0.4 com NS | grep -q gtld-servers"; then
+      echo "SKIP recursive: this network does not reach the root servers"; continue
+    fi
     echo "{$IFACES,\"dns\":{\"upstream_mode\":\"$mode\"}}" | put; apply
-    lab ssh "$N" fw1 "date -u +%F" >/dev/null
+    echo "first answer: $(lab ssh "$N" fw1 "dig +time=20 +tries=1 @127.0.0.1 cloudflare.com | grep -E 'status|Query time|no servers' | tr '\n' ' '")"
     is "$mode: signed name validates" "$(lab ssh "$N" client "dig +time=10 -b $D @192.168.50.2 cloudflare.com" | grep -o 'flags: [a-z ]*')" "*ad*"
     is "$mode: broken signature is refused" "$(ask $D dnssec-failed.org)" "SERVFAIL"
   done
 else
   echo "SKIP no internet in the lab"
 fi
-if [ $FAILED = 1 ]; then echo "--- for debugging"; on fw1 <<<'journalctl --namespace=* -u argos-unbound -u argos-dnsmasq -u drv -p warning -n 25 -o cat --no-pager; dmesg | grep DENIED | grep -v dhclient | tail -3'; fi
+if [ $FAILED = 1 ]; then echo "--- for debugging"; on fw1 <<<'journalctl --namespace=* -u argos-unbound -n 400 -o cat --no-pager | grep -v reply: | tail -15; journalctl -u argos-dnsmasq -u drv -n 15 -o cat --no-pager; dmesg | grep DENIED | grep -v dhclient | tail -3'; fi
 exit $FAILED
