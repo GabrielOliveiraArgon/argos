@@ -139,6 +139,9 @@ class Interface(Item):
     pppoe_user: str = Field("", max_length=128, regex=r"^[A-Za-z0-9@._+-]*\Z")
     pppoe_password: str = Field("", max_length=128, regex=r"^[!#-\[\]-~]*\Z", secret=True)   # printable, no space " or backslash
     ipv6_ra: bool = False                            # announce its IPv6 prefix and the DNS to clients
+    ipv6: Literal["none", "auto"] = "none"           # WAN. auto: address by RA or DHCPv6, and ask for a prefix for the inside
+    ipv6_from: Optional[str] = None                  # LAN or OPT: take a /64 of the prefix this WAN receives
+    ipv6_subnet: int = Field(0, ge=0, le=255)        # which /64 of it
     addresses: Dict[NodeId, List[str]] = {}          # node -> ["192.168.0.2/24"], static only
     vlan_parent: Optional[str] = Field(None, regex=IFNAME)
     vlan_id: Optional[int] = Field(None, ge=1, le=4094)
@@ -172,7 +175,7 @@ class Interface(Item):
 
 class Gateway(Item):
     interface: str = Field(..., regex=ID)
-    address: str                                     # next hop, or "dhcp": from the lease or the PPPoE session
+    address: str                                     # next hop, or "dhcp": from the lease or the PPPoE session, or "ra": IPv6, from the router's announcement
     monitor: str                                     # address to ping through this link
     interval_s: float = Field(1.0, ge=0.5, le=60)
     loss_down_pct: int = Field(40, ge=5, le=100)     # over the last 10 probes
@@ -182,7 +185,13 @@ class Gateway(Item):
 
     @validator("address", "monitor")
     def _ip(cls, v, field):
-        return v if v == "dhcp" and field.name == "address" else ip(v)
+        return v if v in ("dhcp", "ra") and field.name == "address" else ip(v)
+
+    @root_validator(skip_on_failure=True)
+    def _family(cls, v):
+        if v["address"] == "ra" and ":" not in v["monitor"]:
+            raise ValueError("an IPv6 gateway needs an IPv6 address to monitor")
+        return v
 
 
 class StaticRoute(Item):
@@ -738,10 +747,10 @@ class Devices(M):
 class Ids(M):
     mode: Literal["detect", "block"] = "detect"
     interfaces: List[str] = []                       # empty: every WAN
-    rule_urls: List[str] = ["https://rules.emergingthreats.net/open/suricata-6.0/emerging.rules.tar.gz"]
+    rule_urls: List[str] = ["https://rules.emergingthreats.net/open/suricata-7.0.3/emerging.rules.tar.gz"]
     disabled_sids: List[int] = Field([], max_items=5000)
     block_severity: int = Field(1, ge=1, le=3)       # block mode: drop alerts up to this severity
-    update_hours: int = Field(24, ge=1, le=720)
+    update_hours: int = Field(24, ge=6, le=720)      # the source asks for once a day
 
     @validator("rule_urls", each_item=True)
     def _u(cls, v):
@@ -1126,8 +1135,16 @@ class Config(M):
         if len(set(devices)) != len(devices):
             raise ValueError("a device is used twice (interfaces, bridge or bond members, VPNs)")
         _no_clashes(v)
+        auto6 = {i.id for i in v["interfaces"] if i.role == "wan" and i.ipv6 == "auto"}
         for g in v["gateways"]:
             need([g.interface], ifs, f"gateway {g.id}")
+            need([g.interface] if g.address == "ra" else [], auto6, f"gateway {g.id}")
+        parts = [(i.ipv6_from, i.ipv6_subnet) for i in v["interfaces"] if i.ipv6_from]
+        need([p[0] for p in parts], auto6, "ipv6_from")
+        if len(parts) != len(set(parts)):
+            raise ValueError("two networks take the same part of the IPv6 prefix")
+        if any(i.ipv6_from and i.role not in ("lan", "opt") or i.ipv6 == "auto" and i.role != "wan" for i in v["interfaces"]):
+            raise ValueError("automatic IPv6 is for WAN links, and its prefix for LAN and OPT networks")
         for r in fw.rules:
             w = f"rule {r.id}"
             need(r.interfaces + r.out_interfaces, ifs, w)
