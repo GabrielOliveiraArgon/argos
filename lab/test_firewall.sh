@@ -33,6 +33,8 @@ class H(socketserver.StreamRequestHandler):
         if not cmd: return
         if cmd[0] == b"who":
             self.wfile.write(f"{self.client_address[0].replace('::ffff:', '')} on {self.server.server_address[1]}\n".encode())
+        elif cmd[0] == b"mss":                              # what the other side was told it may send
+            self.wfile.write(b"mss %d\n" % self.connection.getsockopt(socket.IPPROTO_TCP, socket.TCP_MAXSEG))
         elif cmd[0] == b"hold":
             self.wfile.write(b"held\n"); self.rfile.readline()
         elif cmd[0] == b"stream":
@@ -48,7 +50,7 @@ for p in sys.argv[1:]:
     threading.Thread(target=S(("::", int(p)), H).serve_forever).start()
 E
 cat >"$TMP/probe.py" <<'E'
-"""probe.py HOST PORT [who|hold N|stream N|burst N] [--from ADDRESS]"""
+"""probe.py HOST PORT [who|mss|hold N|stream N|burst N] [--from ADDRESS]"""
 import socket, sys, time
 a = sys.argv[1:]
 src = None
@@ -85,18 +87,20 @@ try:
             want += 1
         print(f"received {want} of {cmd[1]} longest pause {longest * 1000:.0f} ms")
     else:
-        s = connect(); s.sendall(b"who\n"); print(s.makefile().readline().strip())
+        s = connect(); s.sendall(cmd[0].encode() + b"\n"); print(s.makefile().readline().strip())
 except Exception as e:
     print(f"FAILED {type(e).__name__} after {time.time() - t0:.1f}s {e}")
 E
 cat >"$TMP/apply.py" <<'E'
-"""apply.py [JSON|@FILE]: renders, checks and applies the base configuration with firewall keys merged in."""
+"""apply.py [JSON|@FILE]: renders, checks and applies the base configuration with firewall keys merged in.
+"top" holds other top-level keys, "links" more interfaces."""
 import json, pathlib, sys, tempfile, time
 sys.path.insert(0, "/opt/argos")
 from argos.model import Config
 from argos.modules.firewall import module
 arg = sys.argv[1] if len(sys.argv) > 1 else "{}"
 extra = json.loads(pathlib.Path(arg[1:]).read_text() if arg[0] == "@" else arg)
+top, links = extra.pop("top", {}), extra.pop("links", [])
 fw = {**extra, "rules": extra.get("rules", []) + [{"id": "lan_out", "action": "allow", "interfaces": ["lan"]}]}
 cfg = Config.parse_obj({
     "interfaces": [
@@ -104,11 +108,11 @@ cfg = Config.parse_obj({
         {"id": "wan1", "device": "wan0", "role": "wan"},
         {"id": "wan2", "device": "wan1", "role": "wan", "mode": "static", "addresses": {"a": ["10.10.2.2/24"]}},
         {"id": "sync", "device": "sync0", "role": "sync"},
-        {"id": "mgmt", "device": "mgmt0", "role": "sync"}],
+        {"id": "mgmt", "device": "mgmt0", "role": "sync"}, *links],
     "gateways": [{"id": "gw1", "interface": "wan1", "address": "10.10.1.1", "monitor": "10.10.1.1"},
                  {"id": "gw2", "interface": "wan2", "address": "10.10.2.1", "monitor": "10.10.2.1"}],
     "system": {"web_interfaces": ["lan", "mgmt"]},
-    "firewall": fw})
+    "firewall": fw, **top})
 [f] = module.render(cfg, "a")
 path = pathlib.Path(f.path); path.parent.mkdir(parents=True, exist_ok=True)
 with tempfile.TemporaryDirectory() as d:
@@ -128,6 +132,8 @@ ip route replace default via 10.10.1.1 dev wan0; ip -6 route replace default via
 for n in 1 2; do ip route replace default via 10.10.$n.1 table 10$n; ip rule del pref 10$n 2>/dev/null || true
   ip rule add pref 10$n fwmark 0x10$n/0xfff lookup 10$n; done
 for f in /proc/sys/net/ipv4/conf/*/rp_filter; do echo 2 >$f; done
+ip link del ppp_thin 2>/dev/null || true; ip link add link wan0 name ppp_thin type vlan id 7
+ip link set ppp_thin mtu 1400 up; ip addr replace 10.10.7.2/24 dev ppp_thin
 systemctl stop t-dns t-web 2>/dev/null || true; systemctl reset-failed
 systemd-run -q -u t-dns dnsmasq -k --no-resolv --no-hosts --address=/argos.test/192.0.2.53 --bind-dynamic
 systemd-run -q -u t-web python3 /root/t/server.py 8443
@@ -139,6 +145,8 @@ ip -6 addr replace fd00:1::1/64 dev wan0 nodad; ip -6 route replace fd00:50::/64
 ip route replace 192.168.50.0/24 via 10.10.1.2
 for f in /proc/sys/net/ipv4/conf/*/rp_filter; do echo 0 >$f; done
 systemctl stop t-srv 2>/dev/null || true; systemctl reset-failed
+ip link del thin 2>/dev/null || true; ip link add link wan0 name thin type vlan id 7
+ip link set thin mtu 1400 up; ip addr replace 10.10.7.1/24 dev thin
 systemd-run -q -u t-srv python3 /root/t/server.py 23 25 80 443 853 8081 9000
 E
 cat >"$TMP/client.sh" <<'E'
@@ -241,6 +249,44 @@ wait $P
 is "an open connection stays on its link" "received 400 of 400*" "$(cat "$TMP/s1")"
 on fw1 "ip route replace default via 10.10.1.1 dev wan0"
 
+echo "# 1:1 NAT"
+PAIR='"one_to_one":[{"id":"srv","interface":"wan1","external":"10.10.1.50","internal":"192.168.50.100"}]'
+on fw1 "ip addr replace 10.10.1.50/24 dev wan0"
+is "1:1 loads" "applied in*" "$(apply "{$PAIR}")"
+try "translation alone opens nothing" "FAILED*" isp 10.10.1.50 8080
+try "the inside address goes out as the outside one" "10.10.1.50 on 80" client 203.0.113.10 80
+try "reached from inside by the outside address" "* on 8080" on client "ip netns exec srv $PROBE 10.10.1.50 8080"
+gather
+apply "{$PAIR,\"rules\":[{\"id\":\"in\",\"action\":\"allow\",\"interfaces\":[\"wan1\"],\"protocol\":\"tcp\",\"destination\":{\"addresses\":[\"192.168.50.100\"],\"ports\":[\"8080\"]}}]}" >/dev/null
+try "a rule opens one port" "10.10.1.1 on 8080" isp 10.10.1.50 8080
+try "and only that one" "FAILED*" isp 10.10.1.50 6000
+gather
+on fw1 "ip addr del 10.10.1.50/24 dev wan0"
+
+echo "# lists fed from outside"
+FED='{"aliases":[{"id":"feed","kind":"url","values":["https://example.com/list.txt"]}],"rules":[{"id":"fed","action":"drop","destination":{"address_aliases":["feed"]}}]}'
+is "loads without the feed file" "applied in*" "$(apply "$FED")"
+is "nothing blocked yet" "10.10.1.2 on 80" "$(client 203.0.113.10 80)"
+on fw1 "mkdir -p /etc/argos/rendered/feeds; echo 'add element inet argos alias_feed { 203.0.113.0/24, 203.0.113.10 }' >/etc/argos/rendered/feeds/feed.nft; nft -f /etc/argos/rendered/feeds/feed.nft"
+is "a refreshed list blocks without a reload" "FAILED*" "$(client 203.0.113.10 80)"
+is "loads with the feed file" "applied in*" "$(apply "$FED")"
+is "and still blocks" "FAILED*" "$(client 203.0.113.10 80)"
+on fw1 "rm -r /etc/argos/rendered/feeds"
+
+echo "# thin links, bandwidth class, service ports"
+is "loads" "applied in*" "$(apply '{"links":[{"id":"thin","device":"wan0.7","role":"wan","mode":"pppoe","pppoe_user":"u","pppoe_password":"p"}],
+ "top":{"qos":{"classes":[{"id":"bulk"},{"id":"voice"}]},"packages":["frr"],"routing":{"frr":{"ospf_interfaces":["lan"],"bgp_neighbors":[{"id":"n","address":"10.10.1.1","remote_as":65001}]}}},
+ "rules":[{"id":"voice","action":"allow","protocol":"tcp","destination":{"ports":["9000"]},"qos_class":"voice"}]}')"
+try "segments fit a 1400-byte link" "mss 13[0-6]*" client 10.10.7.1 80 mss
+try "a normal link is not clamped" "mss 14*" client 203.0.113.10 80 mss
+gather
+on fw1 "nft add table inet spy; nft 'add chain inet spy c { type filter hook postrouting priority 300; }'; nft 'add rule inet spy c oifname wan0 meta mark & 0xf00000 == 0x200000 counter'; nft 'add rule inet spy c oifname lan0 meta mark & 0xf00000 == 0x200000 counter'"
+client 203.0.113.10 9000 stream 20 >/dev/null
+spy=$(on fw1 "nft list chain inet spy c | grep -o 'packets [0-9]*' | tr '\n' ' '; nft delete table inet spy")
+isnt "the class marks both directions ($spy)" "*packets 0 *" "$spy"
+is "the class and the link share the connection mark" "*mark=2097409*" "$(on fw1 'conntrack -L -p tcp --dport 9000 2>/dev/null | tail -1')"
+is "service ports are open as listed" "2" "$(on fw1 "nft list chain inet argos input | grep -c -E 'ospf|l4proto 89|dport 179'")"
+
 echo "# DNS"
 apply '{}' >/dev/null
 is "DNS to any server is answered by ARGOS" "192.0.2.53" "$(on client 'dig +short +time=2 +tries=1 @203.0.113.10 argos.test')"
@@ -290,6 +336,12 @@ print(json.dumps({\"aliases\": [{\"id\": \"big\", \"kind\": \"address\", \"value
   \"rules\": [{\"id\": \"big\", \"action\": \"drop\", \"destination\": {\"address_aliases\": [\"big\"]}}]}))' >/root/big.json"
 big=$(on fw1 'python3 /root/t/apply.py @/root/big.json' 2>&1)
 is "alias with 20000 addresses (${big:0:60})" "applied in*" "$big"
+
+is "unload removes the rules and stops routing" "0 none" "$(on fw1 "cd /opt/argos && python3 -c '
+from argos.modules import firewall as f
+f.module.apply(None, \"a\", [])
+f.module.before = {p: \"0\" for p in f.FORWARDING}
+f.module.unload()'; echo \$(cat /proc/sys/net/ipv4/ip_forward) \$(nft list table inet argos 2>/dev/null || echo none)")"
 
 [ $FAILED = 0 ] && echo "ALL PASSED" || echo "SOME FAILED"
 exit $FAILED

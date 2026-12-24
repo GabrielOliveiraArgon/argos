@@ -13,9 +13,11 @@ from typing import Any, Dict, List
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from ..contracts import RENDERED, Context, File
-from ..model import Config, Endpoint, PortForward, Rule, Schedule
+from ..model import Alias, Config, Endpoint, OneToOneNat, PortForward, Rule, Schedule
 
 PATH = str(RENDERED / "argos.nft")
+FEEDS = RENDERED / "feeds"
+FED = ("country", "url")                                 # aliases filled by the feeds module
 LOG_GROUP = 5
 FAMILIES = {4: ("ipv4", "ip"), 6: ("ipv6", "ip6")}
 ACTIONS = {"allow": "accept", "drop": "drop"}
@@ -100,17 +102,34 @@ def _schedule(s: Schedule, tz: str) -> List[str]:
 class _Ruleset:
     def __init__(self, cfg: Config, node: str):
         self.cfg, self.node, self.fw = cfg, node, cfg.firewall
-        self.device = {i.id: i.device for i in cfg.interfaces}
-        self.wan = [i.device for i in cfg.by_role("wan")]
-        self.inside = [i.device for i in cfg.by_role("lan", "opt")]
+        # An id missing here belongs to a VPN whose package is not installed.
+        self.device = {i.id: i.l3_device for i in cfg.all_interfaces()}
+        self.wan = self.by_role("wan")
+        self.inside = self.by_role("lan", "opt")
+        self.near = self.inside + self.by_role("vpn")
         self.aliases = {a.id: a for a in self.fw.aliases if a.enabled}
         self.marks = {g.id: 0x100 + n for n, g in enumerate(cfg.gateways, 1) if g.enabled}
-        self.rules = [r for r in self.fw.rules if r.enabled]
-        self.forwards = [p for p in self.fw.port_forwards if p.enabled]
+        self.classes = {c.id: n << 20 for n, c in enumerate(cfg.qos.classes, 1) if c.enabled}
+        # A rule left without any of its interfaces must vanish, not match every interface.
+        self.rules = [r for r in self.fw.rules if r.enabled and all(
+            not ids or self.devices(ids) for ids in (r.interfaces, r.out_interfaces))]
+        self.forwards = [p for p in self.fw.port_forwards if p.enabled and p.interface in self.device]
+        self.pairs = [n for n in self.fw.one_to_one if n.enabled and n.interface in self.device]
         self.counters = {"r_default"}
         self.sets: List[str] = []
 
+    def by_role(self, *roles: str) -> List[str]:
+        return [i.l3_device for i in self.cfg.by_role(*roles)]
+
+    def devices(self, ids) -> List[str]:
+        return [self.device[i] for i in ids if i in self.device]
+
     # ----- matching -----
+    @staticmethod
+    def _filled(a: Alias, version: int) -> bool:
+        """Fed aliases always have their sets: the values arrive later, without reloading the rules."""
+        return a.kind in FED or bool(_nets(a.values, version))
+
     def _addresses(self, ep: Endpoint, side: str, version: int) -> List[str]:
         """Alternatives for one family. [] cannot match, [""] matches everything."""
         if not ep.addresses and not ep.address_aliases:
@@ -119,7 +138,7 @@ class _Ruleset:
         terms = [_set(inline)] if inline else []
         prefix = "alias_" if version == 4 else "alias6_"
         terms += [f"@{prefix}{a}" for a in ep.address_aliases
-                  if a in self.aliases and _nets(self.aliases[a].values, version)]
+                  if a in self.aliases and self._filled(self.aliases[a], version)]
         key = f"{FAMILIES[version][1]} {side}addr"
         if ep.invert:
             return [" ".join(f"{key} != {t}" for t in terms)]
@@ -136,9 +155,9 @@ class _Ruleset:
         """Every (family version or None, expression) that together are this rule."""
         head = []
         if r.interfaces:
-            head.append(f"iifname {_names(self.device[i] for i in r.interfaces)}")
+            head.append(f"iifname {_names(self.devices(r.interfaces))}")
         if r.out_interfaces and out:
-            head.append(f"{out} {_names(self.device[i] for i in r.out_interfaces)}")
+            head.append(f"{out} {_names(self.devices(r.out_interfaces))}")
         head.append({"any": "", "tcp": "meta l4proto tcp", "udp": "meta l4proto udp",
                      "tcp_udp": "meta l4proto { tcp, udp }", "icmp": "meta l4proto { icmp, ipv6-icmp }"}[r.protocol])
         addressed = any(e.addresses or e.address_aliases for e in (r.source, r.destination))
@@ -170,6 +189,9 @@ class _Ruleset:
             reject = "reject with tcp reset" if r.protocol == "tcp" else "reject with icmpx admin-prohibited"
             verdict = ACTIONS.get(r.action, reject)
             log = f" {_log(r.id, r.action)}" if r.log else ""
+            if r.action == "allow" and r.qos_class in self.classes:
+                c = self.classes[r.qos_class]
+                log += "".join(f" {m} mark set {m} mark & 0xff0fffff | {c:#x}" for m in ("ct", "meta"))
             for version, expr in self.match(r):
                 if r.max_conn_per_source:
                     # Above the limit an allow rule drops; a drop or reject rule only acts above it.
@@ -184,9 +206,23 @@ class _Ruleset:
                 out.append(f"{expr} {count}{log} {verdict}".strip())
         return out
 
+    def services(self) -> List[str]:
+        out = []
+        for s in self.cfg.service_inputs():
+            devices = None if s.interfaces is None else self.devices(s.interfaces)
+            if devices == []:
+                raise ValueError("serviço sem interface definida: a porta não será aberta em todas as placas")
+            where = f"iifname {_names(devices)} " if devices else ""
+            # Numbers, because names such as "ospf" depend on /etc/protocols.
+            what = f"{s.protocol} dport {s.port}" if s.port else f"meta l4proto {({'esp': 50, 'ospf': 89, 'igmp': 2})[s.protocol]}"
+            sources = [f"{key} saddr {_set(_nets(s.sources, v))} " for v, (_, key) in FAMILIES.items()
+                       if _nets(s.sources, v)] if s.sources else [""]
+            out += [f"{where}{source}{what} accept" for source in sources]
+        return out
+
     def web_devices(self) -> List[str]:
         ids = self.cfg.system.web_interfaces
-        return [self.device[i] for i in ids] if ids else [i.device for i in self.cfg.by_role("lan", "sync")]
+        return self.devices(ids) if ids else self.by_role("lan", "sync")
 
     def web_ports(self) -> str:
         return _set(_ports([str(self.cfg.system.web_port), str(self.cfg.system.ssh_port)]))
@@ -200,17 +236,18 @@ class _Ruleset:
         if web:
             out.append(f"iifname {_names(web)} tcp dport {self.web_ports()} accept")
         out += self.syn_guard()
-        ping = [i.device for i in cfg.by_role("lan", "opt", "sync")] + (self.wan if self.fw.ping_wan else [])
+        ping = self.near + self.by_role("sync") + (self.wan if self.fw.ping_wan else [])
         if ping:
             out += [f"iifname {_names(ping)} {p} type echo-request accept" for p in ("icmp", "icmpv6")]
-        scopes = sorted({self.device[s.interface] for s in cfg.dhcp if s.enabled})
+        scopes = sorted(set(self.devices(s.interface for s in cfg.dhcp if s.enabled)))
         if scopes:
             out.append(f"iifname {_names(scopes)} udp sport 68 udp dport 67 accept")
-        leased = [i.device for i in cfg.by_role("wan") if i.mode == "dhcp"]
+        leased = [i.l3_device for i in cfg.by_role("wan") if i.mode == "dhcp"]
         if leased:
             out.append(f"iifname {_names(leased)} udp sport 67 udp dport 68 accept")
-        if cfg.dns.enabled and self.inside:
-            out.append(f"iifname {_names(self.inside)} meta l4proto {{ tcp, udp }} th dport 53 accept")
+        if cfg.dns.enabled and self.near:
+            out.append(f"iifname {_names(self.near)} meta l4proto {{ tcp, udp }} th dport 53 accept")
+        out += self.services()
         if cfg.ha.enabled:
             out += self.ha_input()
         return out + self.user_rules("input") + self.default_drop()
@@ -252,7 +289,11 @@ class _Ruleset:
 
     def forward(self) -> List[str]:
         dns = self.cfg.dns
-        out = ["ct state established,related accept", "ct state invalid drop"] + self.syn_guard()
+        # These links carry less than 1500 bytes and many sites drop the ICMP that would say so.
+        thin = self.by_role("vpn") + [i.l3_device for i in self.cfg.by_role("wan") if i.mode == "pppoe"]
+        out = [f"{way} {_names(thin)} tcp flags & (syn | rst) == syn tcp option maxseg size set rt mtu"
+               for way in ("iifname", "oifname")] if thin else []
+        out += ["ct state established,related accept", "ct state invalid drop"] + self.syn_guard()
         if dns.enabled and dns.block_encrypted_dns and self.inside:
             self.counters.add("r_encrypted_dns")
             end = f"counter name r_encrypted_dns {_log('encrypted_dns', 'reject')} reject with icmpx admin-prohibited"
@@ -301,7 +342,7 @@ class _Ruleset:
     def prerouting_nat(self) -> List[str]:
         cfg, out = self.cfg, []
         web = self.web_devices()
-        if web and self.forwards:
+        if web and (self.forwards or self.pairs):
             # A port forward must not capture the panel or SSH of the interface that serves them.
             out.append(f"iifname {_names(web)} fib daddr . iif type local tcp dport {self.web_ports()} accept")
         for p in self.forwards:
@@ -316,32 +357,47 @@ class _Ruleset:
             known = [p.external_address] if p.external_address else [
                 a.split("/")[0] for a in iface.addresses.get(self.node, []) + [v.address for v in cfg.vips_on(iface.id)]]
             exact = f"{key} daddr {p.external_address}" if p.external_address else "fib daddr type local"
-            out.append(f'iifname "{iface.device}" meta nfproto {family} {exact} {tail}')
-            inside = [d for d in self.inside if d != iface.device]
+            out.append(f'iifname "{iface.l3_device}" meta nfproto {family} {exact} {tail}')
+            inside = [d for d in self.near if d != iface.l3_device]
             if p.reflection and inside:
                 own = _nets(known, version)
                 # Address unknown (DHCP or set by Debian): local, but not on the interface it came in by.
                 where = f"{key} daddr {_set(own)}" if own else "fib daddr type local fib daddr . iif type != local"
                 out.append(f"iifname {_names(inside)} meta nfproto {family} {where} {tail}")
+        for n in self.pairs:
+            version = self._pair(n)
+            key = FAMILIES[version][1]
+            devices = sorted({self.device[n.interface], *self.near})
+            out.append(f"iifname {_names(devices)} {key} daddr {n.external} dnat {key} to {n.internal}")
         if cfg.dns.enabled and cfg.dns.force_dns and self.inside:
             out.append(f"iifname {_names(self.inside)} meta l4proto {{ tcp, udp }} th dport 53 fib daddr type != local redirect to :53")
         return out
 
+    @staticmethod
+    def _pair(n: OneToOneNat) -> int:
+        version = _net(n.external).version
+        if _net(n.internal).version != version:
+            raise ValueError(f"NAT 1:1 {n.id}: os dois endereços precisam ser da mesma família IP")
+        return version
+
     def postrouting_nat(self) -> List[str]:
         out = []
-        if any(p.reflection for p in self.forwards):
+        if self.pairs or any(p.reflection for p in self.forwards):
             # Same segment: without this the server would answer the client directly.
             out += [f'iifname "{d}" oifname "{d}" ct status dnat masquerade' for d in self.inside]
+        for n in self.pairs:
+            key = FAMILIES[self._pair(n)][1]
+            out.append(f'oifname "{self.device[n.interface]}" {key} saddr {n.internal} snat {key} to {n.external}')
         # The node's own traffic keeps its address: a backup does not hold the virtual one.
         routed = "fib saddr type != local"
         if self.fw.outbound_mode == "automatic":
             for i in self.cfg.by_role("wan"):
                 # The virtual address, when there is one, so connections survive a node switch.
                 vip = next((v.address.split("/")[0] for v in self.cfg.vips_on(i.id) if _net(v.address).version == 4), None)
-                out.append(f'oifname "{i.device}" meta nfproto ipv4 {routed} ' + (f"snat ip to {vip}" if vip else "masquerade"))
+                out.append(f'oifname "{i.l3_device}" meta nfproto ipv4 {routed} ' + (f"snat ip to {vip}" if vip else "masquerade"))
             return out
         for n in self.fw.outbound:
-            if not n.enabled:
+            if not n.enabled or n.interface not in self.device:
                 continue
             versions = {_net(s).version for s in n.source} or {4}
             if n.to:
@@ -359,20 +415,23 @@ class _Ruleset:
     # ----- gateway marks -----
     def _link_marks(self) -> List[tuple]:
         """(device, mark of the first enabled gateway on it)"""
-        found = [(i.device, next((self.marks[g.id] for g in self.cfg.gateways if g.enabled and g.interface == i.id), None))
+        found = [(i.l3_device, next((self.marks[g.id] for g in self.cfg.gateways if g.enabled and g.interface == i.id), None))
                  for i in self.cfg.by_role("wan")]
         return [(d, m) for d, m in found if m]
 
+    # Bits of the connection mark: 0xfff the gateway, 0xf00000 the bandwidth class.
     def mark_in(self) -> List[str]:
-        out = [f'iifname "{d}" ct state new ct mark set {m:#x}' for d, m in self._link_marks()]
+        out = [f'iifname "{d}" ct state new ct mark set ct mark & 0xfffff000 | {m:#x}' for d, m in self._link_marks()]
         if self.wan:
             # Packets coming in from a WAN go to the inside: the gateway tables have no route for that.
-            out.append(f"iifname != {_names(self.wan)} ct mark & 0xfff != 0 meta mark set ct mark & 0xfff")
+            out += [f"iifname {_names(self.wan)} ct mark & 0xf00000 != 0 meta mark set ct mark & 0xf00000",
+                    f"iifname != {_names(self.wan)} ct mark & 0xf00fff != 0 meta mark set ct mark & 0xf00fff"]
         return out
 
     def mark_pin(self) -> List[str]:
         """A routed connection stays on the link it left by, even after the default route changes."""
-        return [f'oifname "{d}" ct state new ct mark & 0xfff == 0 fib saddr type != local ct mark set {m:#x}'
+        return [f'oifname "{d}" ct state new ct mark & 0xfff == 0 fib saddr type != local '
+                f'ct mark set ct mark & 0xfffff000 | {m:#x}'
                 for d, m in self._link_marks()]
 
     def route_by_rule(self) -> List[str]:
@@ -387,7 +446,7 @@ class _Ruleset:
             if r.max_conn_per_source and r.action != "allow":
                 continue                                    # matches only above its limit
             mark = self.marks.get(r.gateway) if r.gateway else None
-            verdict = f"ct mark set {mark:#x} meta mark set {mark:#x} accept" if mark else "accept"
+            verdict = f"ct mark set ct mark & 0xfffff000 | {mark:#x} meta mark set {mark:#x} accept" if mark else "accept"
             out += [f"{expr} {verdict}".strip() for _, expr in self.match(r, "" if mark else "fib daddr oifname")]
         return out
 
@@ -396,10 +455,16 @@ class _Ruleset:
         """alias_<id> holds ports or IPv4, alias6_<id> the IPv6 values of the same alias."""
         out = []
         for a in self.aliases.values():
-            variants = [(f"alias_{a.id}", "inet_service", _ports(a.values))] if a.kind == "port" else [
-                (f"alias_{a.id}", "ipv4_addr", _nets(a.values, 4)), (f"alias6_{a.id}", "ipv6_addr", _nets(a.values, 6))]
-            out += [f"set {name} {{ type {type_}; flags interval; elements = {_set(items)}; }}"
-                    for name, type_, items in variants if items]
+            if a.kind == "port":
+                variants = [(f"alias_{a.id}", "inet_service", _ports(a.values))]
+            else:
+                variants = [(f"{name}_{a.id}", f"{FAMILIES[v][0]}_addr", [] if a.kind in FED else _nets(a.values, v))
+                            for v, name in ((4, "alias"), (6, "alias6"))]
+            for name, type_, items in variants:
+                if items:
+                    out.append(f"set {name} {{ type {type_}; flags interval; elements = {_set(items)}; }}")
+                elif a.kind in FED:
+                    out.append(f"set {name} {{ type {type_}; flags interval; auto-merge; }}")
         return out
 
     def text(self) -> str:
@@ -411,7 +476,7 @@ class _Ruleset:
             ("forward", "type filter hook forward priority filter; policy drop;", self.forward()),
             # Answers of ARGOS itself to a connection that came in by a WAN.
             ("mark_out", "type route hook output priority mangle; policy accept;",
-             ["ct direction reply ct mark & 0xfff != 0 meta mark set ct mark & 0xfff"]),
+             ["ct direction reply ct mark & 0xf00fff != 0 meta mark set ct mark & 0xf00fff"]),
             ("mark_pin", "type filter hook postrouting priority mangle; policy accept;", self.mark_pin()),
             ("nat_out", "type nat hook postrouting priority srcnat; policy accept;", self.postrouting_nat()),
         ]
@@ -421,7 +486,10 @@ class _Ruleset:
         # Declare, delete, define: one transaction, whether or not the table existed.
         return "\n".join(["#!/usr/sbin/nft -f", "# Generated by ARGOS. Changes here are lost.",
                           "table inet argos { }", "delete table inet argos", "table inet argos {",
-                          *(f"\t{line}" for line in body), "}", ""])
+                          *(f"\t{line}" for line in body), "}",
+                          # A pattern, because a missing file is then not an error: no feed may keep the
+                          # whole firewall from loading.
+                          *(f'include "{FEEDS}/{a.id}.nf[t]"' for a in self.aliases.values() if a.kind in FED), ""])
 
 
 # ---------- module ----------
@@ -431,6 +499,9 @@ def _nft(*args: str) -> subprocess.CompletedProcess:
 
 class FirewallModule:
     name = "firewall"
+
+    def __init__(self):
+        self.before: Dict[Path, str] = {}               # forwarding switches as found, for unload()
 
     def render(self, cfg: Config, node: str) -> List[File]:
         return [File(PATH, _Ruleset(cfg, node).text())]
@@ -449,8 +520,18 @@ class FirewallModule:
                 raise RuntimeError(f"nftables não carregou as regras: {r.stderr.strip()[:500]}")
         # Only after the rules are in place: nothing is routed unfiltered.
         for path in FORWARDING:
-            if path.exists():
+            if path.exists() and path.read_text().strip() != "1":
+                self.before.setdefault(path, path.read_text())
                 path.write_text("1")
+
+    def unload(self) -> None:
+        """Back to how the machine was found. Routing stops first, so nothing is routed unfiltered."""
+        for path in list(self.before):
+            path.write_text(self.before.pop(path))
+        if _nft("list", "table", "inet", "argos").returncode == 0:
+            r = _nft("delete", "table", "inet", "argos")
+            if r.returncode:
+                raise RuntimeError(f"nftables não removeu as regras: {r.stderr.strip()[:500]}")
 
     async def run(self, ctx: Context) -> None:
         return

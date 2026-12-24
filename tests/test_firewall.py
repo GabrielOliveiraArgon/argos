@@ -4,7 +4,7 @@ import re
 
 import pytest
 
-from argos.model import Config, Schedule
+from argos.model import Config, Schedule, ServiceInput
 from argos.modules import firewall
 from argos.modules.firewall import PATH, _nets, _ports, _schedule, module
 
@@ -181,9 +181,9 @@ def test_gateway_marks():
     c = chains({"rules": [rule(id="local", action="allow", out_interfaces=["wan1"], destination={"addresses": ["10.9.9.9"]}),
                           rule(id="pin", action="allow", interfaces=["lan"], gateway="gw2"),
                           rule(id="after", action="allow")]})
-    assert 'iifname "wan0" ct state new ct mark set 0x101' in c["mark_in"]
-    assert 'oifname "wan1" ct state new ct mark & 0xfff == 0 fib saddr type != local ct mark set 0x102' in c["mark_pin"]
-    assert c["route_by_rule"][-1] == 'iifname { "lan0" } ct mark set 0x102 meta mark set 0x102 accept'
+    assert 'iifname "wan0" ct state new ct mark set ct mark & 0xfffff000 | 0x101' in c["mark_in"]
+    assert 'oifname "wan1" ct state new ct mark & 0xfff == 0 fib saddr type != local ct mark set ct mark & 0xfffff000 | 0x102' in c["mark_pin"]
+    assert c["route_by_rule"][-1] == 'iifname { "lan0" } ct mark set ct mark & 0xfffff000 | 0x102 meta mark set 0x102 accept'
     assert 'fib daddr oifname { "wan0" }' in c["route_by_rule"][-2] and c["route_by_rule"][-2].endswith("accept")
     # A disabled gateway keeps its number but is not used.
     off = chains(gateways=[{**BASE["gateways"][0], "enabled": False}, BASE["gateways"][1]])["text"]
@@ -247,6 +247,95 @@ def test_apply_loads_only_what_changed(monkeypatch, tmp_path):
     with pytest.raises(RuntimeError, match="boom"):
         module.apply(None, "a", [PATH])
     assert switch.read_text() == "0"
+
+
+def test_unload_stops_routing_before_removing_the_rules(monkeypatch, tmp_path):
+    was_off, was_on = tmp_path / "v4", tmp_path / "v6"
+    was_off.write_text("0\n"), was_on.write_text("1\n")
+    monkeypatch.setattr(firewall, "FORWARDING", [was_off, was_on])
+    seen = []
+
+    class Watch(Nft):
+        def __call__(self, *args):
+            if args[0] == "delete":
+                seen.append(was_off.read_text())
+            return super().__call__(*args)
+    monkeypatch.setattr(firewall, "_nft", Watch())
+    m = firewall.FirewallModule()
+    m.apply(None, "a", [PATH])
+    m.apply(None, "a", [PATH])
+    assert was_off.read_text() == "1"
+    m.unload()
+    assert seen == ["0\n"] and was_on.read_text() == "1\n"
+    monkeypatch.setattr(firewall, "_nft", nft := Watch(fail=("list",)))
+    m.unload()                                              # nothing left to remove
+    assert not [c for c in nft.calls if c[0] == "delete"]
+
+
+def test_one_to_one():
+    pair = {"id": "srv", "interface": "wan1", "external": "10.10.1.50", "internal": "192.168.50.100"}
+    c = chains({"one_to_one": [pair]})
+    assert 'iifname { "lan0", "wan0" } ip daddr 10.10.1.50 dnat ip to 192.168.50.100' in c["nat_in"]
+    out = [n for n, x in enumerate(c["nat_out"]) if "snat ip to 10.10.1.50" in x or x.endswith("local masquerade")]
+    assert "snat ip to 10.10.1.50" in c["nat_out"][out[0]]  # before the general masquerade
+    assert not lines(c["forward"], "192.168.50.100")        # translation alone opens nothing
+    with pytest.raises(ValueError, match="família"):
+        chains({"one_to_one": [{**pair, "internal": "fd00::1"}]})
+
+
+def test_fed_aliases():
+    c = chains({"aliases": [{"id": "br", "kind": "country", "values": ["BR"]}],
+                "rules": [rule(source={"address_aliases": ["br"]})]})
+    assert "set alias_br { type ipv4_addr; flags interval; auto-merge; }" in c["text"]
+    assert "set alias6_br { type ipv6_addr; flags interval; auto-merge; }" in c["text"]
+    assert c["text"].rstrip().endswith('include "/etc/argos/rendered/feeds/br.nf[t]"')
+    assert ["@alias_br" in x or "@alias6_br" in x for x in lines(c["forward"], "r_x")] == [True, True]
+
+
+def test_service_inputs(monkeypatch):
+    def serve(*items):
+        monkeypatch.setattr(Config, "service_inputs", lambda self: list(items))
+    serve(ServiceInput(["wan1"], "udp", 51820), ServiceInput(["wan1"], "esp", None),
+          ServiceInput(None, "tcp", 179, ["10.0.0.9"]), ServiceInput(["lan"], "udp", 161, ["10.0.0.1", "fd00::1"]))
+    c = chains({"rules": [rule(id="all", direction="input")]})["input"]
+    wanted = ['iifname { "wan0" } udp dport 51820 accept', 'iifname { "wan0" } meta l4proto 50 accept',
+              "ip saddr { 10.0.0.9/32 } tcp dport 179 accept", 'iifname { "lan0" } ip saddr { 10.0.0.1/32 } udp dport 161 accept',
+              'iifname { "lan0" } ip6 saddr { fd00::1/128 } udp dport 161 accept']
+    assert [x for x in c if x in wanted] == wanted
+    assert c.index(wanted[-1]) < c.index(lines(c, "r_all")[0])
+    # An empty list must never turn into "every interface".
+    for bad in ([], ["vpn_missing"]):
+        serve(ServiceInput(bad, "tcp", 8081))
+        with pytest.raises(ValueError, match="interface"):
+            chains()
+
+
+def test_pppoe_link_uses_its_own_device_and_clamps_mss():
+    links = [BASE["interfaces"][0], {"id": "wan1", "device": "wan0", "role": "wan", "mode": "pppoe", "pppoe_user": "u", "pppoe_password": "p"}]
+    c = chains(interfaces=links, gateways=[{**BASE["gateways"][0], "address": "dhcp"}])
+    assert "wan0" not in c["text"]
+    assert c["forward"][1:3] == [f'{w} {{ "ppp_wan1" }} tcp flags & (syn | rst) == syn tcp option maxseg size set rt mtu'
+                                 for w in ("iifname", "oifname")]
+    assert lines(c["nat_out"], 'oifname "ppp_wan1" meta nfproto ipv4 fib saddr type != local masquerade')
+    assert not lines(chains()["forward"], "maxseg")
+
+
+def test_rule_without_its_interfaces_vanishes(monkeypatch):
+    """A VPN whose package is gone must not leave a rule that matches every interface."""
+    plain = Config.all_interfaces
+    monkeypatch.setattr(Config, "all_interfaces", lambda self: [i for i in plain(self) if i.id != "sync"])
+    c = chains({"rules": [rule(id="gone", action="allow", interfaces=["sync"]), rule(id="out", action="allow", out_interfaces=["sync"]),
+                          rule(id="half", action="allow", interfaces=["sync", "lan"])]})
+    assert "r_gone" not in c["text"] and "r_out" not in c["text"]
+    assert lines(c["forward"], 'iifname { "lan0" } counter name r_half accept')
+
+
+def test_bandwidth_class_keeps_the_gateway_bits():
+    c = chains({"rules": [rule(id="voz", action="allow", protocol="udp", qos_class="voz")]},
+               qos={"classes": [{"id": "bulk"}, {"id": "voz"}]})
+    [got] = lines(c["forward"], "r_voz")
+    assert "ct mark set ct mark & 0xff0fffff | 0x200000 meta mark set meta mark & 0xff0fffff | 0x200000 accept" in got
+    assert 'iifname { "wan0", "wan1" } ct mark & 0xf00000 != 0 meta mark set ct mark & 0xf00000' in c["mark_in"]
 
 
 def test_check_and_counters(monkeypatch, tmp_path):
