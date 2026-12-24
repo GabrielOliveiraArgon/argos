@@ -98,7 +98,7 @@ main { padding: 26px 32px 120px; min-width: 0; max-width: 1480px; width: 100%; o
 .cols { display: grid; gap: 20px; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); align-items: start; }
 .cols.wide-l { grid-template-columns: minmax(0, 1.75fr) minmax(0, 1fr); }
 .cols.even { align-items: stretch; }
-.stack > :empty { display: none; }
+.stack > :empty:not(input) { display: none; }
 .stack > .tag, .stack > .btn { justify-self: start; }
 .cols.three { grid-template-columns: repeat(3, minmax(0, 1fr)); }
 .panel { background: var(--surface); border: 1px solid var(--border); border-radius: var(--r); min-width: 0; }

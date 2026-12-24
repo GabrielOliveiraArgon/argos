@@ -697,6 +697,21 @@ def portal_drop(vid: str):
     return {"ok": True}
 
 
+@app.get("/api/extras/upnp")
+def extras_upnp():
+    return [{"port": 50122, "protocol": "udp", "address": "192.168.0.71", "target_port": 50122}]
+
+
+@app.get("/api/extras/neighbors")
+def extras_neighbors():
+    return {"ospf": [{"router_id": "10.0.0.2", "address": "192.168.0.254", "interface": "eth2", "state": "Full"}], "bgp": [{"address": "192.168.0.253", "remote_as": 65010, "state": "Established", "received": 4}]}
+
+
+@app.get("/api/extras/radius/certificate")
+def extras_certificate():
+    return Response(PEM, media_type="application/x-pem-file")
+
+
 @app.get("/api/ids/status")
 def ids_status():
     return {"state": MODE.get("ids", "on"), "mode": S["cfg"].ids.mode, "rules": 48211, "blocking_rules": 0, "updated": time.time() - 30000, "error": None, "warnings": []}

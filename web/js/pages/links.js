@@ -1,5 +1,5 @@
 // S07
-import { h, mount, head, tag, sheet, empty, panel, kv, icon, skeleton } from "../ui.js";
+import { h, mount, head, tag, sheet, empty, panel, note, kv, icon, skeleton } from "../ui.js";
 import { S, on, edit, newId, saveItem, ifOpts, gwName, now } from "../state.js";
 import { actions, addBtn, onOff } from "../crud.js";
 import { V, ms, pct, duration } from "../format.js";
@@ -11,6 +11,7 @@ export const v6 = (g) => g.monitor.includes(":"), auto6 = (id) => S.draft.interf
 const open = (x) => sheet(x ? "Editar link" : "Novo link", [
   { k: "description", label: "Nome", req: true, len: 200, ph: "Ex.: Fibra da operadora" }, { k: "interface", label: "Porta de rede", type: "select", req: true, opts: ifOpts(["wan"]) },
   { k: "auto", label: "Gateway da operadora", type: "seg", opts: [["dhcp", "Automático"], ...(x?.address === "ra" || S.draft.interfaces.some((i) => i.ipv6 === "auto") ? [["ra", "IPv6 automático"]] : []), ["", "Informar"]], check: (v, o) => (v === "ra" && !auto6(o.interface) ? "Ligue antes o IPv6 automático desta porta, em Rede e DHCP." : null) }, { k: "address", label: "IP do gateway", req: true, check: V.ip, if: (v) => !v.auto },
+  { k: "ppp6", type: "note", if: (o) => o.auto === "ra" && S.draft.interfaces.some((i) => i.id === o.interface && i.mode === "pppoe"), label: note("warn", "O IPv6 por PPPoE ainda está em teste. Não conte com ele para a troca de links.") },
   { k: "monitor", label: "IP usado para testar o link", req: true, check: (v, o) => V.ip(v) || (o.auto === "ra" && !v.includes(":") ? "Use um endereço IPv6, como 2606:4700:4700::1111." : null), ph: "1.1.1.1", help: "Escolha um IP estável fora da operadora, diferente para cada link." },
   { k: "tier", label: "Prioridade", type: "select", opts: [1, 2, 3, 4, 5].map((n) => [n, TIER[n]]), help: "A menor prioridade no ar leva o tráfego. Links iguais dividem a carga." },
   { k: "weight", label: "Peso na divisão", type: "number", min: 1, max: 100, req: true, more: true, help: "Entre links da mesma prioridade: peso 2 recebe o dobro de peso 1." },
