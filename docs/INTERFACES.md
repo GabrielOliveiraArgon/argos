@@ -29,7 +29,10 @@ Complements ARCHITECTURE.md and wins where they differ. Only the integrator edit
 - The model refuses two fixed interfaces on overlapping networks. A WAN by DHCP or PPPoE learns its network only when it connects:
   network puts a text in `status()["warnings"]` when what it received overlaps a LAN, opt or VPN network.
 - dhcp's run() starts and stops argos-dnsmasq from `ctx.state["ha_role"]`, which ha always writes ("standalone" included). Missing: do not start.
-- A WAN with an IPv4 virtual address uses SNAT to it, not masquerade. VRRP packets travel only on LAN and SYNC.
+- A WAN with an IPv4 virtual address uses SNAT to it, not masquerade. There is one VRRP instance, on the first LAN with a
+  virtual address, and its vrid is the one that counts; nothing on SYNC or the WANs. For connections to survive a failover, traffic arriving
+  from a WAN without a rule is dropped, never rejected.
+- `/run/argos` exists before argos-keepalived and survives a restart of the daemon.
 - ha: `argos.sync.join(address, code, port=8443) -> (revision, Config, node)`; the caller runs `engine.set_node(node)` before
   apply. Error `SyncError` (codes include "version"); `argos.sync.writable(ctx) -> (bool, reason)`;
   `GET /ha/pair` with an HMAC of the code. argos-conntrackd starts before argos-keepalived; /run/argos survives restarts.
@@ -108,10 +111,13 @@ Based on the design in the project files (`controle-dispositivos/projeto.md`); t
   the inside interfaces and upload on the WANs, with its effective limits; devices sets `meta priority` from that number. n fits: 5000 at most.
 - Usage: counters per MAC and address, added by difference; hour, day and month in the store, with the node in the key. Each node keeps its
   own detail and shares only the totals per device and period (`shared/usage-<node>.json`), so quotas survive a failover.
-- Sites per device come from the DNS query log, connections from conntrack. With `site_reports` off nothing is stored per person. Opening a
+- Sites per device come from the DNS query log, open connections from conntrack, live
+  only, no history. With `site_reports` off nothing is stored per person. Opening a
   report needs `User.site_reports` and a reason, and is written to the audit log. Policies in `unrecorded_policies` are never stored, neither in
   the query log. For a viewer without `site_reports` the API leaves client addresses out of the query log.
 - `argos.modules.devices.name_of(address) -> device id | None` for the other screens.
+- logs: DNS rows older than `sites_days` lose the client address, reports on or off. Audit events (configuration changes, sign-ins, reports
+  opened) follow `system.audit_retention_days`, not `log_retention_days`, and a flood of other rows never pushes them out.
 - Notices: device.new, device.mac_conflict, device.behind_router, device.quota_80, device.quota_reached, device.upload_anomaly.
 - Lessons already tested: `nft reset set` fails on 1.0.6; the TTL test only works in prerouting; reloading the table zeroes the counters, so
   read them first. Not tested yet: IPv6 traffic, failover, the input chain, kernel 6.1.
@@ -137,7 +143,8 @@ Based on the design in the project files (`controle-dispositivos/projeto.md`); t
   updates, with the address of the gateway in use, again after a failover.
 - `vpn.openvpn_links` (vpn, device oc_<id>, interface vpn_<id>): ARGOS as client of a remote server. Runs on the active node, ignores pushed
   routes (`networks` says what goes through), reconnects after a WAN failover. Nothing enters from it without a rule or service_inputs.
-  A pfSense link with allow_compression "yes" or "asym" becomes `legacy_lzo: true` with a note: ARGOS reads compressed packets, never sends them.
+  From pfSense, decide by the client's `compression` field, not by allow_compression: LZO (any comp-lzo variant) is `legacy_lzo: true`; empty or
+  "none" is false; lz4 or anything else is false with a note that the link may not work. The wrong value connects and passes nothing.
 
 ## pfSense import (own module, last)
 - `argos/pfsense.py`: `convert(xml: bytes) -> (document, notes)`, pure. Refuses DOCTYPE. Covers interfaces, gateways and tiers, aliases, rules,
@@ -171,3 +178,5 @@ Based on the design in the project files (`controle-dispositivos/projeto.md`); t
 ## Backup
 - `POST /api/backup {passphrase}` downloads the document, secrets included, encrypted (scrypt + AES-256-GCM, python3-cryptography);
   `POST /api/backup/restore {file, passphrase}` migrates, validates and goes through a normal apply. Never an unencrypted file with secrets.
+- The daily copy uses the same format with `services.auto_backup_passphrase`. Without a passphrase there is no daily copy, and a warning says so;
+  the applied revisions kept by the engine still allow going back.

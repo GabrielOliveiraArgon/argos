@@ -226,3 +226,10 @@ def test_openvpn_client_addresses():
     for bad in (["10.98.0.9", "10.98.0.9"], ["10.98.0.1"], ["10.98.0.255"], ["10.97.0.9"], ["x"]):
         with pytest.raises(ValueError):
             make(*bad)
+
+
+def test_backup_passphrase():
+    assert Services().auto_backup_passphrase is None and Services(auto_backup_passphrase="x" * 12)
+    for bad in ("short", "x" * 12 + "\n"):
+        with pytest.raises(ValueError):
+            Services(auto_backup_passphrase=bad)
