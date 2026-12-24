@@ -28,3 +28,4 @@
 | 25 | devices with the real firewall and qos: block, pause, quota, speed limit in both directions, across a failover | holds on both nodes, usage is not counted twice |
 | 26 | a backup or document that asks for ids | refused or ignored with a clear text, never installed |
 | 27 | VPN: a phone (WireGuard and OpenVPN), office to office (IPsec), a link imported from a client file, outbound NAT on vpn_<id> | traffic flows, returns after a WAN failover and a node switch; the far side sees the right address |
+| 28 | memory: every module on, 200k blocked domains and a list of 100k networks, updated live, with 512 MB, 1 GB and 2 GB | peak recorded; sets the minimum and the advised size in the README |
