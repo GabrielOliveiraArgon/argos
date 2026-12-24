@@ -1,0 +1,15 @@
+#!/bin/sh
+# Loads the last ruleset before the network comes up, and only then lets packets through.
+# Fails closed: if the saved rules do not load, nothing is forwarded and nothing comes in.
+rendered=/etc/argos/rendered
+if nft -f $rendered/argos.nft; then
+    # Blocked devices, in a table of their own. A fault here must not take the whole office down.
+    if [ -e $rendered/devices.nft ] && ! nft -f $rendered/devices.nft; then
+        echo "argos: os bloqueios por aparelho nao carregaram; entram quando o servico argos subir" >&2
+    fi
+    exec sysctl -qw net.ipv4.ip_forward=1
+fi
+sysctl -qw net.ipv4.ip_forward=0
+nft -f /opt/argos/current/packaging/fallback.nft
+echo "argos: as regras salvas nao carregaram; bloqueio total ativado" >&2
+exit 1

@@ -1,0 +1,82 @@
+# ARGOS
+
+Firewall, filtro de sites e alta disponibilidade para Debian 12, com painel web.
+
+## Instalar
+
+Em um Debian 12 sem ambiente gráfico, com pelo menos duas placas de rede:
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/GabrielOliveiraArgon/argos/main/install.sh | sudo bash
+```
+
+O instalador baixa tudo, faz algumas perguntas e coloca o firewall no ar. Enter aceita o valor
+sugerido. Ele pergunta:
+
+- se esta máquina é o firewall 1 ou vai se juntar a outro que já funciona;
+- o nome, o estado e a classe do cartório no CNJ (quem não souber a classe pode pular);
+- qual placa é WAN1, WAN2, LAN e SYNC (digite `p1` para a luz da placa 1 piscar);
+- se cada link de internet tem IP automático, fixo ou PPPoE;
+- o IP que os computadores usam como gateway;
+- se vai existir um segundo firewall e os IPs próprios de cada um;
+- se o ARGOS distribui IP (DHCP) e a faixa;
+- se os sites ficam todos bloqueados, menos os liberados, ou o contrário, e quais IPs ficam sem filtro;
+- o usuário e a senha do painel.
+
+Nada é aplicado antes da confirmação no resumo. No fim aparece o endereço do painel, por exemplo
+`https://192.168.0.1:8443`.
+
+Instale pelo console da máquina. Depois da instalação, painel e SSH só respondem pela LAN e pela SYNC:
+uma conexão SSH feita pela internet cai.
+
+## Segundo firewall
+
+1. No painel do firewall 1, abra **Alta disponibilidade** e gere o código de pareamento.
+2. Rode a mesma linha na segunda máquina e responda `2` na primeira pergunta.
+3. Informe a placa SYNC, os IPs e o código. O resto vem do firewall 1.
+
+Use os mesmos passos para trocar um firewall que queimou: o código sai do que ficou no ar.
+As placas precisam ter os mesmos nomes nas duas máquinas.
+
+No switch, configure as portas da LAN dos dois firewalls como edge (portfast). Sem isso, a porta pode ficar
+cerca de 30 segundos sem passar tráfego ao ligar, e o firewall que volta pode assumir o comando sem ouvir o
+outro, derrubando conexões.
+
+## Atualizar
+
+O ARGOS se atualiza sozinho quando sai uma versão nova; dá para desligar isso no painel. Para procurar na
+hora, rode de novo a linha de instalação. Só entram versões com a assinatura conferida. A configuração e os
+registros não são alterados e, se a versão nova não responder, a anterior volta sozinha.
+
+## Remover
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/GabrielOliveiraArgon/argos/main/install.sh | sudo bash -s -- --uninstall
+```
+
+A configuração fica em `/etc/argos`. Para apagar tudo, acrescente `--purge`. Sem o ARGOS a máquina fica
+sem firewall.
+
+## Instalar sem perguntas
+
+```bash
+sudo bash install.sh --answers respostas.json
+```
+
+O formato das respostas está em [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md). Para criar o usuário,
+acrescente `"admin": {"username": "admin", "password": "..."}`; sem senha, o instalador cria uma e
+mostra na tela. Apague o arquivo depois. Para instalar de uma pasta ou de um `.tar.gz`, use
+`--source CAMINHO`.
+
+## Se algo der errado
+
+| Sintoma | O que fazer |
+| --- | --- |
+| Painel não abre | `systemctl status argos` e `journalctl -u argos` |
+| Uma mudança travou o acesso | Espere 60 segundos: sem confirmação, ela é desfeita |
+| Voltar à configuração anterior | `sudo argos rollback` |
+| O link aparece caído, mas funciona | O endereço monitorado precisa responder a ping. Troque-o no painel; use um diferente para cada link |
+| Esqueci a senha | `sudo argos passwd USUARIO` |
+
+As regras continuam valendo mesmo com o serviço parado e entram antes da rede quando a máquina liga.
+Se o arquivo de regras estiver corrompido, o ARGOS bloqueia tudo.
