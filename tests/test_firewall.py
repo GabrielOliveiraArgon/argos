@@ -1,5 +1,6 @@
 """Firewall renderer. What the kernel does with the result is proven by lab/test_firewall.sh."""
 import datetime as dt
+import json
 import re
 import subprocess
 
@@ -421,16 +422,59 @@ def test_automatic_ipv6(monkeypatch):
     assert "pd6_" not in text and "546" not in text and "masquerade" in text and "nfproto ipv6" not in text
 
 
-def test_reload_keeps_the_ipv6_prefix(monkeypatch):
-    calls = []
+LOCK = {"policies": [{"id": "default", "name": "Todos"},
+                     {"id": "caixa", "name": "x", "clients": ["192.168.50.0/25", "fd00::/64"], "default_action": "deny", "allowed_addresses": ["203.0.113.7"]},
+                     {"id": "livre", "name": "x", "clients": ["192.168.50.9"], "filtering": False}]}
 
-    def nft(*a):
-        calls.append(a)
-        return subprocess.CompletedProcess(a, 0, "elements = { 2001:db8::/56 }" if a[-1] == "pd6_wan1" else "", "")
+
+def test_locked_group_reaches_only_what_the_dns_gave_out():
+    c = chains({"rules": [rule(action="allow", interfaces=["lan"])]}, dns=LOCK)
+    assert "set ok4_caixa { type ipv4_addr; flags dynamic,timeout; timeout 1h; size 65535; }" in c["text"] and "set ok6_caixa" in c["text"]
+    # The question goes to the group's own port even when it was meant for ARGOS, before the redirect of everyone else.
+    own, force = lines(c["nat_in"], "jump dns_own"), lines(c["nat_in"], "jump dns_force")
+    assert "fib" not in own[0] and c["nat_in"].index(own[0]) < c["nat_in"].index(force[0])
+    assert c["dns_own"] == ["ip6 saddr fd00::/64 meta l4proto { tcp, udp } redirect to :5401", "ip saddr 192.168.50.9/32 return",
+                            "ip saddr 192.168.50.0/25 meta l4proto { tcp, udp } redirect to :5401", "return"]
+    # That port is for the group only, whatever the user's rules say.
+    assert "ip saddr 192.168.50.0/25 th dport 5401 accept" in c["dns_ports"] and c["dns_ports"][-1] == "return"
+    at = [n for n, x in enumerate(c["input"]) if "5401" in x]
+    assert len(at) == 2 and at[1] == at[0] + 1 and c["input"][at[1]].endswith("drop")
+    # The lock comes before the user's allow, only on the way to a WAN, and ends in a refusal.
+    [lock] = lines(c["forward"], "jump dns_lock")
+    assert 'oifname { "wan0", "wan1" }' in lock and c["forward"].index(lock) < c["forward"].index(lines(c["forward"], "r_x")[0])
+    assert c["lock_caixa"][:3] == ["ip daddr { 203.0.113.7/32 } return", "ip daddr @ok4_caixa update @ok4_caixa { ip daddr } return",
+                                   "ip6 daddr @ok6_caixa update @ok6_caixa { ip6 daddr } return"]
+    assert "reject" in c["lock_caixa"][3] and len(c["lock_caixa"]) == 4
+    c = chains(dns={"policies": [LOCK["policies"][0], {**LOCK["policies"][1], "only_resolved": False}]})
+    assert "ok4_" not in c["text"] and "dns_lock" not in c["text"] and "dns_own" not in c["text"]
+
+
+def test_locked_group_is_free_outside_its_schedule():
+    timed = {**LOCK["policies"][1], "schedule": {"days": [0], "start": "08:00", "end": "09:00"}}
+    c = chains(dns={"policies": [LOCK["policies"][0], timed]})
+    for name in ("dns_own", "dns_ports", "dns_lock"):
+        ours = lines(c[name], "192.168.50.0/25")
+        assert "meta hour" in ours[0] and ours[-1] == "ip saddr 192.168.50.0/25 return"
+
+
+def test_reload_keeps_what_was_filled_live(monkeypatch):
+    calls, broken = [], []
+
+    def nft(*a, text=""):
+        calls.append((a, text))
+        elems = {"pd6_wan1": [{"prefix": {"addr": "2001:db8::", "len": 56}}],
+                 "ok4_caixa": [{"elem": {"val": "203.0.113.5", "timeout": 3600, "expires": 100}}, {"elem": {"val": "203.0.113.6", "expires": 0}}]}
+        found = {"nftables": [{"metainfo": {}}, {"set": {"elem": elems.get(a[-1], [])}}]}
+        return subprocess.CompletedProcess(a, int(a == ("-f", "-") and bool(broken)), json.dumps(found), "")
     monkeypatch.setattr(firewall, "_nft", nft)
     monkeypatch.setattr(firewall, "FORWARDING", [])
-    firewall.FirewallModule().apply(Config.parse_obj({**BASE, **AUTO6}), "a", [PATH])
-    assert calls[-2:] == [("-f", PATH), ("add", "element", "inet", "argos", "pd6_wan1", "{ 2001:db8::/56 }")]
+    cfg = Config.parse_obj({**BASE, **AUTO6, "dns": LOCK})
+    firewall.FirewallModule().apply(cfg, "a", [PATH])
+    assert calls[-1] == (("-f", "-"), f'include "{PATH}"\nadd element inet argos pd6_wan1 {{ 2001:db8::/56 }}\n'
+                         "add element inet argos ok4_caixa { 203.0.113.5 expires 100s, 203.0.113.6 expires 1s }\n")
+    broken.append(1)                                        # the content may not keep the rules from loading
+    firewall.FirewallModule().apply(cfg, "a", [PATH])
+    assert calls[-1][0] == ("-f", PATH)
 
 
 def test_rule_open_to_the_ipv6_internet_warns(monkeypatch):

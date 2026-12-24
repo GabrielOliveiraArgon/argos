@@ -354,6 +354,28 @@ try "exempt: DNS over TLS works" "10.10.1.2 on 853" on client "ip netns exec srv
 try "exempt: QUIC passes" "FAILED*Connection refused*" on client "ip netns exec srv $PROBE 203.0.113.10 443 udp"
 gather
 
+echo "# restricted group that only reaches what the DNS gave out: the client is in it, the second host is not"
+LOCK='{"top":{"dns":{"policies":[{"id":"default","name":"Todos"},{"id":"caixa","name":"Caixa","clients":["192.168.50.100","fd00:50::100"],"default_action":"deny","allowed_addresses":["1.1.1.1"]}]}}}'
+on fw1 "systemctl stop t-lock 2>/dev/null; systemd-run -q -u t-lock python3 /root/t/server.py 5401"
+is "locked group loads" "applied in*" "$(apply "$LOCK")"
+try "address nobody asked for: refused" "FAILED*No route to host*" client 203.0.113.10 80
+try "the same over IPv6" "FAILED*" client fd00:1::1 80
+try "allowed address" "10.10.1.2 on 80" client 1.1.1.1 80
+try "the other host is not locked" "10.10.1.2 on 80" on client "ip netns exec srv $PROBE 203.0.113.10 80"
+try "the group's DNS goes to its own port" "192.168.50.100 on 5401" client 192.168.50.1 53
+try "nobody else reaches that port" "FAILED TimeoutError*" on client "ip netns exec srv $PROBE 192.168.50.1 5401"
+gather
+on fw1 "nft 'add element inet argos ok4_caixa { 203.0.113.10 expires 60s }; add element inet argos ok6_caixa { fd00:1::1 expires 60s }'"
+try "address the DNS gave out" "10.10.1.2 on 80" client 203.0.113.10 80
+try "and over IPv6" "fd00:50::100 on 80" client fd00:1::1 80
+gather
+is "use renews it for an hour" "1" "$(on fw1 "nft list set inet argos ok4_caixa | grep -c 'expires 59m'")"
+on fw1 "python3 -c \"print('add element inet argos ok4_caixa { ' + ', '.join(f'10.{a}.{b}.1' for a in range(20, 100) for b in range(250)) + ' }')\" | nft -f -"
+is "a reload with 20000 addresses" "applied in*" "$(apply "$LOCK" | tee /dev/stderr)"
+is "forgets none of them" "20001" "$(on fw1 "nft -j list set inet argos ok4_caixa | grep -o '\"val\"' | wc -l")"
+is "and the address still opens" "10.10.1.2 on 80" "$(client 203.0.113.10 80)"
+on fw1 "systemctl stop t-lock"
+
 echo "# limits"
 is "limits load" "applied in*" "$(apply '{"rules":[{"id":"few","action":"allow","protocol":"tcp","destination":{"ports":["9000"]},"max_conn_per_source":3}],
  "port_forwards":[{"id":"web","interface":"wan1","external_port":"3390","target":"192.168.50.100","target_port":8080}]}')"

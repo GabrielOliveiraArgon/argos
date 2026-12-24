@@ -5,7 +5,6 @@ rules (first match wins), port forwards, default drop.
 """
 import ipaddress
 import json
-import re
 import subprocess
 from datetime import datetime
 from itertools import product
@@ -14,7 +13,7 @@ from typing import Any, Dict, List
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from ..contracts import RENDERED, Context, File
-from ..model import Alias, Config, Endpoint, OneToOneNat, PortForward, Rule, Schedule
+from ..model import Alias, Config, Endpoint, OneToOneNat, PortForward, Rule, Schedule, locked_policies
 
 PATH = str(RENDERED / "argos.nft")
 FEEDS = RENDERED / "feeds"
@@ -105,6 +104,7 @@ class _Ruleset:
         # Not the links where ARGOS is the client: nothing enters from them without a rule.
         links = {f"vpn_{t.id}" for t in cfg.vpn.openvpn_links}
         self.near = self.inside + [i.l3_device for i in cfg.by_role("vpn") if i.id not in links]
+        self.locked = {x.policy.id: x for x in locked_policies(cfg.dns)} if self.near else {}
         self.aliases = {a.id: a for a in self.fw.aliases if a.enabled}
         self.marks = {g.id: 0x100 + n for n, g in enumerate(cfg.gateways, 1) if g.enabled}
         self.classes = {c.id: n << 20 for n, c in enumerate(cfg.qos.classes, 1) if c.enabled}
@@ -251,6 +251,10 @@ class _Ruleset:
         if self.auto6:
             # The request goes to a multicast address, so the answer is not "established".
             out.append(f"iifname {_names(list(self.auto6.values()))} ip6 saddr fe80::/10 udp dport 546 accept")
+        if self.locked:
+            # A question on this port opens addresses for the group, so nobody else may ask there.
+            ports = "meta l4proto { tcp, udp } th dport " + _set([str(x.port) for x in self.locked.values()])
+            out += [f"iifname {_names(self.near)} {ports} jump dns_ports", f"{ports} counter name r_default drop"]
         if cfg.dns.enabled and self.near:
             out.append(f"iifname {_names(self.near)} meta l4proto {{ tcp, udp }} th dport 53 accept")
         out += self.services()
@@ -302,6 +306,9 @@ class _Ruleset:
         if self.dns_guard():
             self.counters.add("r_encrypted_dns")
             out.append(f"iifname {_names(self.inside)} meta l4proto {{ tcp, udp }} th dport {{ 443, 853 }} jump dns_guard")
+        if self.locked and self.wan:
+            self.counters.add("r_not_resolved")
+            out.append(f"iifname {_names(self.near)} oifname {_names(self.wan)} jump dns_lock")
         out += self.user_rules("forward")
         for p in self.forwards:
             self.counters.add(f"pf_{p.id}")
@@ -312,11 +319,11 @@ class _Ruleset:
         return out + self.default_drop()
 
     # ----- DNS by client group -----
-    def dns_groups(self, normal: str, deny: str) -> List[str]:
+    def dns_groups(self, verdict_of) -> List[str]:
         """One verdict per client, chosen like the dns module does: the most specific entry wins, "default" is the rest.
         A group that does not filter, or is outside its schedule, is left alone."""
         dns = self.cfg.dns
-        if not (dns.enabled and self.inside):
+        if not dns.enabled:
             return []
         policies = [p for p in dns.policies if p.enabled]
         entries = sorted(((_net(c), p) for p in policies for c in p.clients), key=lambda e: -e[0].prefixlen)
@@ -324,7 +331,7 @@ class _Ruleset:
         found += [("", p) for p in policies if p.id == "default"]
         out = []
         for who, p in found:
-            verdict = "return" if not p.filtering else deny if p.default_action == "deny" else normal
+            verdict = verdict_of(p) if p.filtering else "return"
             if p.schedule and verdict != "return":
                 out += [f"{who}{t} {verdict}" for t in _schedule(p.schedule, self.cfg.system.timezone)]
                 verdict = "return"
@@ -335,11 +342,35 @@ class _Ruleset:
     REDIRECT = "meta l4proto { tcp, udp } redirect to :53"
 
     def dns_force(self) -> List[str]:
-        return self.dns_groups(self.REDIRECT if self.cfg.dns.force_dns else "return", self.REDIRECT)
+        return self.dns_groups(lambda p: self.REDIRECT if self.cfg.dns.force_dns or p.default_action == "deny" else "return") if self.inside else []
 
     def dns_guard(self) -> List[str]:
         """Sees only ports 443 and 853."""
-        return self.dns_groups("goto dns_open" if self.cfg.dns.block_encrypted_dns else "return", "goto dns_strict")
+        return self.dns_groups(lambda p: "goto dns_strict" if p.default_action == "deny" else
+                               "goto dns_open" if self.cfg.dns.block_encrypted_dns else "return") if self.inside else []
+
+    def lock_chains(self) -> List[tuple]:
+        """Groups that only reach addresses the DNS gave out: [(chain, rules)]"""
+        if not self.locked:
+            return []
+
+        def per_group(verdict: str) -> List[str]:
+            return self.dns_groups(lambda p: verdict.format(self.locked[p.id]) if p.id in self.locked else "return")
+        out = [("dns_own", per_group("meta l4proto {{ tcp, udp }} redirect to :{0.port}")),
+               ("dns_ports", per_group("th dport {0.port} accept"))]
+        if self.wan:
+            for id_, x in self.locked.items():
+                rules = []
+                for v, name in ((4, x.set4), (6, x.set6)):
+                    key = FAMILIES[v][1] + " daddr"
+                    allowed = _nets(x.policy.allowed_addresses, v)
+                    rules += [f"{key} {_set(allowed)} return"] if allowed else []
+                    # Use keeps an address open; "return" leaves the user's rules in charge.
+                    rules.append(f"{key} @{name} update @{name} {{ {key} }} return")
+                rules.append(f"counter name r_not_resolved {_log('not_resolved', 'reject')} reject with icmpx admin-prohibited")
+                out.append((f"lock_{id_}", rules))
+            out.append(("dns_lock", per_group("goto lock_{0.policy.id}")))
+        return out
 
     @staticmethod
     def encrypted_dns(strict: bool) -> List[str]:
@@ -407,6 +438,9 @@ class _Ruleset:
             key = FAMILIES[version][1]
             devices = sorted({self.device[n.interface], *self.near})
             out.append(f"iifname {_names(devices)} {key} daddr {n.external} dnat {key} to {n.internal}")
+        if self.locked:
+            # Also when the question is for ARGOS itself: only the answers given on this port open addresses.
+            out.append(f"iifname {_names(self.near)} meta l4proto {{ tcp, udp }} th dport 53 jump dns_own")
         if self.dns_force():
             out.append(f"iifname {_names(self.inside)} meta l4proto {{ tcp, udp }} th dport 53 fib daddr type != local jump dns_force")
         return out
@@ -514,7 +548,10 @@ class _Ruleset:
                     out.append(f"set {name} {{ type {type_}; flags interval; auto-merge; }}")
             if a.kind in FED:
                 out.append(f"set ready_{a.id} {{ type nf_proto; }}")
-        # Filled live by the network module; apply() carries the content over a reload.
+        # Filled live by the dns and network modules; apply() carries the content over a reload.
+        for x in self.locked.values():
+            out += [f"set {name} {{ type {FAMILIES[v][0]}_addr; flags dynamic,timeout; timeout 1h; size 65535; }}"
+                    for v, name in ((4, x.set4), (6, x.set6))]
         return out + [f"set pd6_{i} {{ type ipv6_addr; flags interval; }}" for i in self.auto6]
 
     def text(self) -> str:
@@ -533,7 +570,7 @@ class _Ruleset:
         body = [f"counter {c} {{ }}" for c in sorted(self.counters)] + self.alias_sets() + self.sets
         for name, hook, rules in chains:
             body += [f"chain {name} {{", f"\t{hook}", *(f"\t{r}" for r in rules), "}"]
-        for name, rules in (("dns_force", self.dns_force()), ("dns_guard", self.dns_guard())):
+        for name, rules in [("dns_force", self.dns_force()), ("dns_guard", self.dns_guard())] + self.lock_chains():
             if rules:
                 body += [f"chain {name} {{", *(f"\t{r}" for r in rules), "}"]
         if self.dns_guard():
@@ -549,8 +586,22 @@ class _Ruleset:
 
 
 # ---------- module ----------
-def _nft(*args: str) -> subprocess.CompletedProcess:
-    return subprocess.run(["nft", *args], capture_output=True, text=True, timeout=60)
+def _nft(*args: str, text: str = "") -> subprocess.CompletedProcess:
+    return subprocess.run(["nft", *args], input=text, capture_output=True, text=True, timeout=60)
+
+
+def _live(name: str) -> str:
+    """Command that puts the present content of a set back, "" when there is none."""
+    r = _nft("-j", "list", "set", "inet", "argos", name)
+    if r.returncode:
+        return ""
+    items = []
+    for e in next((x["set"].get("elem", []) for x in json.loads(r.stdout)["nftables"] if "set" in x), []):
+        left = ""
+        if isinstance(e, dict) and "elem" in e:
+            left, e = f" expires {max(1, e['elem'].get('expires', 0))}s", e["elem"]["val"]
+        items.append((f"{e['prefix']['addr']}/{e['prefix']['len']}" if isinstance(e, dict) else e) + left)
+    return f"add element inet argos {name} {_set(items)}\n" if items else ""
 
 
 class FirewallModule:
@@ -592,14 +643,15 @@ class FirewallModule:
                       and (not r.out_interfaces or set(r.out_interfaces) - wan)]
         # Loading again would zero the counters, so skip it when nothing changed.
         if PATH in changed or _nft("list", "table", "inet", "argos").returncode:
-            prefixes = [f"pd6_{i.id}" for i in cfg.by_role("wan") if i.ipv6 == "auto"]
-            kept = {s: re.search(r"elements = (\{[^}]*\})", _nft("list", "set", "inet", "argos", s).stdout) for s in prefixes}
-            r = _nft("-f", PATH)
+            sets = [f"pd6_{i.id}" for i in cfg.by_role("wan") if i.ipv6 == "auto"]
+            sets += [s for x in locked_policies(cfg.dns) for s in (x.set4, x.set6)]
+            kept = "".join(map(_live, sets))
+            # One transaction, so the sets are never seen empty. Their content must not stop the rules from loading.
+            r = _nft("-f", "-", text=f'include "{PATH}"\n{kept}') if kept else None
+            if r is None or r.returncode:
+                r = _nft("-f", PATH)
             if r.returncode:
                 raise RuntimeError(f"nftables não carregou as regras: {r.stderr.strip()[:500]}")
-            for s, found in kept.items():
-                if found:
-                    _nft("add", "element", "inet", "argos", s, found[1])
         # Only after the rules are in place: nothing is routed unfiltered.
         for path in FORWARDING:
             if path.exists() and path.read_text().strip() != "1":
