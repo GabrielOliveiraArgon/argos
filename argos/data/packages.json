@@ -1,5 +1,5 @@
 [
- {"id": "wireguard", "name": "WireGuard", "description": "VPN rápida para celular, notebook e ligação entre filiais.", "debs": ["wireguard-tools"], "units": [], "memory_mb": 5},
+ {"id": "wireguard", "name": "WireGuard", "description": "VPN rápida para celular, notebook e ligação entre filiais.", "debs": ["wireguard-tools", "qrencode"], "units": [], "memory_mb": 5},
  {"id": "openvpn", "name": "OpenVPN", "description": "VPN compatível com equipamentos e servidores que já usam OpenVPN.", "debs": ["openvpn"], "units": ["openvpn.service"], "memory_mb": 15},
  {"id": "ipsec", "name": "IPsec", "description": "Túnel IKEv2 com roteadores e firewalls de outras marcas.", "debs": ["charon-systemd", "strongswan-swanctl", "libstrongswan-standard-plugins"], "units": ["strongswan.service"], "memory_mb": 25},
  {"id": "ids", "name": "Detecção de intrusão", "description": "Examina o tráfego em busca de ataques conhecidos e pode bloquear a origem.", "debs": ["suricata", "suricata-update"], "units": ["suricata.service"], "memory_mb": 700},
