@@ -1,5 +1,6 @@
 """Firewall renderer. What the kernel does with the result is proven by lab/test_firewall.sh."""
 import datetime as dt
+import json
 import re
 import subprocess
 
@@ -399,6 +400,108 @@ def test_manual_nat_without_the_virtual_address_warns(monkeypatch):
         m.apply(Config.parse_obj({**BASE, "firewall": {"outbound_mode": mode, "outbound": out}, "ha": ha}), "a", [])
         return [w.split()[4] for w in m.status()["warnings"] if "caem na troca" in w]
     assert warned() == ["own"] and not warned("automatic") and not warned(ha={})
+
+
+AUTO6 = {"interfaces": [{**i, "ipv6": "auto"} if i["role"] == "wan" else {**i, "ipv6_from": "wan1"} if i["role"] == "lan" else i
+                        for i in BASE["interfaces"]],
+         "gateways": BASE["gateways"] + [{"id": "six1", "interface": "wan1", "address": "ra", "monitor": "2001:db8::1"}]}
+
+
+def test_automatic_ipv6(monkeypatch):
+    c = chains(**AUTO6)
+    assert "set pd6_wan1 { type ipv6_addr; flags interval; }" in c["text"]
+    assert lines(c["input"], "546") == ['iifname { "wan0", "wan1" } ip6 saddr fe80::/10 udp dport 546 accept']
+    assert c["nat_out"][-2:] == ['oifname "wan0" ip6 saddr != fe80::/10 ip6 saddr != @pd6_wan1 masquerade',
+                                 'oifname "wan1" ip6 saddr != fe80::/10 ip6 saddr != @pd6_wan2 masquerade']
+    # Nothing new is accepted on its way inside.
+    assert c["forward"] == chains()["forward"]
+    # Each family has its own routing table, so its own mark.
+    assert [(x.split(" ct state")[0], x[-5:]) for x in lines(c["mark_in"], "ct state new")] == [
+        ('iifname "wan0" meta nfproto ipv4', "0x101"), ('iifname "wan0" meta nfproto ipv6', "0x103"), ('iifname "wan1"', "0x102")]
+    text = chains()["text"]
+    assert "pd6_" not in text and "546" not in text and "masquerade" in text and "nfproto ipv6" not in text
+
+
+LOCK = {"policies": [{"id": "default", "name": "Todos"},
+                     {"id": "caixa", "name": "x", "clients": ["192.168.50.0/25", "fd00::/64"], "default_action": "deny", "allowed_addresses": ["203.0.113.7"]},
+                     {"id": "livre", "name": "x", "clients": ["192.168.50.9"], "filtering": False}]}
+
+
+def test_locked_group_reaches_only_what_the_dns_gave_out():
+    c = chains({"rules": [rule(action="allow", interfaces=["lan"])]}, dns=LOCK)
+    assert "set ok4_caixa { type ipv4_addr; flags dynamic,timeout; timeout 1h; size 65535; }" in c["text"] and "set ok6_caixa" in c["text"]
+    # The question goes to the group's own port even when it was meant for ARGOS, before the redirect of everyone else.
+    own, force = lines(c["nat_in"], "jump dns_own"), lines(c["nat_in"], "jump dns_force")
+    assert "fib" not in own[0] and c["nat_in"].index(own[0]) < c["nat_in"].index(force[0])
+    assert c["dns_own"] == ["ip6 saddr fd00::/64 meta l4proto { tcp, udp } redirect to :5401", "ip saddr 192.168.50.9/32 return",
+                            "ip saddr 192.168.50.0/25 meta l4proto { tcp, udp } redirect to :5401", "return"]
+    # That port is for the group only, whatever the user's rules say.
+    assert "ip saddr 192.168.50.0/25 th dport 5401 accept" in c["dns_ports"] and c["dns_ports"][-1] == "return"
+    at = [n for n, x in enumerate(c["input"]) if "5401" in x]
+    assert len(at) == 2 and at[1] == at[0] + 1 and c["input"][at[1]].endswith("drop")
+    # The lock comes before the user's allow, only on the way to a WAN, and ends in a refusal.
+    [lock] = lines(c["forward"], "jump dns_lock")
+    assert 'oifname { "wan0", "wan1" }' in lock and c["forward"].index(lock) < c["forward"].index(lines(c["forward"], "r_x")[0])
+    assert c["lock_caixa"][:3] == ["ip daddr { 203.0.113.7/32 } return", "ip daddr @ok4_caixa update @ok4_caixa { ip daddr } return",
+                                   "ip6 daddr @ok6_caixa update @ok6_caixa { ip6 daddr } return"]
+    assert "reject" in c["lock_caixa"][3] and len(c["lock_caixa"]) == 4
+    c = chains(dns={"policies": [LOCK["policies"][0], {**LOCK["policies"][1], "only_resolved": False}]})
+    assert "ok4_" not in c["text"] and "dns_lock" not in c["text"] and "dns_own" not in c["text"]
+
+
+def test_locked_group_is_free_outside_its_schedule():
+    timed = {**LOCK["policies"][1], "schedule": {"days": [0], "start": "08:00", "end": "09:00"}}
+    c = chains(dns={"policies": [LOCK["policies"][0], timed]})
+    for name in ("dns_own", "dns_ports", "dns_lock"):
+        ours = lines(c[name], "192.168.50.0/25")
+        assert "meta hour" in ours[0] and ours[-1] == "ip saddr 192.168.50.0/25 return"
+
+
+def test_reload_keeps_what_was_filled_live(monkeypatch):
+    calls, broken = [], []
+
+    def nft(*a, text=""):
+        calls.append((a, text))
+        elems = {"pd6_wan1": [{"prefix": {"addr": "2001:db8::", "len": 56}}],
+                 "ok4_caixa": [{"elem": {"val": "203.0.113.5", "timeout": 3600, "expires": 100}}, {"elem": {"val": "203.0.113.6", "expires": 0}}]}
+        found = {"nftables": [{"metainfo": {}}, {"set": {"elem": elems.get(a[-1], [])}}]}
+        return subprocess.CompletedProcess(a, int(a == ("-f", "-") and bool(broken)), json.dumps(found), "")
+    monkeypatch.setattr(firewall, "_nft", nft)
+    monkeypatch.setattr(firewall, "FORWARDING", [])
+    cfg = Config.parse_obj({**BASE, **AUTO6, "dns": LOCK})
+    firewall.FirewallModule().apply(cfg, "a", [PATH])
+    assert calls[-1] == (("-f", "-"), f'include "{PATH}"\nadd element inet argos pd6_wan1 {{ 2001:db8::/56 }}\n'
+                         "add element inet argos ok4_caixa { 203.0.113.5 expires 100s, 203.0.113.6 expires 1s }\n")
+    broken.append(1)                                        # the content may not keep the rules from loading
+    firewall.FirewallModule().apply(cfg, "a", [PATH])
+    assert calls[-1][0] == ("-f", PATH)
+
+
+def test_rule_open_to_the_ipv6_internet_warns(monkeypatch):
+    monkeypatch.setattr(firewall, "_nft", lambda *a: subprocess.CompletedProcess(a, 0, "", ""))
+    monkeypatch.setattr(firewall, "FORWARDING", [])
+    m, allow = firewall.FirewallModule(), {"action": "allow"}
+    rules = [rule(id="open", **allow), rule(id="lan", interfaces=["lan"], **allow), rule(id="v4", family="ipv4", **allow),
+             rule(id="out", out_interfaces=["wan1"], **allow), rule(id="one", destination={"addresses": ["192.168.50.9"]}, **allow), rule(id="no")]
+    for top, want in ((AUTO6, ["open"]), ({}, [])):
+        m.apply(Config.parse_obj({**BASE, **top, "firewall": {"rules": rules}}), "a", [])
+        assert [w.split()[2] for w in m.status()["warnings"] if "IPv6" in w] == want
+
+
+def test_extras_open_only_what_the_contract_says():
+    routing = {"upnp": {"interfaces": ["lan"]}, "igmp": {"upstream": "wan2", "downstream": ["lan"]}}
+    fw = {"rules": [rule()]}
+    c = chains(fw, packages=["upnp", "igmp"], routing=routing)
+    at = c["forward"].index('iifname { "wan0", "wan1" } oifname { "lan0" } ct status dnat ct mark & 0x1000000 != 0 accept')
+    assert c["forward"][at + 1:] == [
+        'iifname { "wan1" } oifname { "lan0" } ip daddr 224.0.0.0/4 ip daddr != { 224.0.0.0/24, 239.255.255.250 } meta l4proto udp accept',
+        *chains(fw)["forward"][-(len(c["forward"]) - at - 2):]]
+    assert "r_x" in c["forward"][at - 1]                    # the user's rules come first
+    off = chains(fw, routing=routing)["text"] + chains(fw, packages=["upnp", "igmp"])["text"]
+    assert "0x1000000" not in off and "224.0.0.0/4" not in off
+    # Whoever else writes the connection mark keeps the bit.
+    marks = [x for name in c if name != "text" for x in c[name] if "ct mark set" in x]
+    assert marks and all("ct mark & 0xfffff000 |" in x for x in marks)
 
 
 def test_service_inputs(monkeypatch):
