@@ -42,6 +42,8 @@ Complements ARCHITECTURE.md and wins where they differ. Only the integrator edit
 - A new block only counts for new connections; pausing or blocking a device also cuts the open ones.
 - Counters and per-source limits go back to zero when the rules are reloaded.
 - A rule that ties a computer to an IPv4 gateway does not tie its IPv6, which follows the default route.
+- This version does not detect or block intrusions by inspecting traffic, and has no VPN (docs/VPN.md).
+- The recursive DNS mode with DNSSEC needs TCP 53 open to the internet at the provider; without it the network has no DNS. Not tested here.
 - No FTP helper. Passive FTP from inside works like any other connection; active FTP and an FTP server behind a port forward need their own rules.
 
 ## Automatic IPv6 (network and wan; after the current commit is approved)
@@ -101,7 +103,19 @@ Complements ARCHITECTURE.md and wins where they differ. Only the integrator edit
   and of the encrypted DNS block.
 - For a "deny" group the firewall always forces DNS, whatever `force_dns` says, and refuses UDP 443 (QUIC) and ports 853.
 - `only_resolved` (deny groups): from these clients to a WAN, only addresses in `allowed_addresses` or that ARGOS's DNS gave out for an
-  allowed name; the rest is rejected before the user's allow rules. The mechanism is being proved in the lab: wait for it here.
+  allowed name; the rest is rejected before the user's allow rules. `locked_policies(cfg.dns)` in model.py gives the names and numbers.
+  - firewall: declares `set4`/`set6` (flags dynamic,timeout; timeout 1h; size 65535) and keeps their contents across a reload of the table.
+    A new connection to an address in the set is accepted for the later rules and renews it (`update @set`). It sends the group's DNS (port 53)
+    to `port` instead of 53, and lets only the group reach that port. An automatic IPv6 address is in no group but "default".
+  - dns: one dnsmasq per locked policy, listening on `port`, asking unbound from `source` (which carries the group's tags), cache off,
+    `--max-ttl=60`, `--nftset=/#/4#inet#argos#<set4>,6#inet#argos#<set6>`. The query log of these groups comes from it, with the real client;
+    unbound's own lines from 127.0.1.x are skipped. A group outside its schedule is not locked: the firewall skips the check then.
+  - Failover: the active node writes the addresses to `shared/resolved.json` every 5 s when they changed (at most 20,000), and the node
+    that takes over loads them before it opens the virtual address.
+  - Proved in a VM: no failure in 200 lookups followed at once by a connection; direct access by address refused; an address in use never
+    expires; the copy works; 5000 entries load in 13 ms; about 0.1 ms more per lookup. A new lookup does NOT renew an address already in the set, only
+    a connection does: hence 1 hour against 60 s of TTL, and at worst a site idle for exactly an hour fails until the next lookup.
+  - Limit: sites that share an address (CDNs) open together for someone who forges the name on purpose.
 - Policies have a schedule: outside it a group is not filtered, in the DNS and in the firewall alike.
 
 ## Second stage: modules
@@ -160,13 +174,9 @@ Based on the design in the project files (`controle-dispositivos/projeto.md`); t
   `<name>-<node>.json` is written only by that node; any other only by the active one. A BACKUP that becomes MASTER applies what it holds.
 
 ## Notary office rules (CNJ)
-- `system.office_class` (1, 2, 3 or not told) only changes advice. The wizard asks it, optional ("class"). The packages screen (ui2) recommends ids
-  to every class, in block mode after a period of detection: the wizard installs no packages. No text of ARGOS claims compliance with any rule.
-- ids stays optional and off by default. The backports version may lack security fixes that newer ones have, and where it should come from is still
-  open: until that is settled, any text that recommends ids states this limit.
-- ids: suricata 7.0.10 comes from bookworm-backports (it is not in bookworm): the packages part enables that source pinned to suricata only,
-  when ids is installed. Rules are downloaded by each firewall, never kept in the repository.
-- ids: both modes are required. In block mode, if Suricata stops, traffic goes on and a warning shows (queue bypass).
+- `system.office_class` (1, 2, 3 or not told) only changes advice. The wizard asks it, optional ("class"). No text of ARGOS claims compliance.
+- Intrusion detection is not in this version (docs/IDS_RESEARCH.md): `ids` stays "unavailable" in the catalog, no screen recommends it, and
+  nothing enables backports.
 
 ## Monitoring (services)
 - Packages `nrpe` (nagios-nrpe-server, monitoring-plugins-basic) and `node_exporter` (prometheus-node-exporter), on 5666 and 9100, only for

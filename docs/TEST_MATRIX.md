@@ -16,12 +16,14 @@
 | 13 | update: good, unsigned, tampered, broken release; pair | installed; refused; refused; rolled back; one node at a time |
 | 14 | update keeps configuration, logs, users, packages | identical before and after |
 | 15 | package install, removal, peer without it | works, keeps settings, peer catches up |
-| 16 | VPN: device and site to site, across a failover | traffic flows, returns after failover |
+| 16 | restricted group: allowed name, refused name, direct access by address, scam page inside an allowed domain, exempt computer; across a failover | only what is allowed opens, and it stays open |
 | 17 | load: 100k connections, 200k blocked domains, 2k log lines/s | figures recorded, no loss of service |
 | 18 | hostile input: API without session, viewer writing, CSRF, injection, WAN port scan | all refused |
 | 19 | disk full, clock wrong, DNS upstream down | degraded with a clear warning, traffic flows |
 | 20 | uninstall | Debian's network returns |
 | 21 | an update that fails its health check and changes an AppArmor profile | files and loaded profiles go back, DNS answers |
 | 22 | the real feeds module fills the lists used by a normal and a negated rule, then updates them live | both rules follow the list |
-| 23 | outbound NAT on vpn_<id> through a real tunnel; a real PPPoE link | the far side sees the right address; traffic flows and fails over |
+| 23 | a real PPPoE link; automatic IPv6 with a delegated prefix, prefix change | traffic flows and fails over; nothing enters from outside |
 | 24 | rows older than `sites_days`, `log_retention_days` and `audit_retention_days`, with a flood of other rows | the client leaves the DNS log, old rows go, audit stays |
+| 25 | devices with the real firewall and qos: block, pause, quota, speed limit in both directions, across a failover | holds on both nodes, usage is not counted twice |
+| 26 | a backup or document that asks for VPN or ids | VPN refused with a clear text, no port open; ids never installed |

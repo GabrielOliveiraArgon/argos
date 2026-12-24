@@ -247,3 +247,23 @@ def test_automatic_ipv6():
                      ([wan, dict(lan, ipv6="auto", ipv6_from=None)], []), ([wan, lan, dict(lan, id="opt", device="opt0", role="opt")], [])):
         with pytest.raises(ValueError):
             make(*ifs, gateways=gws)
+
+
+@pytest.mark.no_vpn
+def test_this_version_refuses_vpn():
+    for p in ("wireguard", "openvpn", "ipsec"):
+        with pytest.raises(ValueError, match="no VPN yet"):
+            Config(packages=[p])
+    assert Config(packages=["qos"])
+
+
+def test_locked_policies():
+    def make(*ps, port=8443):
+        return Config(dns=dict(policies=[dict(id="default", name="Todos"), *ps]), system=dict(web_port=port))
+    deny = dict(id="balcao", name="Balcão", default_action="deny")
+    got = locked_policies(make(deny).dns)
+    assert [(x.port, x.source, x.set4, x.set6) for x in got] == [(5401, "127.0.1.2", "ok4_balcao", "ok6_balcao")]
+    for off in (dict(enabled=False), dict(filtering=False), dict(only_resolved=False), dict(default_action="allow")):
+        assert not locked_policies(make(dict(deny, **off)).dns)
+    with pytest.raises(ValueError):
+        make(deny, port=5401)
