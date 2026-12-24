@@ -211,6 +211,16 @@ def test_missing_ups_does_not_refuse_the_configuration(box):
     assert ["start", "--no-block", "argos-ups-driver@usbhid-ups.service"] in box.acted()
 
 
+def test_service_that_keeps_restarting_is_a_warning(box):
+    box.m.cfg = box.cfg = config(("ups",))
+    said = "O serviço argos-upsd falhou"
+    for state, warned in (("active", False), ("activating", False), ("activating", True), ("failed", True), ("active", False)):
+        box.states["argos-upsd.service"] = box.states["argos-ups-driver@usbhid-ups.service"] = state
+        box.m._watch()
+        warnings = box.m.status()["warnings"]
+        assert (said in warnings) == warned and not any("driver" in w for w in warnings)
+
+
 def test_balancer_waits_for_its_interface_and_follows_it(box, monkeypatch):
     cfg = box.cfg = config(("haproxy",), dict(load_balancers=[balancer()]))
     monkeypatch.setattr(sv, "index", lambda device: None)

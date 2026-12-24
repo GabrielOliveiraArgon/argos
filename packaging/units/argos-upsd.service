@@ -6,7 +6,8 @@ StartLimitIntervalSec=0
 
 [Service]
 Environment=NUT_CONFPATH=/etc/argos/rendered/nut
-ExecStart=/sbin/upsd -F
+# /sbin/upsd is a script of Debian that obeys /etc/nut/nut.conf and may leave without starting anything.
+ExecStart=/lib/nut/upsd -F
 Restart=always
 RestartSec=5
 ProtectSystem=full
