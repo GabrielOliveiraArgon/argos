@@ -21,3 +21,4 @@
 | 18 | hostile input: API without session, viewer writing, CSRF, injection, WAN port scan | all refused |
 | 19 | disk full, clock wrong, DNS upstream down | degraded with a clear warning, traffic flows |
 | 20 | uninstall | Debian's network returns |
+| 21 | an update that fails its health check and changes an AppArmor profile | files and loaded profiles go back, DNS answers |

@@ -118,6 +118,8 @@ Based on the design in the project files (`controle-dispositivos/projeto.md`); t
 - `argos.modules.devices.name_of(address) -> device id | None` for the other screens.
 - logs: DNS rows older than `sites_days` lose the client address, reports on or off. Audit events (configuration changes, sign-ins, reports
   opened) follow `system.audit_retention_days`, not `log_retention_days`, and a flood of other rows never pushes them out.
+- Whatever a person does (pause a device, install a package, capture traffic, open a report) is recorded with source "audit"; "config" and
+  "auth" at level "info" count as audit too. Automatic notices keep their own source.
 - Notices: device.new, device.mac_conflict, device.behind_router, device.quota_80, device.quota_reached, device.upload_anomaly.
 - Lessons already tested: `nft reset set` fails on 1.0.6; the TTL test only works in prerouting; reloading the table zeroes the counters, so
   read them first. Not tested yet: IPv6 traffic, failover, the input chain, kernel 6.1.
