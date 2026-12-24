@@ -167,6 +167,7 @@ class Peer:
         self._good: Optional[Tuple[str, int, str]] = None
         self._refused: Tuple[Any, float] = (None, 0.0)
         self._said: Optional[str] = None
+        self.leaving = False                         # about to restart or power off: the other one must stay
         self._marker = engine.var / "ha-synced.json"
         self._shared = engine.var / "shared"
         self._sent: Dict[str, Tuple[int, int]] = {}  # name -> stamp of what the peer has; empty: send everything
@@ -181,7 +182,8 @@ class Peer:
         proven = any(g["up"] and g.get("latency_ms") is not None for g in (st.get("gateways") or {}).values())
         return {"node": self.engine.node, "name": cfg.ha.nodes[self.engine.node].name, "version": __version__,
                 "revision": rev, "sha256": sha, "role": st.get("ha_role", "backup"), "wan_up": proven, "ports_down": st.get("ports_down"),
-                "yielding": st.get("ha_yielding", False), "released": RELEASED.exists()}
+                "yielding": st.get("ha_yielding", False), "released": RELEASED.exists(),
+                "leaving": self.leaving}
 
     def _mark(self, rev: int, sha: str) -> None:
         """Remember the last document both nodes had, to notice edits made apart."""
@@ -190,6 +192,25 @@ class Peer:
         if not self._marker.exists() or self._marker.read_bytes() != data:
             write_atomic(self._marker, data, 0o600)
 
+    def _targets(self, cfg: Config) -> list:
+        """After a change of port, address or key the peer still answers on the previous ones."""
+        now = (cfg.ha.nodes[other(self.engine.node)].sync_address, cfg.system.web_port, cfg.ha.secret)
+        return list(dict.fromkeys(t for t in (now, self._good) if t))
+
+    def ask(self) -> Dict[str, Any]:
+        """The peer's me() at this moment. state["peer"] may be seconds old."""
+        err = None
+        for target in self._targets(self.engine.current()[1]):
+            try:
+                with Link(*target) as link:
+                    status, there = link.call("GET", "/ha/state")
+                if status == 200 and there["node"] != self.engine.node:
+                    return there
+                err = err or SyncError("bad_reply")
+            except SyncError as e:
+                err = err or e
+        raise err
+
     # ---------- outgoing, every two seconds ----------
     def tick(self) -> None:
         rev, cfg, sha = self.engine.current()
@@ -197,10 +218,8 @@ class Peer:
             self.ctx.state.pop("peer", None)
             return
         there = cfg.ha.nodes[other(self.engine.node)]
-        # After a change of port, address or key the peer still answers on the previous ones.
-        now = (there.sync_address, cfg.system.web_port, cfg.ha.secret)
         err: Optional[SyncError] = None
-        for target in dict.fromkeys(t for t in (now, self._good) if t):
+        for target in self._targets(cfg):
             try:
                 with Link(*target) as link:
                     self._talk(link, rev, cfg, sha)

@@ -13,7 +13,7 @@ from http.cookies import CookieError, SimpleCookie
 from pathlib import Path
 from typing import Any, Dict, List, Literal, Optional
 
-from fastapi import FastAPI, HTTPException, Request
+from fastapi import BackgroundTasks, FastAPI, HTTPException, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse, Response, StreamingResponse
 from fastapi.staticfiles import StaticFiles
@@ -25,6 +25,7 @@ from .auth import SESSION_S, Auth, Denied, hash_password, keep_identity, mask, s
 from .contracts import Context
 from .engine import ApplyError, Engine, as_dict, explain, load_document
 from .model import Config, norm_domain
+from .power import Power
 
 log = logging.getLogger("argos.api")
 COOKIE = "argos_session"
@@ -185,6 +186,11 @@ class CaptureIn(B):
     protocol: Literal["any", "tcp", "udp", "icmp", "icmp6", "arp"] = "any"
     seconds: int = Field(10, ge=1, le=60)
     packets: int = Field(1000, ge=1, le=10000)
+
+
+class PowerIn(B):
+    action: Literal["restart", "poweroff"]
+    confirm: str = Field(..., max_length=100)        # the name of this firewall
 
 
 class PortIn(B):
@@ -360,6 +366,10 @@ def create_app(engine: Engine, ctx: Context, *, metrics, wizard, setup_cli, sync
 
     def who(request: Request) -> str:
         return request.scope["argos_user"][0]
+
+    def own_name() -> str:
+        nodes = engine.running_config().ha.nodes
+        return nodes[ctx.node].name if ctx.node in nodes else "argos"
 
     def need_writable() -> None:
         ok, reason = sync.writable(ctx)
@@ -593,7 +603,7 @@ def create_app(engine: Engine, ctx: Context, *, metrics, wizard, setup_cli, sync
                 except Exception:
                     log.exception("status %s", m.name)
                     warnings.append(f"Sem informações do módulo {m.name}")
-            value = {"node": ctx.node, "name": cfg.ha.nodes[ctx.node].name if ctx.node in cfg.ha.nodes else "argos",
+            value = {"node": ctx.node, "name": own_name(),
                      "uptime_s": int(float(Path("/proc/uptime").read_text().split()[0])), "time": time.time(),
                      "version": __version__, "ha_role": state.get("ha_role", "standalone"), "peer": peer,
                      "gateways": state.get("gateways") or {}, "services": units, "warnings": warnings, **live}
@@ -708,6 +718,17 @@ def create_app(engine: Engine, ctx: Context, *, metrics, wizard, setup_cli, sync
         if not i or not i.enabled:
             raise HTTPException(422, "interface não encontrada")
         return i.l3_device
+
+    power = Power(engine, ctx, lambda: sync.peer)
+
+    @app.post("/api/system/power")
+    def system_power(x: PowerIn, request: Request, tasks: BackgroundTasks):
+        if x.confirm.strip() != own_name():
+            raise HTTPException(422, f"para confirmar, digite o nome deste firewall: {own_name()}")
+        power.prepare()
+        store.event("warn", "audit", f"{who(request)} mandou {'reiniciar' if x.action == 'restart' else 'desligar'} o firewall {own_name()}")
+        tasks.add_task(power.go, x.action)
+        return {"ok": True}
 
     @app.post("/api/tools/capture")
     def tool_capture(x: CaptureIn, request: Request):
