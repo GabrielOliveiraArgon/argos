@@ -1,0 +1,26 @@
+[Unit]
+Description=ARGOS: OSPF e BGP
+After=network.target argos-firewall.service
+ConditionPathExists=/etc/argos/rendered/frr/frr.conf
+StartLimitIntervalSec=0
+
+[Service]
+Type=forking
+NotifyAccess=all
+PIDFile=/run/frr/watchfrr.pid
+# FRR's own scripts, which know the order of its daemons, with our files in the place where they look.
+BindReadOnlyPaths=/etc/argos/rendered/frr:/etc/frr
+ExecStart=/usr/lib/frr/frrinit.sh start
+ExecStop=/usr/lib/frr/frrinit.sh stop
+Restart=always
+RestartSec=5
+TimeoutStartSec=60
+TimeoutStopSec=30
+LimitNOFILE=1024
+ProtectSystem=full
+ProtectHome=yes
+PrivateTmp=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
