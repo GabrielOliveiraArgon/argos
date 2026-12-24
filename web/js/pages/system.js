@@ -5,12 +5,13 @@ import { S, edit, send, canEdit, changes, loadConfig, ifOpts } from "../state.js
 import { addBtn, tryEdit } from "../crud.js";
 import { V, dateTime } from "../format.js";
 import { settings } from "./dns.js";
+import { pfsense } from "./pfsense.js";
 
-const TABS = [["#/sistema", "Geral"], ["#/sistema/usuarios", "Usuários"], ["#/sistema/atualizacao", "Atualização"], ["#/sistema/backup", "Backup"], ["#/sistema/revisoes", "Histórico de alterações"], ["#/sistema/ferramentas", "Ferramentas"]];
+const TABS = [["#/sistema", "Geral"], ["#/sistema/usuarios", "Usuários"], ["#/sistema/atualizacao", "Atualização"], ["#/sistema/backup", "Backup"], ["#/sistema/pfsense", "Trazer do pfSense"], ["#/sistema/revisoes", "Histórico de alterações"], ["#/sistema/ferramentas", "Ferramentas"]];
 export default function (root, ctx) {
   const tab = ctx.params[0] || "", body = h("div.stack"), acts = h("div.row");
   mount(root, head("Sistema", null, acts), tabs(TABS, "#/sistema" + (tab && "/" + tab), "Partes desta tela"), body);
-  ({ "": general, usuarios: users, atualizacao: update, backup, revisoes: revisions, ferramentas: tools }[tab] || general)(body, ctx, acts);
+  ({ "": general, usuarios: users, atualizacao: update, backup, pfsense, revisoes: revisions, ferramentas: tools }[tab] || general)(body, ctx, acts);
 }
 
 function general(body, ctx) {

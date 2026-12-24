@@ -82,5 +82,14 @@ await run("extras", Number(process.argv[2] || 8106), async (p, t) => {
     await start(); await t.open("vpn/ipsec"); await p.click("Novo túnel"); await p.fill("Nome", "Unidade centro"); await p.fill("Endereço do outro lado", "198.51.100.9"); await p.fill("Redes do outro lado", "10.20.0.0/24"); await p.click("Salvar", "dialog"); await gone(); await apply();
     const c = await t.config(), x = c.vpn.ipsec[0], v = "vpn_" + x.id; must(x.psk && c.firewall.rules.filter((r) => r.interfaces.includes(v) || r.out_interfaces.includes(v)).length === 2, JSON.stringify(x));
   });
+  await t.test("from pfSense: cards, pair, report, apply with confirmation", async () => {
+    await start(); const pick = (text) => p.eval((x) => { const f = document.getElementById("pfxml"), d = new DataTransfer(); d.items.add(new File([x], "config.xml")); f.files = d.files; f.dispatchEvent(new Event("change")); }, text);
+    const card = (n, v) => p.eval((n, v) => { const s = document.querySelectorAll("main form select")[n]; s.value = v; s.dispatchEvent(new Event("change", { bubbles: true })); }, n, v);
+    await t.open("sistema/pfsense"); await pick("<outro/>"); await p.click("Ler arquivo"); await p.see("não é um backup completo"); await pick("<pfsense></pfsense>"); await p.click("Ler arquivo"); await p.see("FIBRA (era igb0)"); await p.see("só liga se você informar"); must(!(await seen("Ainda não dá")), "complains before the cards were asked for");
+    await card(0, "eth0"); await card(1, "eth0"); await card(2, "eth3"); await p.click("Conferir"); await p.see("já foi escolhida em outra linha"); await card(1, "-"); await p.click("Conferir"); await p.see("precisam de uma placa"); await p.see("a VPN presa àquele link"); await card(1, "eth2"); await card(2, "-"); await p.click("Conferir"); await p.see("SYNC: a placa não será usada"); { const d = (await t.post("/mock", {})).import.devices; must(d.igb0 === "eth0" && d.igb1 === "eth2" && d.igb2 === "", JSON.stringify(d)); }
+    await card(0, "eth0"); await card(2, "eth3"); await p.click("Conferir"); await p.see("Ficou de fora"); await p.see("Ficou desligada"); await p.see("O painel muda de endereço para 192.168.50.2");
+    await p.fill("Endereço do outro firewall em LAN (opcional)", "192.168.50.3/24"); await p.see("Confira de novo"); must(!(await seen("Importar e aplicar")), "an old report can be applied"); await p.click("Conferir"); await p.see("Vai ligar");
+    await p.click("Importar e aplicar"); await p.click("Importar e aplicar", "dialog"); await p.see("em teste"); const sent = (await t.post("/mock", {})).import; must(sent.check === false && sent.devices.igb1 === "eth2" && sent.peer.lan === "192.168.50.3/24" && sent.base_revision > 0, JSON.stringify(sent)); await p.see("Configuração importada"); await p.click("Está funcionando, manter"); await clean(); await p.see("Ficou de fora");
+  });
   t.ok("no script or policy error", !p.errors.length, [...new Set(p.errors)].slice(0, 3).join(" | "));
 });

@@ -1,6 +1,7 @@
 """Engine and auth, with fake modules and a temporary directory in place of /."""
 import ast
 import json
+import socket
 import sys
 import threading
 import time

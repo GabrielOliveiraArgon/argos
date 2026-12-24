@@ -1,0 +1,313 @@
+"""The whole system seen from a computer of the office: the real panel API, then what really passes. `all_client.py PHASE`."""
+import http.cookiejar, json, os, re, socket, ssl, struct, subprocess, sys, threading, time, urllib.error, urllib.request
+
+PANEL, WEB, OTHER = "https://192.168.50.1:8443", "203.0.113.80", "203.0.113.81"
+PASSWORD = "senha-de-laboratorio"
+SSH = ["ssh", "-n", "-i", "/root/id_lab", "-o", "StrictHostKeyChecking=no", "-o", "UserKnownHostsFile=/dev/null",
+       "-o", "LogLevel=ERROR", "-o", "ConnectTimeout=4", "-o", "BatchMode=yes"]
+TLS = ssl._create_unverified_context()
+failed = 0
+
+
+def check(text, good, more=""):
+    global failed
+    failed += not good
+    print("PASS" if good else "FAIL", text, "" if good else f"-- {str(more)[:700]}", flush=True)
+    return good
+
+
+def fw(n, command):
+    r = subprocess.run([*SSH, f"root@192.168.50.{n + 1}", command], capture_output=True, text=True, timeout=60)
+    return r.stdout + r.stderr
+
+
+class Api:
+    def __init__(self, base=PANEL):
+        self.base = base
+        self.web = urllib.request.build_opener(urllib.request.HTTPSHandler(context=TLS),
+                                               urllib.request.HTTPCookieProcessor(http.cookiejar.CookieJar()))
+
+    def call(self, method, path, body=None, headers=None, timeout=30):
+        h = {"Content-Type": "application/json", "X-Argos": "1"} if headers is None else headers
+        r = urllib.request.Request(self.base + path, None if body is None else json.dumps(body).encode(), h, method=method)
+        try:
+            with self.web.open(r, timeout=timeout) as x:
+                raw, code = x.read(), x.status
+        except urllib.error.HTTPError as e:
+            raw, code = e.read(), e.code
+        except OSError as e:
+            return 0, str(e)
+        try:
+            return code, json.loads(raw)
+        except ValueError:
+            return code, raw[:200]
+
+    def login(self, user="admin", password=PASSWORD):
+        for _ in range(30):
+            r = self.call("POST", "/api/login", {"username": user, "password": password})
+            if r[0]:
+                return r
+            time.sleep(1)
+        return r
+
+    def change(self, edit, confirm=True):
+        """The way of the panel: read, edit, apply, confirm. -> (code, answer)"""
+        for _ in range(4):                           # the pair may be saving something of its own
+            code, d = self.call("GET", "/api/config")
+            if code != 200:
+                return code, d
+            edit(d["config"])
+            code, r = self.call("POST", "/api/config/apply", {"config": d["config"], "base_revision": d["revision"], "comment": "teste"}, timeout=90)
+            if code != 409 and code != 503:
+                break
+            time.sleep(3)
+        if code == 200 and confirm:
+            code, r = self.call("POST", "/api/config/confirm", {})
+        return code, r
+
+
+def opens(address, port=80, timeout=2.5):
+    """'' or the first line the server says: the address it saw."""
+    try:
+        with socket.create_connection((address, port), timeout) as s:
+            s.settimeout(timeout)
+            return s.makefile().readline().strip() or "open"
+    except OSError:
+        return ""
+
+
+def ask(name, server="192.168.50.1"):
+    out = subprocess.run(["dig", "+time=2", "+tries=2", "+noall", "+answer", "+comments", f"@{server}", name], capture_output=True, text=True).stdout
+    return re.findall(r"\sA\s+([0-9.]+)", out)
+
+
+def until(seconds, test):
+    end = time.time() + seconds
+    while time.time() < end:
+        r = test()
+        if r:
+            return r
+        time.sleep(1)
+    return test()
+
+
+def rule(c, **x):
+    c["firewall"]["rules"].insert(0, {"action": "reject", "interfaces": ["lan"], **x})
+
+
+def drop_rule(id_):
+    def edit(c):
+        c["firewall"]["rules"] = [r for r in c["firewall"]["rules"] if r["id"] != id_]
+    return edit
+
+
+def policy(c, id_="default"):
+    return next(p for p in c["dns"]["policies"] if p["id"] == id_)
+
+
+def apply(a, text, edit):
+    r = a.change(edit)
+    return check(f"aplica: {text}", r[0] == 200, r)
+
+
+def phase_api():
+    a = Api()
+    r = a.login()
+    check("entra no painel", r[0] == 200, r)
+    for path in ("config", "revisions", "packages", "update", "vpn/status", "ids/status", "ids/alerts", "portal/vouchers", "extras/status",
+                 "extras/upnp", "extras/neighbors", "services/status", "services/neighbors", "services/backups", "dns/services", "dns/profile",
+                 "dns/lists", "feeds/lists", "dhcp/leases", "rules/counters", "logs/events", "logs/fw", "logs/dns", "top/domains", "ha/token"):
+        code, x = a.call("GET", "/api/" + path)
+        check(f"GET /api/{path}", code == 200, (code, x))
+    anon = Api()
+    for method, path in (("GET", "config"), ("GET", "logs/dns"), ("GET", "ha/token"), ("GET", "packages"), ("GET", "vpn/status"), ("GET", "portal/vouchers"),
+                         ("POST", "config/apply"), ("POST", "backup"), ("POST", "import/pfsense"), ("POST", "packages/qos/install")):
+        code, x = anon.call(method, "/api/" + path, {} if method == "POST" else None)
+        check(f"sem entrar, {method} {path} é recusado", code in (401, 403), (code, x))
+    code, x = a.call("POST", "/api/config/confirm", {}, headers={"Content-Type": "application/json", "Origin": "https://mal.example"})
+    check("pedido vindo de outro site é recusado", code in (400, 401, 403), (code, x))
+    code, d = a.call("GET", "/api/config")
+    text = json.dumps(d)
+    check("a API não entrega o segredo da dupla nem senhas", fw(1, "python3 -c 'import json; print(json.load(open(\"/etc/argos/config.json\"))[\"config\"][\"ha\"][\"secret\"])'").strip() not in text and "scrypt$" not in text)
+
+
+def phase_filter():
+    a = Api(); a.login()
+
+    def dns(c):
+        c["dns"].update(upstream_mode="forward", upstreams=["10.10.1.1"], dnssec=False)
+    apply(a, "DNS do provedor de teste", dns)
+    check("perfil do cartório: site do governo abre", until(20, lambda: ask("www.gov.br")) == [WEB] and opens(WEB), ask("www.gov.br"))
+    check("perfil do cartório: o resto não resolve", not ask("cassino.example.com"))
+    check("acesso direto por IP, sem consultar o nome, é recusado", not opens(OTHER))
+    check("sai pelo IP virtual do link", opens(WEB) == "10.10.1.4", opens(WEB))
+    check("saída em 8443 funciona", ask("www.receita.fazenda.gov.br") and opens(WEB, 8443))
+    check("DNS de fora é desviado para o ARGOS", not ask("cassino.example.com", "8.8.8.8") and ask("www.gov.br", "8.8.8.8") == [WEB])
+
+    def exempt(c):
+        c["dns"]["policies"].append({"id": "isento", "name": "Isento", "clients": ["192.168.50.100"], "filtering": False})
+    apply(a, "computador isento", exempt)
+    check("computador isento abre tudo, por nome e por IP", until(20, lambda: ask("cassino.example.com")) and opens(OTHER))
+
+    def free(c):
+        c["dns"]["policies"] = [p for p in c["dns"]["policies"] if p["id"] != "isento"]
+        policy(c)["default_action"] = "allow"
+    apply(a, "modo livre", free)
+    check("no modo livre o IP direto abre", until(20, lambda: opens(OTHER)))
+    apply(a, "site bloqueado", lambda c: policy(c)["blocked_domains"].append("cassino.example.com"))
+    check("site bloqueado e subdomínio não abrem, outro abre", until(20, lambda: not ask("cassino.example.com")) and not ask("www.cassino.example.com") and ask("loja.example.com"))
+    apply(a, "site liberado", lambda c: policy(c)["blocked_domains"].remove("cassino.example.com"))
+    check("site volta", until(20, lambda: ask("cassino.example.com")))
+
+
+def phase_firewall():
+    a = Api(); a.login()
+    apply(a, "porta 80 bloqueada", lambda c: rule(c, id="p80", protocol="tcp", destination={"ports": ["80"]}))
+    check("porta 80 bloqueada, 8443 aberta", not opens(WEB) and opens(WEB, 8443))
+    apply(a, "porta liberada", drop_rule("p80"))
+    check("porta volta", opens(WEB))
+    subprocess.Popen([sys.executable, __file__, "serve"], start_new_session=True)
+
+    def forward(c):
+        c["firewall"]["port_forwards"].append({"id": "loja", "interface": "wan1", "protocol": "tcp", "external_port": "8080", "target": "192.168.50.100", "target_port": 8000})
+    apply(a, "redirecionamento 8080", forward)
+    check("reflexão: o endereço de fora funciona de dentro", opens("10.10.1.4", 8080))
+    before = a.call("GET", "/api/config")[1]["revision"]
+
+    def broken(c):
+        rule(c, id="quebrada", protocol="tcp", destination={"ports": ["99999"]})
+    code, x = a.change(broken)
+    check("configuração inválida é recusada com texto", code == 422, (code, x))
+    code, x = a.change(lambda c: rule(c, id="semconfirmar", protocol="tcp", destination={"ports": ["80"]}), confirm=False)
+    check("alteração sem confirmar vale na hora", code == 200 and not opens(WEB), (code, x))
+    check("e volta sozinha em 60 s", until(75, lambda: opens(WEB)))
+    check("a revisão não mudou", a.call("GET", "/api/config")[1]["revision"] == before)
+
+
+def phase_devices():
+    a = Api(); a.login()
+    mac = open("/sys/class/net/lan0/address").read().strip()
+    known = {"id": "caixa", "name": "Caixa 1", "macs": [mac]}
+
+    def put(**x):
+        def edit(c):
+            c["devices"]["known"] = [{**known, **x}]
+        return edit
+    apply(a, "aparelho bloqueado", put(blocked=True))
+    check("aparelho bloqueado não sai", until(10, lambda: not opens(WEB)))
+    check("mas continua abrindo o painel", a.call("GET", "/api/session")[0] == 200)
+    apply(a, "aparelho liberado", put())
+    check("aparelho liberado sai", until(10, lambda: opens(WEB)))
+    code, x = a.call("POST", "/api/devices/caixa/pause", {"minutes": 5})
+    check("pausa o aparelho", code == 200 and until(10, lambda: not opens(WEB)), (code, x))
+    code, x = a.call("DELETE", "/api/devices/caixa/pause")
+    check("tira a pausa", code == 200 and until(10, lambda: opens(WEB)), (code, x))
+
+    def limited(c):
+        c["packages"] = sorted({*c["packages"], "qos"})
+        c["qos"]["links"] = [{"interface": "wan1", "download_kbit": 100000, "upload_kbit": 100000}]
+        put(limits={"download_kbit": 4000, "upload_kbit": 4000})(c)
+    free = speed()
+    apply(a, "limite de 4 Mbit/s no aparelho", limited)
+    time.sleep(3)
+    got = speed()
+    print(f"MEASURED download: livre {free:.1f} Mbit/s, com limite {got:.1f} Mbit/s")
+    check("o limite do aparelho vale no download", free > 12 and 2 < got < 5.5, (free, got))
+    apply(a, "sem limite", put())
+
+
+def speed():
+    with socket.create_connection((WEB, 9001), 5) as s:
+        n, start = 0, time.time()
+        while time.time() - start < 6:
+            n += len(s.recv(65536))
+        return n * 8 / 6e6
+
+
+def phase_more():
+    a = Api(); a.login()
+    code, k = a.call("POST", "/api/vpn/wireguard/keys", {})
+    check("gera as chaves da VPN", code == 200, (code, k))
+    code2, peer = a.call("POST", "/api/vpn/wireguard/keys", {})
+
+    def vpn(c):
+        c["packages"] = sorted({*c["packages"], "wireguard"})
+        c["vpn"]["wireguard"] = [{"id": "casa", "private_key": k["private_key"], "address": "10.77.0.1/24", "peers": [
+            {"id": "cel", "public_key": peer["public_key"], "address": "10.77.0.2"}]}]
+    if code == code2 == 200:
+        apply(a, "VPN WireGuard", vpn)
+        check("a VPN sobe no firewall ativo", until(20, lambda: "51820" in fw(1, "wg show all listen-port")), fw(1, "wg show; ip -br a; journalctl -u argos -n15 --no-pager"))
+        code, x = a.call("GET", "/api/vpn/status")
+        check("o painel mostra a VPN", code == 200 and "casa" in json.dumps(x), (code, x))
+
+    def portal(c):
+        c["packages"] = sorted({*c["packages"], "portal"})
+        c["portal"].update(interfaces=["lan"], method="voucher")
+    apply(a, "portal de visitantes", portal)
+    check("visitante sem código não navega", until(15, lambda: not opens(WEB, 8443)))
+    code, x = a.call("POST", "/api/portal/vouchers", {"count": 1})
+    check("gera um código", code == 200, (code, x))
+
+    def off(c):
+        c["packages"].remove("portal"); c["portal"]["interfaces"] = []
+    apply(a, "portal desligado", off)
+    check("sem o portal, navega", until(15, lambda: opens(WEB, 8443)))
+    code, b = a.call("POST", "/api/backup", {"passphrase": "frase-de-teste-longa"})
+    raw = json.dumps(b)
+    check("backup cifrado, sem nada legível", code == 200 and "192.168.50" not in raw and "admin" not in raw, (code, raw[:200]))
+
+
+def phase_state():
+    """Both firewalls: same document, no failed unit, memory."""
+    doc = ("python3 -c 'import json, hashlib; d = json.load(open(\"/etc/argos/config.json\")); "
+           "print(d[\"revision\"], hashlib.sha256(json.dumps(d[\"config\"], sort_keys=True).encode()).hexdigest())'")
+    check("mesma configuração nos dois firewalls", until(40, lambda: fw(1, doc) == fw(2, doc) != ""), (fw(1, doc), fw(2, doc)))
+    for n in 1, 2:
+        bad = [x for x in fw(n, "systemctl --failed --no-legend --plain").splitlines() if "argos" in x]
+        check(f"firewall {n}: nenhum serviço do ARGOS com falha", not bad, bad)
+        errors = fw(n, "journalctl -b -p warning --no-pager -o cat -u 'argos*' | sort | uniq -c | sort -rn | head -12")
+        print(f"     avisos do firewall {n}:\n" + "".join(f"       {x}\n" for x in errors.splitlines()), end="")
+        print(f"MEASURED memória do firewall {n}:", " ".join(fw(n, "free -m | awk 'NR==2 {print \"total\", $2, \"usada\", $3, \"livre\", $7}'").split()))
+
+
+def phase_stream():
+    """One download that has to survive everything. Writes the longest silence to /tmp/gap."""
+    s = socket.create_connection((WEB, 9000), 10); s.settimeout(150)
+    f, want, last, longest = s.makefile("rb"), 0, time.monotonic(), 0.0
+    while True:
+        b = f.read(1024)
+        if len(b) < 1024 or struct.unpack("!Q", b[:8])[0] != want:
+            open("/tmp/gap", "w").write("broken"); return
+        want += 1; now = time.monotonic()
+        if os.path.exists("/tmp/gap.reset"):
+            os.unlink("/tmp/gap.reset"); longest = 0.0
+        longest, last = max(longest, now - last), now
+        if want % 20 == 0:
+            open("/tmp/gap.new", "w").write(f"{longest:.2f} {want}"); os.replace("/tmp/gap.new", "/tmp/gap")
+
+
+def phase_gap(text, limit):
+    time.sleep(2)
+    a = open("/tmp/gap").read(); time.sleep(2); b = open("/tmp/gap").read()
+    print(f"MEASURED {text}: maior silêncio {b.split()[0]} s")
+    check(f"{text}: a mesma transferência continua", a != b and b != "broken" and float(b.split()[0]) <= float(limit), (a, b))
+    open("/tmp/gap.reset", "w").close()
+
+
+def phase_role(n, want):
+    check(f"firewall {n} fica {want}", until(60, lambda: fw(int(n), "cat /run/argos/ha.state").strip() == want), fw(int(n), "cat /run/argos/ha.state"))
+
+
+def phase_link(want):
+    check(f"sai pelo link {want}", until(40, lambda: opens(OTHER).startswith(want)), opens(OTHER))
+
+
+def phase_serve():
+    s = socket.create_server(("", 8000))
+    while True:
+        c, who = s.accept()
+        c.sendall(f"cliente viu {who[0]}\n".encode()); c.close()
+
+
+globals()["phase_" + sys.argv[1]](*sys.argv[2:])
+sys.exit(bool(failed))

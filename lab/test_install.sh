@@ -1,5 +1,5 @@
 #!/bin/bash
-# Installs ARGOS on a clean Debian 12, answers the questions in a terminal, reboots and checks that
+# Installs ARGOS on a clean Debian 13, answers the questions in a terminal, reboots and checks that
 # the firewall comes back. Then a rolled back update, a good one, and the removal.
 #
 #   ARGOS_LAB_DIR=... lab/test_install.sh LAB [SOURCE]     SOURCE: tree to install, default this repository

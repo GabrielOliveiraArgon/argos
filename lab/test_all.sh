@@ -1,0 +1,110 @@
+#!/bin/bash
+# The whole system: installs the pair as a person would and uses it through the panel's API and from a computer behind it.
+#   ARGOS_LAB_DIR=... ARGOS_LAB_LIMIT=3600 lab/lab.py turn int lab/test_all.sh int      PYTHON: interpreter with pycdlib. KEEP=1 leaves it up.
+set -u
+L=${1:?lab name}; ROOT=$(cd "$(dirname "$0")/.." && pwd); T=$(mktemp -d); FAILS=0
+lab() { "${PYTHON:-python3}" "$ROOT/lab/lab.py" "$@"; }
+finish() { rm -rf "$T"; [ -n "${KEEP:-}" ] || lab down "$L"; }
+trap finish EXIT
+ok() { if [ "$1" = 0 ]; then echo "PASS $2"; else echo "FAIL $2"; FAILS=$((FAILS + 1)); fi; }
+phase() { echo "== $* ($(date +%T))"; lab ssh "$L" client "python3 /root/all_client.py $*" || FAILS=$((FAILS + 1)); }
+KEY="ssh -n -i /root/id_lab -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o LogLevel=ERROR -o ConnectTimeout=4 -o BatchMode=yes"
+fw() { lab ssh "$L" client "$KEY root@192.168.50.$(($1 + 1)) $(printf %q "$2")"; }
+isp() { lab ssh "$L" isp "$@"; }
+
+lab up "$L" fw1 fw2 client isp || exit 2
+mkdir "$T/push"
+tar -czf "$T/push/argos.tar.gz" -C "$ROOT" --exclude .git --exclude __pycache__ --exclude .pytest_cache --transform 's,^\.,argos-main,' .
+cp "$ROOT/install.sh" "$T/push/"
+sed -n '/^cat >"\$TMP\/push\/drive.py"/,/^PY$/p' "$ROOT/lab/test_install.sh" | sed '1d;$d' >"$T/push/drive.py"
+cat >"$T/push/answers.json" <<'J'
+{"site_name": "Cartorio de Teste", "state": "SP", "class": 3,
+ "wans": [{"device": "wan0", "name": "Fibra", "mode": "static", "address": "10.10.1.2/24", "gateway": "10.10.1.1"},
+          {"device": "wan1", "name": "Reserva", "mode": "dhcp"}],
+ "lan": {"device": "lan0", "address": "192.168.50.2/24"}, "sync": {"device": "sync0", "address": "172.31.0.1/30"},
+ "ha": {"enabled": true, "peer_lan": "192.168.50.3/24", "lan_vip": "192.168.50.1/24", "peer_sync": "172.31.0.2/30",
+        "wans": [{"peer_address": "10.10.1.3/24", "vip": "10.10.1.4/24"}]},
+ "dhcp": {"enabled": true, "start": "192.168.50.110", "end": "192.168.50.200"}, "filter": {"mode": "deny"},
+ "admin": {"username": "admin", "password": "senha-de-laboratorio"}}
+J
+lab push "$L" client "$ARGOS_LAB_DIR/id_lab" /root/id_lab
+lab push "$L" client "$ROOT/lab/all_client.py" /root/all_client.py
+
+# ---------- the internet: two providers, names, web, long downloads ----------
+isp 'cat >/root/isp.py' <<'P'
+import socket, struct, threading, time
+def hello(c, who): c.sendall((who[0] + "\n").encode())
+def stream(c, who):
+    n = 0
+    while True: c.sendall(struct.pack("!Q", n) + b"x" * 1016); n += 1; time.sleep(0.01)
+def flood(c, who):
+    while True: c.sendall(b"x" * 65536)
+def run(port, what):
+    def one(c, who):
+        try: what(c, who)
+        except OSError: pass
+        finally: c.close()
+    s = socket.create_server(("", port))
+    while True: threading.Thread(target=one, args=s.accept(), daemon=True).start()
+for port, what in ((80, hello), (443, hello), (8443, hello), (9000, stream), (9001, flood)):
+    threading.Thread(target=run, args=(port, what)).start()
+P
+isp 'for a in 1.1.1.1 8.8.8.8 9.9.9.9 203.0.113.80 203.0.113.81; do ip addr add $a/32 dev lo; done
+  systemd-run -q --unit=isp python3 /root/isp.py
+  systemd-run -q --unit=names dnsmasq -k --conf-file=/dev/null --no-resolv --no-hosts --port=53 --address=/#/203.0.113.80 --user=root \
+    --interface=wan1 --dhcp-range=10.10.2.50,10.10.2.60,255.255.255.0,1h --dhcp-option=3,10.10.2.1 --interface=wan0 --interface=lo --bind-dynamic
+  sleep 1; systemctl is-active isp names' >/dev/null; ok $? "provedores de teste no ar"
+
+# ---------- install ----------
+for n in fw1 fw2; do
+    lab push "$L" $n "$T/push/" /root/push/
+    lab ssh "$L" $n "ip route add default via 10.0.2.2 dev mgmt0; echo nameserver 10.0.2.3 >/etc/resolv.conf
+        apt-get update -q >/root/apt.log 2>&1; DEBIAN_FRONTEND=noninteractive apt-get install -yq --no-install-recommends wireguard-tools qrencode >>/root/apt.log 2>&1; command -v wg >/dev/null"; ok $? "$n: pacotes da VPN baixados"
+done
+wait_install() { fw "$1" 'for i in $(seq 200); do test -e /root/inst.rc && break; sleep 1; done; tail -12 /root/inst.log; exit $(cat /root/inst.rc)'; }
+start=$SECONDS
+lab ssh "$L" fw1 "systemd-run -q sh -c 'umask 077; bash /root/push/install.sh --source /root/push/argos.tar.gz --answers /root/push/answers.json >/root/inst.log 2>&1; echo \$? >/root/inst.rc'"
+wait_install 1 >"$T/out" 2>&1; r=$?; ok $r "instala o firewall 1 com as respostas"; [ $r = 0 ] || { cat "$T/out"; exit 1; }
+echo "MEASURED instalação do firewall 1: $((SECONDS - start)) s"
+code=$(lab ssh "$L" client 'python3 - <<P
+import json, ssl, urllib.request as u, http.cookiejar as c, time
+o = u.build_opener(u.HTTPSHandler(context=ssl._create_unverified_context()), u.HTTPCookieProcessor(c.CookieJar()))
+B, H = "https://192.168.50.1:8443", {"X-Argos": "1", "Content-Type": "application/json"}
+for _ in range(60):
+    try: o.open(u.Request(B + "/api/login", json.dumps(dict(username="admin", password="senha-de-laboratorio")).encode(), H), timeout=5); break
+    except OSError: time.sleep(1)
+d = json.load(o.open(B + "/api/ha/token")); print(d.get("token") or d["code"])
+P')
+lab ssh "$L" fw2 "systemd-run -q sh -c $(printf %q "python3 /root/push/drive.py '2|sync0|172.31.0.2/30||$code' 'cat /root/push/install.sh | bash -s -- --source /root/push/argos.tar.gz' >/root/inst.log 2>&1; echo \$? >/root/inst.rc")"
+wait_install 2 >"$T/out" 2>&1; r=$?; ok $r "o firewall 2 entra com o código"; [ $r = 0 ] || { cat "$T/out"; exit 1; }
+
+# ---------- use ----------
+phase role 1 master; phase role 2 backup
+phase api; phase filter; phase firewall
+isp 'timeout 4 python3 -c "import socket; print(socket.create_connection((\"10.10.1.4\", 8080), 3).recv(50))"' | grep -q "cliente viu 10.10.1.1"; ok $? "o redirecionamento funciona de fora, com o endereço real de quem chega"
+open=$(isp 'python3 - <<P
+import socket
+for a in "10.10.1.2", "10.10.1.3", "10.10.1.4":
+    for p in 22, 53, 80, 179, 443, 853, 1812, 3780, 5000, 5666, 8000, 8053, 8081, 8443, 9100:
+        try: socket.create_connection((a, p), 0.4).close(); print(a, p)
+        except OSError: pass
+P'); [ -z "$open" ]; ok $? "nada aberto do lado da internet $open"
+phase devices; phase more; phase state
+
+# ---------- failures, with one download running through all of them ----------
+lab ssh "$L" client 'systemd-run -q --unit=stream python3 /root/all_client.py stream'; sleep 3
+phase gap começo 2
+lab link "$L" fw1 wan0 off; phase link 10.10.2; lab link "$L" fw1 wan0 on; phase link 10.10.1; phase gap "link principal desligado e de volta" 90
+lab kill "$L" fw1; phase role 2 master; phase gap "firewall 1 desligado na força" 8
+phase link 10.10.1
+lab up "$L" fw1 >/dev/null; sleep 20; phase role 2 master; phase role 1 backup; phase gap "firewall 1 de volta" 5
+lab link "$L" fw1 sync0 off; sleep 15
+both=$(for n in 1 2; do fw $n "cat /run/argos/ha.state"; done | grep -c master); [ "$both" = 1 ]; ok $? "cabo SYNC cortado: só um ativo ($both)"
+phase gap "cabo SYNC cortado" 5; lab link "$L" fw1 sync0 on; sleep 5
+lab link "$L" fw2 wan0 off; lab link "$L" fw2 wan1 off; phase role 1 master; phase link 10.10.1; phase gap "os dois links do ativo caem" 30
+lab link "$L" fw2 wan0 on; lab link "$L" fw2 wan1 on
+fw 1 'systemctl kill -s KILL argos; nft list table inet argos | grep -q "hook forward"'; ok $? "serviço ARGOS morto: as regras ficam"
+phase gap "serviço ARGOS morto" 3; phase state
+
+echo "== $FAILS falha(s)"
+[ "$FAILS" = 0 ]
