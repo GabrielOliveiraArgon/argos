@@ -1,3 +1,4 @@
+import shutil
 import time
 
 import pytest
@@ -26,11 +27,26 @@ def test_router_is_the_virtual_address():
 @pytest.mark.parametrize("scope,text", [
     ({"range_end": "192.168.51.9"}, "não cabe"), ({"range_start": "192.168.50.201"}, "não cabe"),
     ({"reservations": [{"id": "r", "mac": "52:54:00:00:00:01", "address": "10.0.0.1"}]}, "fora das redes"),
+    ({"options": [{"code": 132, "kind": "number", "value": "4294967296"}]}, "grande demais"),
     ({"netmask": "255.0.255.0"}, "máscara")])
 def test_check_refuses(tmp_path, scope, text):
     f = tmp_path / "d"
     f.write_text(H.module.render(config(**scope), "a")[0].content)
     assert text in H.module.check({H.CONF: f})[0]
+
+
+def test_options_and_network_boot(tmp_path):
+    boot = {"boot_server": "192.168.50.9", "boot_file": "pxelinux.0"}
+    options = [{"code": 66, "value": "10.0.0.5"}, {"code": 42, "kind": "ip", "value": "10.0.0.5, 10.0.0.6"}, {"code": 26, "kind": "number", "value": "1400"}]
+    t = H.module.render(config(options=options, boot_file_uefi="uefi/x64.efi", **boot), "a")[0].content
+    assert 'dhcp-option=tag:s,66,"10.0.0.5"\ndhcp-option=tag:s,42,10.0.0.5,10.0.0.6\ndhcp-option=tag:s,26,1400\n' in t
+    assert "dhcp-match=set:boot-uefi,option:client-arch,7\n" in t
+    assert "dhcp-boot=tag:s,tag:!boot-uefi,pxelinux.0,,192.168.50.9\ndhcp-boot=tag:s,tag:boot-uefi,uefi/x64.efi,,192.168.50.9\n" in t
+    if shutil.which("dnsmasq"):
+        (tmp_path / "d").write_text(t)
+        assert H.module.check({H.CONF: tmp_path / "d"}) == []
+    one = H.module.render(config(**boot), "a")[0].content
+    assert "dhcp-boot=tag:s,pxelinux.0,,192.168.50.9\n" in one and "boot-uefi" not in one
 
 
 def test_leases(tmp_path, monkeypatch):

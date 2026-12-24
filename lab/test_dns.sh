@@ -48,6 +48,11 @@ server:
   local-data: ". 60 IN AAAA 2001:db8::80"
   local-zone: "forcesafesearch.google.com." redirect
   local-data: "forcesafesearch.google.com. 60 IN A 203.0.113.99"
+  local-zone: "interno.example.net." redirect
+  local-data: "interno.example.net. 60 IN A 192.168.77.7"
+  local-data: "interno.example.net. 60 IN AAAA fd00::7"
+  local-zone: "confiavel.example.net." redirect
+  local-data: "confiavel.example.net. 60 IN A 192.168.77.8"
   local-zone: "www.orgao.blocked.test." transparent
   local-data: "www.orgao.blocked.test. 60 IN CNAME cdn.ads.example.com."
   local-zone: "www.orgao.example.net." transparent
@@ -246,6 +251,40 @@ apply; daemon
 is "a standby node does not serve DHCP" "$(lab ssh "$N" fw1 "echo backup > /run/argos/role; sleep 3; systemctl is-active argos-dnsmasq")" "inactive"
 is "it starts when it becomes master" "$(lab ssh "$N" fw1 "echo master > /run/argos/role; sleep 4; systemctl is-active argos-dnsmasq")" "active"
 
+echo "--- inside addresses from outside, TXT, MX and SRV, DHCP options, pause"
+base ',"rebind_exceptions":["confiavel.example.net"]' ',"dhcp":[{"id":"lan","interface":"lan","range_start":"192.168.50.150","range_end":"192.168.50.160","router":"192.168.50.1","boot_server":"192.168.50.9","boot_file":"pxelinux.0","boot_file_uefi":"efi/x64.efi","options":[{"code":66,"value":"10.0.0.5"},{"code":42,"kind":"ip","value":"10.0.0.5,10.0.0.6"},{"code":26,"kind":"number","value":"1400"}]}]' |
+  sed 's/"records":\[/&{"id":"t","name":"cartorio.example.net","type":"TXT","value":"v=spf1 -all"},{"id":"m","name":"cartorio.example.net","type":"MX","value":"mail.example.net"},{"id":"s","name":"_sip._tcp.lan","type":"SRV","value":"servidor.lan","port":5060},{"id":"i","name":"apelido.lan","type":"CNAME","value":"x.interno.example.net"},/' | put
+apply; daemon; wait_for 's["dns"]["domains_blocked"]==3 and not s["dns"]["updating"] and s["dhcp"]["serving"]'
+asks <<EOF
+an outside name does not give an inside address | $D | interno.example.net | A | NOERROR
+nor in IPv6 | $D | interno.example.net | AAAA | NOERROR
+nor to the unfiltered group, from the cache | 192.168.50.9 | interno.example.net | A | NOERROR
+an exception does | $D | www.confiavel.example.net | A | NOERROR 192.168.77.8
+and again from the cache | $D | www.confiavel.example.net | A | NOERROR 192.168.77.8
+an own alias too | $D | apelido.lan | A | NOERROR x.interno.example.net. 192.168.77.7
+own TXT | $D | cartorio.example.net | TXT | NOERROR -all"
+own MX | $D | cartorio.example.net | MX | NOERROR mail.example.net.
+its address still comes from outside | $D | cartorio.example.net | A | NOERROR 203.0.113.80
+own SRV | $D | _sip._tcp.lan | SRV | NOERROR servidor.lan.
+EOF
+sleep 1; ROWS=$(lab ssh "$N" fw1 cat /tmp/rows)
+is "log: inside address dropped" "$(row interno.example.net $D) $(row www.confiavel.example.net $D)" "blocked/rebind/default/A* allowed//default/A"
+# SECONDS, as the panel or the other node writes it
+pause() { lab ssh "$N" fw1 "mkdir -p /var/lib/argos/shared; echo '{\"until\": '\$((\$(date +%s) + $1))'}' > /var/lib/argos/shared/dns_pause.json; sleep 5"; }
+boots() { # ARCH: what a machine that boots from the network gets
+  on client <<X
+printf 'option arch code 93 = unsigned integer 16;\nsend arch $1;\nrequest subnet-mask, routers, tftp-server-name, ntp-servers, interface-mtu, bootfile-name;\n' > /etc/dhcp/dhclient.conf
+$LEASE >/dev/null
+grep -oE '(filename|tftp-server-name|ntp-servers|interface-mtu) [^;]+' /var/lib/dhcp/dhclient.lab.leases | sort -u | tr '\n' ' '
+X
+}
+is "DHCP options, boot file for BIOS" "$(boots 0)" '*filename "pxelinux.0"*interface-mtu 1400*ntp-servers 10.0.0.5,10.0.0.6*tftp-server-name "10.0.0.5"*'
+is "boot file for UEFI" "$(boots 7)" '*filename "efi/x64.efi"*'
+BEFORE=$(ask $D ads.example.com); pause 15
+is "a pause opens blocked names" "$BEFORE $(ask $D ads.example.com) $(ask $D www.tiktok.com)" "NXDOMAIN NOERROR 203.0.113.80 NOERROR 203.0.113.80"
+lab ssh "$N" fw1 "sleep 16"
+is "and ends by itself" "$(ask $D ads.example.com)" "NXDOMAIN"
+
 echo "--- second stage"
 lab ssh "$N" fw1 "[ -f /etc/argos/tls.key ] || openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes -days 30 -keyout /etc/argos/tls.key -out /etc/argos/tls.crt -subj /CN=argos -addext subjectAltName=DNS:argos.lan 2>/dev/null; chmod 600 /etc/argos/tls.key"
 DAY=$(lab ssh "$N" fw1 "TZ=America/Sao_Paulo python3 -c 'import datetime;print(datetime.date.today().weekday())'")
@@ -291,6 +330,12 @@ is "restricted group: the address of an allowed name opens" "$(reach 192.168.50.
 is "restricted group: any other address stays closed" "$(reach 192.168.50.5 203.0.113.50)" "closed"
 is "the default group reaches it" "$(reach $D 203.0.113.50)" "open"
 is "lookup and connection at once, 50 times" "$(lab ssh "$N" client 'f=0; for i in $(seq 50); do a=$(dig +short -b 192.168.50.5 @192.168.50.2 n$i.gov.br | tail -1); curl -s -o /dev/null -m 4 --interface 192.168.50.5 http://$a/ads.txt || f=$((f+1)); done; echo $f')" "0"
+pause 600
+is "pause: the restricted group opens, addresses too" "$(ask 192.168.50.5 www.bing.com) $(reach 192.168.50.5 203.0.113.50)" "NOERROR 203.0.113.80 open"
+is "pause: danger names stay blocked" "$(ask 192.168.50.5 login.golpe.gov.br) $(ask 192.168.50.5 www.casino.example.org) $(ask $D golpe.gov.br)" "NXDOMAIN NXDOMAIN NXDOMAIN"
+is "pause: the kernel holds its end" "$(lab ssh "$N" fw1 "nft list set inet argos dns_paused")" "*ipv4 timeout*expires*ipv6 timeout*"
+pause -1
+is "resumed: closed again" "$(ask 192.168.50.5 www.bing.com) $(reach 192.168.50.5 203.0.113.50)" "NXDOMAIN closed"
 sleep 1; ROWS=$(lab ssh "$N" fw1 cat /tmp/rows)
 is "restricted group in the log, with its client" "$(row www.example.com 192.168.50.5) $(row www.google.com 192.168.50.5)" "blocked/not_allowed/balcao/A */safe_search/balcao/A"
 is "nothing in the log from the resolver itself" "$(grep -c '127\.0\.1\.' <<<"$ROWS")" "0"
