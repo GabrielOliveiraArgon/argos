@@ -112,7 +112,7 @@ async def daemon() -> None:
     store = Store(VAR / "argos.db")
     engine = Engine(load_modules(), store)
     ctx = Context(node=engine.node, get_config=engine.running_config, store=store)
-    optional = [p for p in map(load_part, ("argos.packages", "argos.updater")) if p]
+    optional = [p for p in map(load_part, ("argos.packages", "argos.updater", "argos.pfsense")) if p]
     app = create_app(engine, ctx, metrics=metrics, wizard=wizard, setup_cli=setup_cli, sync=sync, routers=optional,
                      web=Path(__file__).parent.parent / "web")
     web = Web(app, ensure_tls(engine.etc), store)
