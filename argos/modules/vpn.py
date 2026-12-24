@@ -412,7 +412,8 @@ def openvpn_profile(t, c):
 def qr_code(text):
     """SVG, or None without the tool. The text goes by stdin: arguments are visible to every process."""
     try:
-        return cmd("qrencode", "-t", "SVG", "--inline", "-o", "-", stdin=text)
+        # As a path: with one square for each dot, thin gaps show between them at some sizes and readers give up.
+        return cmd("qrencode", "-t", "SVG", "--svg-path", "--inline", "-o", "-", stdin=text)
     except (OSError, RuntimeError):
         return None
 
