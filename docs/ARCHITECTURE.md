@@ -51,7 +51,7 @@ loads the last ruleset before the network comes up, without waiting for the daem
 Each module file exposes `module = <instance>` implementing `contracts.Module`.
 
 ## Fixed facts the parts rely on
-- nftables: ARGOS owns `table inet argos` and `table inet argos_devices`, nothing else. Never `flush ruleset`.
+- nftables: ARGOS owns the tables `inet argos`, `inet argos_devices` and `inet argos_qos`, nothing else. Never `flush ruleset`.
   Replace the table atomically in one transaction. Sets named `alias_<id>`.
 - Log prefix: `argos:<rule id>:<allow|drop|reject> ` (default drop: `argos:default:drop `), sent to NFLOG group 5.
   core/logs.py reads group 5 through ulogd2 (JSON to a unix socket or file under /run/argos), so nothing floods the kernel log.

@@ -107,8 +107,8 @@ Based on the design in the project files (`controle-dispositivos/projeto.md`); t
   writes one verdict per device. On block or pause, also drop its connections (conntrack), both ways.
 - Group of a device: the DNS policy whose `clients` cover its address, most specific first. To move a device to a group the panel gives it a
   DHCP reservation and puts that address in the policy. An unknown address falls in "default".
-- Speed: qos owns the HTB classes. Device n (1-based index in cfg.devices.known, disabled ones included) has class minor 0x1000 + n, download on
-  the inside interfaces and upload on the WANs, with its effective limits; devices sets `meta priority` from that number. n fits: 5000 at most.
+- Speed: qos owns the HTB classes. Device n (1-based index in cfg.devices.known, disabled ones included) has class minor 0x1000 + n, with its effective
+  limits. devices sets `meta priority` for the download only; qos limits the upload itself. n fits: 5000 at most.
 - Usage: counters per MAC and address, added by difference; hour, day and month in the store, with the node in the key. Each node keeps its
   own detail and shares only the totals per device and period (`shared/usage-<node>.json`), so quotas survive a failover.
 - Sites per device come from the DNS query log, open connections from conntrack, live
@@ -118,9 +118,15 @@ Based on the design in the project files (`controle-dispositivos/projeto.md`); t
 - `argos.modules.devices.name_of(address) -> device id | None` for the other screens.
 - logs: DNS rows older than `sites_days` lose the client address, reports on or off. Audit events (configuration changes, sign-ins, reports
   opened) follow `system.audit_retention_days`, not `log_retention_days`, and a flood of other rows never pushes them out.
+- Whatever a person does (pause a device, install a package, capture traffic, open a report) is recorded with source "audit"; "config" and
+  "auth" at level "info" count as audit too. Automatic notices keep their own source.
 - Notices: device.new, device.mac_conflict, device.behind_router, device.quota_80, device.quota_reached, device.upload_anomaly.
 - Lessons already tested: `nft reset set` fails on 1.0.6; the TTL test only works in prerouting; reloading the table zeroes the counters, so
   read them first. Not tested yet: IPv6 traffic, failover, the input chain, kernel 6.1.
+
+## Bandwidth (qos)
+- Owns `table inet argos_qos`, the virtual ports `argosup` and `argosd<n>`, and clsact on the WANs and inside interfaces: no other module uses
+  clsact there. The upload ceiling reads the firewall's ct mark 0x100+n, so there are at most 255 gateways.
 
 ## Shared live state
 - `/var/lib/argos/shared/*.json`: live state that is not configuration and must survive a failover (pauses, usage totals). Written atomically,
@@ -130,6 +136,10 @@ Based on the design in the project files (`controle-dispositivos/projeto.md`); t
 ## Notary office rules (CNJ)
 - `system.office_class` (1, 2, 3 or not told) only changes advice. The wizard asks it, optional ("class"). The packages screen (ui2) recommends ids
   to every class, in block mode after a period of detection: the wizard installs no packages. No text of ARGOS claims compliance with any rule.
+- ids stays optional and off by default. The backports version may lack security fixes that newer ones have, and where it should come from is still
+  open: until that is settled, any text that recommends ids states this limit.
+- ids: suricata 7.0.10 comes from bookworm-backports (it is not in bookworm): the packages part enables that source pinned to suricata only,
+  when ids is installed. Rules are downloaded by each firewall, never kept in the repository.
 - ids: both modes are required. In block mode, if Suricata stops, traffic goes on and a warning shows (queue bypass).
 
 ## Monitoring (services)
