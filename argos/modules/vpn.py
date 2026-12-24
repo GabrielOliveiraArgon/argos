@@ -62,7 +62,8 @@ def cmd(*args, stdin=None, check=True):
 
 
 def ip_json(*args):
-    return json.loads(cmd("ip", "-j", *args, check=False) or "[]")
+    """Without the {} that ip leaves in place of what its filters took out."""
+    return [x for x in json.loads(cmd("ip", "-j", *args, check=False) or "[]") if x]
 
 
 def in_use(cfg):
@@ -894,7 +895,8 @@ class Vpn:
 
     async def _tick(self, ctx, now):
         role = ctx.state.get("ha_role")
-        if role != self.role or now >= self.settle_at:
+        settled = role != self.role or now >= self.settle_at
+        if settled:
             self.role, self.settle_at = role, now + SETTLE_S
             await asyncio.to_thread(self._settle)
         active = {k for k, g in ctx.state.get("gateways", {}).items() if g.get("active")}
@@ -902,6 +904,7 @@ class Vpn:
         self.gateways = active or self.gateways
         if moved and self.serving:
             await asyncio.to_thread(self._hurry)
+        return settled
 
     async def _tick_status(self, ctx, now):
         if not self.serving:
@@ -909,6 +912,7 @@ class Vpn:
         elif now >= self.look_at:
             self.look_at = now + STATUS_S
             await asyncio.to_thread(self._watch, ctx)
+            return True
 
     async def run(self, ctx):
         self.state = ctx.state
@@ -919,8 +923,8 @@ class Vpn:
                 try:
                     if self.cfg is None:
                         self.cfg = ctx.get_config()
-                    await step(ctx, time.monotonic())
-                    failing.pop(step, None)
+                    if await step(ctx, time.monotonic()):    # a round that only waited proves nothing
+                        failing.pop(step, None)
                 except Exception as e:
                     if failing.get(step) != str(e):          # once, not every round
                         failing[step] = str(e)

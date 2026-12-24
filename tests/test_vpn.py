@@ -280,6 +280,51 @@ def test_calls_again_when_the_internet_changes_link_and_tells_once(system, monke
     assert events == ["VPN monitor perdeu a conexão com o outro lado.", "VPN monitor conectada."]
 
 
+def rounds(m, ctx, n, monkeypatch):
+    """run() for n rounds of one second each, without waiting for them."""
+    clock = [100.0]
+
+    async def sleep(_):
+        clock[0] += 1
+        if clock[0] >= 100 + n:
+            raise asyncio.CancelledError
+    monkeypatch.setattr(vpn, "asyncio", SimpleNamespace(sleep=sleep, to_thread=asyncio.to_thread))
+    monkeypatch.setattr(vpn, "time", SimpleNamespace(monotonic=lambda: clock[0], time=time.time))
+    with pytest.raises(asyncio.CancelledError):
+        asyncio.run(m.run(ctx))
+
+
+def test_quiet_without_any_vpn(monkeypatch):
+    """The kernel does not filter by a type whose module is not loaded, and ip then prints {} for every other device."""
+    ran, events = [], []
+
+    def cmd(*args, stdin=None, check=True):
+        ran.append(" ".join(map(str, args)))
+        return "[{},{},{}]" if "link" in args else "[]" if args[0] == "ip" else ""
+    monkeypatch.setattr(vpn, "cmd", cmd)
+    monkeypatch.setattr(vpn, "ready", lambda package: False)
+    ctx = SimpleNamespace(state={"ha_role": "standalone"}, get_config=lambda: alone(packages=()),
+                          store=SimpleNamespace(event=lambda *a: events.append(a)))
+    m = vpn.Vpn()
+    rounds(m, ctx, 2, monkeypatch)
+    first = list(ran)
+    assert events == [] and all(c.startswith(("ip -j ", "systemctl list-units", "systemctl is-active")) for c in first), (events, first)     # only looks
+    rounds(m, ctx, 20, monkeypatch)
+    assert ran == first and events == [] and m.status() == {"serving": False, "tunnels": {}, "warnings": []}
+
+
+def test_the_same_failure_is_told_once(monkeypatch):
+    events = []
+    ctx = SimpleNamespace(state={"ha_role": "standalone"}, get_config=lambda: alone(oc=[OC]), store=SimpleNamespace(event=lambda *a: events.append(a[2])))
+    m = vpn.Vpn()
+
+    def broken():
+        raise RuntimeError("x")
+    m._settle = broken
+    rounds(m, ctx, 20, monkeypatch)
+    assert events == ["Falha na VPN: x"]
+
+
 # ---------- certificates and profiles ----------
 @pytest.fixture
 def pki():
@@ -503,7 +548,7 @@ def in_kernel():
     vpn.cmd, vpn.ready = cmd, lambda p: True
     sh("ip link set lo up; ip link add eth0 type dummy; ip link add eth1 type dummy; ip link add eth2 type dummy;"
        "ip addr add 198.51.100.20/24 dev eth0; ip addr add 203.0.113.2/29 dev eth1; ip addr add 10.0.0.2/24 dev eth2;"
-       "for d in eth0 eth1 eth2; do ip link set $d up; done")
+       "for d in eth0 eth1 eth2; do ip link set $d up; done; ip link add eth3 type dummy")      # eth3 stays down: a port without cable
     before = sh("ip rule; ip -6 rule; ip route; ip -br link")
     m, cfg = vpn.Vpn(), config(ov=(), oc=())
     m._ipsec = lambda tunnels: None
