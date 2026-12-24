@@ -14,6 +14,9 @@ finish() { [ -n "${KEEP:-}" ] || lab down "$LAB"; exit $failed; }
 trap 'failed=1; finish' INT TERM
 lab up "$LAB" fw1 fw2 client isp || { failed=1; finish; }
 P1=2804:14c:aa00:: P2=2804:14c:bb00::
+# VirtualBox's own network announces itself as an IPv6 router on mgmt0, and leads nowhere.
+for v in fw1 fw2 client isp; do on $v 'd=/etc/systemd/network/10-netplan-mgmt0.network.d; mkdir -p $d; printf "[Network]\nIPv6AcceptRA=no\n" > $d/ra.conf
+  networkctl reload; for i in $(seq 40); do ip -6 route show default | grep -q mgmt0 || exit 0; ip -6 route del default dev mgmt0; sleep .25; done; exit 1'; check "$v: no router from the lab itself" $?; done
 for v in fw1 fw2 isp; do on $v 'mkdir -p /opt/argos-test'; lab push "$LAB" $v argos/ /opt/argos-test/argos/; done
 lab push "$LAB" isp tests/provider6.py /root/provider6.py
 for v in fw1 fw2; do
@@ -84,7 +87,7 @@ on fw1 'echo master > /run/role'
 until_ok 20 fw1 "ip -6 addr show dev lan0 | grep -q '${P1}1/64'"; check "active node holds the inside address" $?
 on fw1 "ip -6 route show type unreachable | grep -q '^unreachable $P1/56' && nft list set inet argos pd6_wan0 | grep -q '$P1/56'"; check "unused part of the prefix is unreachable, firewall knows the prefix" $?
 on fw1 'ip -6 route show default | grep -q "via fe80::1 dev wan0 proto 241" && ! ip -6 route show default | grep -q "proto ra"'; check "default route belongs to wan, none from networkd in the main table" $?
-until_ok 20 client "ip -6 addr show dev lan0 | grep -q $P1 && ip -6 route show default | grep -q lan0"; check "client got address and router" $?
+until_ok 20 client "ip -6 addr show dev lan0 | grep -q ${P1%::}: && ip -6 route show default | grep -q lan0"; check "client got address and router" $?
 w=$(seen); [[ "$w" == ${P1%::}:* ]]; check "client leaves with its own address ($w)" $?
 
 echo "== link lost"
@@ -97,7 +100,7 @@ g=$(gap /root/g1); w=$(seen); [[ "$w" == ${P1%::}:* ]]; check "client leaves wit
 echo "== provider changes the prefix"
 on isp "sed -i 's|$P1|$P2|' /root/p0.json"
 until_ok 50 fw1 "ip -6 addr show dev lan0 | grep -q '${P2}1/64' && ! ip -6 addr show dev lan0 | grep -q '${P1}1/64'"; check "inside address follows at the next renewal" $?
-until_ok 10 client "ip -6 addr show dev lan0 | grep -A1 $P1 | grep -q deprecated && ip -6 addr show dev lan0 | grep -q $P2"; check "client: old address deprecated, new one in use" $?
+until_ok 10 client "ip -6 addr show dev lan0 | grep ${P1%::}: | grep -q deprecated && ip -6 addr show dev lan0 | grep ${P2%::}: | grep -qv deprecated"; check "client: old address deprecated, new one in use" $?
 w=$(seen); [[ "$w" == ${P2%::}:* ]]; check "new connections use the new prefix ($w)" $?
 
 echo "== the pair"
