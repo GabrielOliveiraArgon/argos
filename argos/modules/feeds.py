@@ -21,7 +21,7 @@ import tempfile
 import threading
 import time
 from pathlib import Path
-from typing import Any, Dict, Iterable, Iterator, List, Tuple
+from typing import Any, Collection, Dict, Iterable, Iterator, List, Set, Tuple
 
 import httpx
 
@@ -207,6 +207,7 @@ class FeedsModule:
         self.lock = threading.Lock()                 # apply() and the background work both write the sets
         self.stop = threading.Event()
         self.aliases: List[Alias] = []
+        self.asked: Set[str] = set()                 # alias ids to fetch now, until it is done
         self.done: Dict[str, Any] = {}               # alias id -> what its loaded content was built from
         self.count: Dict[str, int] = {}              # alias id -> ranges loaded
         self.failed: Dict[str, Tuple[float, str]] = {}   # alias id -> (when, why) its content was not loaded
@@ -281,11 +282,18 @@ class FeedsModule:
                 write(cache(source), (parse_countries if countries else parse_list)(lines))
             return r.headers.get("etag", "")
 
-    def refresh(self, cfg: Config) -> List[Tuple[str, str]]:
-        """Fetch what is due. A failure keeps the last good copy. Returns [(alias name, new error)]."""
+    def update(self, alias_id: str) -> None:
+        """Fetch the sources of one alias now. Returns at once: status() says "updating" until it is over."""
+        if alias_id not in {a.id for a in self.aliases}:
+            raise ValueError("lista de endereços não encontrada ou desativada")
+        self.asked.add(alias_id)
+
+    def refresh(self, cfg: Config, now_ids: Collection[str] = ()) -> List[Tuple[str, str]]:
+        """Fetch what is due, and all of now_ids. A failure keeps the last good copy. Returns [(alias name, new error)]."""
         old, news = load_state(), []
         state = {k: dict(s) for k, s in old.items()}
         due: Dict[str, Tuple[str, int, List[str]]] = {}
+        forced = {s for a in fed(cfg) if a.id in now_ids for s in sources(a)}
         for a in fed(cfg):
             for source, url in sources(a).items():
                 _, hours, names = due.get(source, (url, a.update_hours, []))
@@ -300,7 +308,7 @@ class FeedsModule:
             have = cache(source).exists()
             wait = (RETRY_S if have else FIRST_RETRY_S) if s["error"] else hours * 3600 if have else 0
             # "0 <=": a clock that was ahead must not put off the next download for months.
-            if 0 <= now - s["tried"] < wait:
+            if source not in forced and 0 <= now - s["tried"] < wait:
                 continue
             s["tried"] = now
             try:
@@ -319,12 +327,18 @@ class FeedsModule:
         return news
 
     def _follow(self, ctx: Context) -> List[Tuple[str, str]]:
-        news = self.refresh(ctx.get_config())
-        with self.lock:
-            before = dict(self.failed)
-            # Read again: the configuration may have changed during a long download.
-            self._sync(ctx.get_config())
-            return news + [(i, why) for i, (_, why) in self.failed.items() if before.get(i, (0, ""))[1] != why]
+        asked = set(self.asked)
+        try:
+            news = self.refresh(ctx.get_config(), asked)
+            with self.lock:
+                before = dict(self.failed)
+                for i in asked:                      # asked by hand: do not wait to load it again either
+                    self.failed.pop(i, None)
+                # Read again: the configuration may have changed during a long download.
+                self._sync(ctx.get_config())
+                return news + [(i, why) for i, (_, why) in self.failed.items() if before.get(i, (0, ""))[1] != why]
+        finally:
+            self.asked -= asked
 
     async def run(self, ctx: Context) -> None:
         self.stop.clear()
@@ -344,14 +358,14 @@ class FeedsModule:
             self.stop.set()                          # ends a download still running in its thread
 
     def status(self) -> Dict[str, Any]:
-        """{"lists": [{id, entries, updated, error}], "warnings"}. updated: the oldest of its sources, None if one is missing."""
+        """{"lists": [{id, entries, updated, error, updating}], "warnings"}. updated: the oldest of its sources, None if one is missing."""
         state, lists, warnings = load_state(), [], []
         for a in list(self.aliases):
             used = [state.get(s, {}) for s in sources(a)]
             updated = min((s.get("updated") or 0 for s in used), default=0) or None
             error = self.failed.get(a.id, (0, None))[1] or next((s["error"] for s in used if s.get("error")), None)
             entries, name = self.count.get(a.id, 0), a.description or a.id
-            lists.append({"id": a.id, "entries": entries, "updated": updated, "error": error})
+            lists.append({"id": a.id, "entries": entries, "updated": updated, "error": error, "updating": a.id in self.asked})
             if error:
                 warnings.append(f"Lista de endereços {name} com falha: {error}." + (" Vale a última cópia boa." if entries else ""))
             if not entries:

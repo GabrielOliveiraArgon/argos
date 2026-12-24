@@ -233,6 +233,26 @@ def test_removed_disabled_and_unloaded(m, web, monkeypatch):
     assert not list(feeds.DIR.glob("*.txt"))
 
 
+def test_update_now(m, web):
+    c = cfg(url(web.url), url(web.url + "?2", id="dois"))
+    ctx = types.SimpleNamespace(get_config=lambda: c)
+    with pytest.raises(ValueError, match="não encontrada"):
+        m.update("lista")                            # nothing applied yet
+    m._follow(ctx)
+    assert len(web.asked) == 2
+    web.body = b"198.51.100.9\n"
+    m.update("lista")
+    assert {x["id"]: x["updating"] for x in m.status()["lists"]} == {"lista": True, "dois": False}
+    assert len(web.asked) == 2                       # the call itself downloads nothing
+    m._follow(ctx)
+    assert len(web.asked) == 3 and "198.51.100.9" in out("lista") and "198.51.100.1 " in out("dois")
+    assert not any(x["updating"] for x in m.status()["lists"])
+    web.code = 500
+    m.update("lista")
+    m._follow(ctx)
+    assert "198.51.100.9" in out("lista") and m.asked == set()
+
+
 def test_run_follows_the_configuration_and_ends_on_cancel(m, web):
     import asyncio
     events, current = [], [cfg(url(web.url))]
