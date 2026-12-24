@@ -1,5 +1,7 @@
 # ARGOS architecture
 
+Details settled while building are in INTERFACES.md; where the two differ, INTERFACES.md wins.
+
 A firewall, DNS filter and high-availability gateway for Debian 12, driven by a web
 interface on one port (8443 by default). Clean-room: features of pfSense, AdGuard Home
 and Pi-hole, none of their code, text, lists of theirs, icons or look.
