@@ -128,6 +128,8 @@ def test_client_addresses_stay_when_another_leaves():
     server = Config(vpn=dict(openvpn=[dict(OV, clients=[dict(id=f"c{n}", certificate=pem()) for n in range(120)])])).vpn.openvpn[0]
     every = vpn.client_addresses(server)
     assert len(set(every.values())) == 120 and not {"10.98.0.0", "10.98.0.1", "10.98.0.255"} & set(every.values())
+    fixed = server.copy(update={"clients": [server.clients[1].copy(update={"address": every["c0"]}), server.clients[0]]})
+    assert vpn.client_addresses(fixed)["c1"] == every["c0"] != vpn.client_addresses(fixed)["c0"]
     del server.clients[-1]
     assert vpn.client_addresses(server) == {k: v for k, v in every.items() if k != "c119"}
 
@@ -137,6 +139,15 @@ def test_openvpn_link():
     assert "remote vpn.example.org 5005" in text and "route-nopull" in text and "\nmark " not in text and "comp-lzo" not in text
     old = files(alone(oc=[dict(OC, gateway="g1", legacy_lzo=True, protocol="tcp")]))["oc_monitor.conf"]
     assert f"\nmark {0x102}\n" in old and "allow-compression asym\ncomp-lzo\n" in old and "proto tcp-client" in old
+
+
+def test_openvpn_link_with_extra_key_and_login():
+    out = files(alone(oc=[dict(OC, tls_auth=STATIC, username="cartorio", password="se nha#1")]))
+    text = out["oc_monitor.conf"]
+    assert "key-direction 1\n" in text and f"<tls-auth>\n{STATIC.strip()}\n</tls-auth>" in text and "nha#1" not in text
+    assert out["oc_monitor.login"] == "cartorio\nse nha#1\n"
+    assert "key-direction" not in files(alone(oc=[dict(OC, tls_auth=STATIC, tls_auth_direction=None)]))["oc_monitor.conf"]
+    assert "<tls-crypt>" in files(alone(oc=[dict(OC, tls_crypt=STATIC)]))["oc_monitor.conf"]
 
 
 def test_ipsec_files():
@@ -226,7 +237,7 @@ def test_only_the_changed_tunnel_restarts_and_a_failure_is_not_repeated(system):
     assert not [c for c in system.take() if "systemctl" in c]
     system.fail = ("restart argos-openvpn@oc_monitor",)
     with pytest.raises(RuntimeError):
-        m.apply(cfg, "a", [f"{vpn.OUT}/oc_monitor.conf"])
+        m.apply(cfg, "a", [f"{vpn.OUT}/oc_monitor.login"])
     assert [c for c in system.take() if "systemctl" in c] == ["systemctl restart argos-openvpn@oc_monitor.service"]
     m._settle()                                              # systemd keeps trying by itself
     assert not [c for c in system.take() if "systemctl" in c]
@@ -446,10 +457,8 @@ def in_openvpn(tmp):
             p.terminate(); p.wait()
         # The firewall as a client, of a server that pushes a route.
         running[0].terminate(); running[0].wait()
-        text = (root / "ov_pessoas.conf").read_text()
-        (root / "ov_pessoas.conf").write_text(text.split("<tls-crypt>")[0])    # a link has no tls-crypt key in the model
         start("", root / "ov_pessoas.conf")
-        write(alone(oc=[dict(OC, server="192.0.2.1", port=1194, ca_cert=a["ca_cert"], cert=ana[0], key=ana[1], gateway="g0")]))
+        write(alone(oc=[dict(OC, server="192.0.2.1", port=1194, ca_cert=a["ca_cert"], cert=ana[0], key=ana[1], gateway="g0", tls_crypt=a["tls_crypt"], username="u", password="p")]))
         start(there, root / "oc_monitor.conf")
         assert until(lambda: ",CONNECTED,SUCCESS," in vpn.ask_openvpn("oc_monitor", "state")), Path(root / "oc_monitor.conf.log").read_text()
         assert until(lambda: f"{address}/24" in sh(there + "ip addr show dev oc_monitor"))

@@ -107,14 +107,17 @@ def fingerprint(pem):
 
 
 def client_addresses(server):
-    """{client id: address}. Starts from a hash of the id, so removing one client does not move the
-    others: firewall rules and reports refer to these addresses.
-    shortcut: a client that collided with a removed one does move; a field in the model would fix it."""
+    """{client id: address}. Without a fixed one it starts from a hash of the id, so removing a client
+    seldom moves the others: firewall rules and reports refer to these addresses."""
     net = ipaddress.ip_network(server.network)
-    hosts, used, out = net.num_addresses - 3, set(), {}     # not the network, the server or the broadcast
+    hosts = net.num_addresses - 3                # not the network, the server or the broadcast
+    out = {c.id: c.address for c in server.clients if c.address}
+    used = {int(ipaddress.ip_address(a)) - int(net[2]) for a in out.values()}
     if len(server.clients) > hosts:
         raise ValueError(f"VPN {server.id}: a rede {net} só tem lugar para {hosts} dispositivos.")
     for c in server.clients:
+        if c.address:
+            continue
         n = zlib.crc32(c.id.encode()) % hosts
         while n in used:
             n = (n + 1) % hosts
@@ -222,8 +225,15 @@ def _link(cfg, t):
                 "data-ciphers-fallback AES-256-CBC"]
     else:
         out.append(f"data-ciphers {MODERN}")
-    out += _inline(cert=t.cert, key=t.key, ca=t.ca_cert)
-    return File(f"{OUT}/{dev}.conf", "\n".join(out) + "\n", 0o600)
+    files = []
+    if t.username:
+        files = [File(f"{OUT}/{dev}.login", f"{t.username}\n{t.password}\n", 0o600)]
+        out += [f"auth-user-pass {OUT}/{dev}.login", "auth-retry nointeract"]
+    if t.tls_auth and t.tls_auth_direction is not None:
+        out.append(f"key-direction {t.tls_auth_direction}")
+    extra = {k: v for k, v in (("tls_auth", t.tls_auth), ("tls_crypt", t.tls_crypt)) if v}
+    out += _inline(cert=t.cert, key=t.key, ca=t.ca_cert, **extra)
+    return [File(f"{OUT}/{dev}.conf", "\n".join(out) + "\n", 0o600), *files]
 
 
 STRONGSWAN = """# Written by ARGOS. Seen by charon as /etc/strongswan.conf.
@@ -466,7 +476,8 @@ class Vpn:
         _verify_routes(cfg)
         for t in servers:
             out += _server(cfg, t)
-        out += [_link(cfg, t) for t in links]
+        for t in links:
+            out += _link(cfg, t)
         if ipsec:
             out += [File(str(CHARON_CONF), STRONGSWAN, 0o600), File(str(SWANCTL), _swanctl(cfg, node, ipsec), 0o600)]
         return out
@@ -599,9 +610,9 @@ class Vpn:
         for dev in running - set(tunnels):
             cmd("systemctl", "stop", UNIT.format(dev))
         for dev in tunnels:
-            conf = f"{OUT}/{dev}.conf"
-            if dev not in running or conf in self.dirty:
-                self.dirty.discard(conf)         # first: if it fails systemd keeps trying, we must not restart it every round
+            changed = self.dirty & {f"{OUT}/{dev}.conf", f"{OUT}/{dev}.login"}
+            if dev not in running or changed:
+                self.dirty -= changed            # first: if it fails systemd keeps trying, we must not restart it every round
                 cmd("systemctl", "restart", UNIT.format(dev))
 
     def _ipsec(self, tunnels):
