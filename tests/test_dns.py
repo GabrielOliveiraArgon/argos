@@ -1,0 +1,169 @@
+"""The compiled filters are checked against View.verdict through a small model of unbound's tag matching.
+lab/test_dns.sh proves the same against the real unbound."""
+import re
+
+import httpx
+import pytest
+
+from argos import lists
+from argos.model import Config, norm_domain
+from argos.modules import dns as D
+
+
+@pytest.fixture(autouse=True)
+def tmp_lists(tmp_path, monkeypatch):
+    monkeypatch.setattr(lists, "DIR", tmp_path)
+
+
+def config(**dns):
+    return Config(interfaces=[{"id": "lan", "device": "eth2", "role": "lan", "mode": "static",
+                               "addresses": {"a": ["203.0.113.2/24"]}}], dns=dns)
+
+
+def put(id_, *names):
+    lists.write(lists.DIR / f"{id_}.txt", (n + "\n" for n in sorted(names)))
+
+
+BL = [{"id": "ads", "name": "Ads", "url": "https://x.example/a"}, {"id": "bad", "name": "Bad", "url": "https://x.example/b"}]
+DNS = dict(
+    blocklists=BL,
+    policies=[
+        {"id": "default", "name": "Todos", "blocklists": ["ads"], "blocked_domains": ["blocked.com", "google.net"],
+         "allowed_domains": ["ok.tracker.com"], "blocked_services": ["tiktok"]},
+        {"id": "strict", "name": "Balcao", "clients": ["192.168.50.0/25"], "blocklists": ["ads", "bad"], "safe_search": True,
+         "blocked_domains": ["duckduckgo.com"], "allowed_domains": ["blocked.com"]},
+        {"id": "free", "name": "TI", "clients": ["192.168.50.9"], "filtering": False, "blocklists": ["ads"], "safe_search": True},
+        {"id": "safe", "name": "Safe", "clients": ["192.168.60.0/24"], "safe_search": True}],
+    records=[{"id": "r1", "name": "srv.tracker.com", "value": "192.168.50.7"},
+             {"id": "r2", "name": "alias.lan", "type": "CNAME", "value": "srv.tracker.com"},
+             {"id": "r3", "name": "out.lan", "type": "CNAME", "value": "example.org"}])
+
+
+def build(cfg):
+    view = D.View(cfg.dns)
+    lines, index = D.compile_filters(cfg, view)
+    lists.write(D.lists.DIR / "index", (f"{d}\t{','.join(index[d])}\n" for d in sorted(index)))
+    view.index = lists.Index(lists.DIR / "index")
+    return view, "".join(lines)
+
+
+def unbound(conf, records):
+    """What unbound does with the file: the closest zone sharing a tag, first tag in definition order."""
+    order = re.search(r'define-tag: "(.*)"', conf).group(1).split()
+    zones = {n: t.split() for n, t in re.findall(r'local-zone-tag: "(.*)\." "(.*)"', conf)}
+    tags = {n: t.split() for n, t in re.findall(r'access-control-tag: (\S+) "(.*)"', conf)}
+    acts = {(n, t): a for n, t, a in re.findall(r"access-control-tag-action: (\S+) (\S+) (\S+)", conf)}
+    nets = re.findall(r"access-control: (\S+) allow", conf)
+
+    def ask(name, client):
+        import ipaddress
+        ip = ipaddress.ip_address(client)
+        net = max((n for n in map(ipaddress.ip_network, nets) if ip in n), key=lambda n: n.prefixlen, default=None)
+        if net is None:
+            return "refused"
+        for s in D.suffixes(name):
+            if s in records:
+                return "record"
+            hit = [t for t in order if t in zones.get(s, []) and t in tags.get(str(net), [])]
+            if hit:
+                return acts[str(net), hit[0]]
+        return "resolve"
+    return ask
+
+
+def test_compiled_filters_agree_with_verdict():
+    put("ads", "ads.com", "x.ads.com", "tracker.com", "ok.tracker.com", "deep.ok.tracker.com")
+    put("bad", "bad.com", "ads.com", "www.google.com")
+    cfg = config(**DNS)
+    view, conf = build(cfg)
+    ask = unbound(conf, view.records)
+    names = ["ads.com", "x.ads.com", "y.x.ads.com", "tracker.com", "t.tracker.com", "ok.tracker.com", "deep.ok.tracker.com",
+             "srv.tracker.com", "blocked.com", "www.blocked.com", "notblocked.com", "com", "bad.com", "a.bad.com", "example.org",
+             "www.google.com", "www.google.com.br", "google.com", "duckduckgo.com", "www.duckduckgo.com", "www.tiktok.com",
+             "dns.google", "use-application-dns.net", "alias.lan", "www.youtube.com", "www.google.net"]
+    kinds = {"always_nxdomain": "blocked", "always_transparent": "allowed", "redirect": "allowed", "resolve": "allowed", "record": "allowed"}
+    for client in ("192.168.50.200", "192.168.50.5", "192.168.50.9", "192.168.60.4", "203.0.113.50"):
+        for n in names:
+            real, (status, reason, _) = ask(n, client), view.verdict(n, client)
+            assert kinds[real] == status, (client, n, real, status, reason)
+            assert (real == "redirect") == (reason == "safe_search"), (client, n, real, reason)
+    assert ask("ads.com", "198.51.100.1") == "refused"
+    assert view.verdict("x.ads.com", "192.168.50.200") == ("blocked", "list:ads", "default")
+    assert view.verdict("www.tiktok.com", "192.168.50.200")[1] == "service:tiktok"
+    assert view.verdict("blocked.com", "192.168.50.5") == ("allowed", "allowed", "strict")
+    assert view.verdict("ads.com", "192.168.50.9") == ("allowed", "", "free")
+    assert view.verdict("www.duckduckgo.com", "192.168.50.5")[:2] == ("blocked", "rule")
+    assert '"x.ads.com."' not in conf                # covered by its parent
+
+
+def test_render_upstreams_and_records():
+    def text(**k):
+        return D.module.render(config(**k), "a")[0].content
+    t = text(**DNS)
+    assert "forward-addr: 1.1.1.1@853#cloudflare-dns.com" in t and "forward-tls-upstream: yes" in t
+    assert 'local-data: "alias.lan. 300 IN A 192.168.50.7"' in t
+    assert 'local-zone: "out.lan." redirect\nlocal-data: "out.lan. 300 IN CNAME example.org."' in t
+    assert "forward-addr: 1.1.1.1@53\n" in text(upstream_mode="forward")
+    assert "forward-zone" not in text(upstream_mode="recursive")
+    assert "trust-anchor" not in text(dnssec=False)
+
+
+def test_check_needs_tls_name(tmp_path):
+    f = tmp_path / "u"
+    f.write_text(D.module.render(config(upstreams=["1.1.1.1"]), "a")[0].content)
+    assert "nome TLS" in D.module.check({D.CONF: f})[0]
+    f.write_text(D.module.render(config(upstreams=[], upstream_mode="forward"), "a")[0].content)
+    assert "ao menos um" in D.module.check({D.CONF: f})[0]
+
+
+def test_parse_formats_and_rubbish():
+    got = lists.parse(["# c", "! c", "[Adblock]", "0.0.0.0 a.com b.com # x", "192.168.0.9 real.com", "||c.com^", "||d.com^$important",
+                       "||e.com^$third-party", "||f.com/path", "@@||b.com^", "*.g.com", ".h.com", "i.com", "com", "0.0.0.0", "bad_\".com",
+                       "x.com##.ad", "J.COM", "<html>", "0.0.0.0 0.0.0.0", "ação.com.br", 'k.com" include: "/etc/shadow'])
+    assert got == sorted(["a.com", "c.com", "d.com", "g.com", "h.com", "i.com", "j.com", norm_domain("ação.com.br")])
+
+
+def test_index_finds_every_name():
+    names = sorted({f"d{i * 7919 % 5000}.example{i % 13}.com" for i in range(3000)} | {"a.com", "a.com.br"})
+    lists.write(lists.DIR / "index", (f"{n}\tl{len(n)}\n" for n in names))
+    ix = lists.Index(lists.DIR / "index")
+    assert all(ix.get(n) == [f"l{len(n)}"] for n in names)
+    assert ix.get("a.co") == ix.get("zzz.com") == ix.get("0.com") == []
+
+
+def test_update_keeps_the_old_copy_on_failure(monkeypatch):
+    cfg = config(blocklists=BL[:1])
+    answers = [(["a.com"], "e1"), httpx.ConnectError("x"), (None, "e1")]
+
+    def fake(url, etag):
+        a = answers.pop(0)
+        if isinstance(a, Exception):
+            raise a
+        return a
+    monkeypatch.setattr(lists, "_download", fake)
+    assert lists.update(cfg.dns) == (True, [])
+    assert lists.update(cfg.dns) == (False, [])      # not due
+    changed, errors = lists.update(cfg.dns, force=True)
+    assert not changed and errors[0][0] == "Ads" and list(lists.read("ads")) == ["a.com"]
+    assert lists.update(cfg.dns, force=True) == (False, []) and lists.state()["ads"]["error"] is None
+    lists.update(config().dns)
+    assert list(lists.read("ads")) == [] and lists.state() == {}
+
+
+def test_log_line():
+    m = D.DnsModule()
+    m.view, _ = build(config(**DNS))
+    line = "[1700000000] unbound[1:0] reply: 192.168.50.200 {} A IN {} 0.012300 {} 56"
+    assert m.row(line.format("www.Blocked.com.", "NXDOMAIN", 1))["status"] == "blocked"
+    r = m.row(line.format("ok.com.", "NOERROR", 0))
+    assert (r["status"], r["ms"], r["client"], r["qtype"]) == ("allowed", 12.3, "192.168.50.200", "A")
+    assert m.row(line.format("ok.com.", "NOERROR", 1))["status"] == "cached"
+    assert m.row(line.format("ok.com.", "SERVFAIL", 0))["reason"] == "servfail"
+    assert m.row("[1] unbound[1:0] info: start of service") is None
+
+
+def test_services_data():
+    ids = [s["id"] for s in D.module.services()]
+    assert len(ids) == len(set(ids)) > 50
+    names = [d for s in lists.data("services") for d in s["domains"]] + lists.data("encrypted_dns")["domains"]
+    assert all(norm_domain(n) == n and "." in n for n in names)
