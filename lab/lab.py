@@ -192,7 +192,7 @@ def free_mb():
     return next(int(l.split()[1]) for l in open("/proc/meminfo") if l.startswith("MemAvailable")) // 1024
 
 
-def turn(name, *cmd, wait=3600, limit=1200):
+def turn(name, *cmd, wait=10800, limit=1200):
     """One lab at a time on this machine. The turn ends when COMMAND ends, or after 20 minutes."""
     lab_index(name)
     lock = open(LAB / "turn.lock", "a+")
