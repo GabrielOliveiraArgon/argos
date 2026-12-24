@@ -1,0 +1,15 @@
+[Unit]
+Description=ARGOS: nobreak USB (%i)
+ConditionPathExists=/etc/argos/rendered/nut/ups.conf
+StartLimitIntervalSec=0
+
+[Service]
+Type=forking
+Environment=NUT_CONFPATH=/etc/argos/rendered/nut
+ExecStart=/lib/nut/%i -a ups
+# Tries again while the cable is not plugged in.
+Restart=always
+RestartSec=15
+ProtectSystem=full
+ProtectHome=yes
+PrivateTmp=yes

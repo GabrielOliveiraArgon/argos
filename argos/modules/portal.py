@@ -1,0 +1,427 @@
+"""Guest portal: who is on a guest network reaches nothing until the page is accepted, and then only the internet.
+
+The kernel holds the sessions in a table of its own, `inet argos_portal`: they end on time even when this daemon stops.
+That table only takes away. What a guest may do on the internet is still up to the firewall's rules.
+The page is served by argos.portal_app, a program without privileges; it asks this module through a unix socket.
+
+A guest is a MAC address, so its IPv6 addresses come and go freely. A MAC can be forged, which is why no session,
+and no device that skips the portal, ever opens the way to the inside or to the panel.
+"""
+import asyncio
+import ipaddress
+import json
+import logging
+import math
+import re
+import secrets
+import shutil
+import subprocess
+import threading
+import time
+from collections import deque
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+from typing import Any, Deque, Dict, Iterable, List, Optional
+
+from ..contracts import RENDERED, RUN, VAR, Context, File
+from ..model import Config, Interface, locked_policies
+
+log = logging.getLogger("argos.portal")
+PATH, PAGE = str(RENDERED / "portal.nft"), str(RENDERED / "portal.json")
+TABLE = ("inet", "argos_portal")
+STATE = VAR / "shared" / "portal.json"          # {"sessions": {mac: ...}, "vouchers": {id: ...}}, copied to the other node by ha
+SOCKET = RUN / "portal.sock"
+UNIT, GROUP = "argos-portal.service", "www-data"
+PORT = 8081
+TICK_S = 2
+MAX_SESSIONS, MAX_VOUCHERS = 3000, 3000         # keeps the shared file under its 1 MB
+MAX_MINUTES = 43200
+ALPHABET = "ABCDEFGHJKMNPQRSTUVWXYZ23456789"    # nothing that looks like something else on paper
+CODE = re.compile(rf"[{ALPHABET}]{{8}}")
+MAC = re.compile(r"([0-9a-f]{2}:){5}[0-9a-f]{2}")
+TRY_S, TRIES, TRIES_ALL = 600, 10, 3000         # attempts of one device, and of all of them: a MAC is easy to change
+
+
+def _nft(*args: str, text: Optional[str] = None) -> subprocess.CompletedProcess:
+    return subprocess.run(["nft", *args], input=text, capture_output=True, text=True, timeout=30)
+
+
+def _systemctl(*args: str) -> subprocess.CompletedProcess:
+    return subprocess.run(["systemctl", *args], capture_output=True, text=True, timeout=60)
+
+
+def _set(items: Iterable[Any]) -> str:
+    return "{ " + ", ".join(map(str, items)) + " }"
+
+
+def _names(interfaces: List[Interface]) -> str:
+    return _set(f'"{i.l3_device}"' for i in interfaces)
+
+
+def guests(cfg: Config) -> List[Interface]:
+    """The networks behind the portal. Empty: the portal is off."""
+    return [i for i in cfg.by_role("lan", "opt") if i.id in cfg.portal.interfaces] if cfg.has("portal") else []
+
+
+# ---------- nftables ----------
+def ruleset(cfg: Config) -> str:
+    near, wan = guests(cfg), cfg.by_role("wan")
+    reject = ["meta l4proto tcp reject with tcp reset", "reject with icmpx admin-prohibited"]
+    dns = [53] + [p.port for p in locked_policies(cfg.dns)]
+    rules: Dict[str, List[str]] = {
+        "catch": [f"iifname != {_names(near)} accept", "ether saddr @free accept", "ether saddr @guests accept"],
+        # Only answers pass by themselves: when a session ends, its open connections stop too.
+        "cross": [f"iifname != {_names(near)} accept", "ct direction reply accept",
+                  *([f"oifname {_names(wan)} ether saddr @{s} accept" for s in ("free", "guests")] if wan else []), *reject],
+        "arrive": [f"iifname != {_names(near)} accept",
+                   "meta l4proto 112 accept",           # the other node; the firewall checks who sends it
+                   "ct direction reply accept", "meta l4proto { icmp, ipv6-icmp } accept", "udp dport 67 accept",
+                   f"meta l4proto {{ tcp, udp }} th dport {_set(dns)} accept",
+                   f"tcp dport {PORT} ct state new add @knocks {{ ether saddr limit rate over 10/second burst 60 packets }} drop",
+                   f"tcp dport {PORT} ct state new limit rate over 300/second burst 600 packets drop",
+                   f"tcp dport {PORT} accept", *reject],
+    }
+    for i in near:
+        for version, key in ((4, "ip"), (6, "ip6")):
+            # The virtual address, so that the page survives a node switch.
+            vip = next((a for a in (ipaddress.ip_interface(v.address).ip for v in cfg.vips_on(i.id)) if a.version == version), None)
+            to = f"dnat {key} to {f'[{vip}]' if version == 6 else vip}:{PORT}" if vip else f"redirect to :{PORT}"
+            rules["catch"].append(f'iifname "{i.l3_device}" meta nfproto ipv{version} tcp dport 80 {to}')
+    hooks = {"catch": "nat hook prerouting priority dstnat - 5", "cross": "filter hook forward priority filter - 5",
+             "arrive": "filter hook input priority filter - 5"}
+    free = sorted(set(cfg.portal.allowed_macs))
+    # The table is never deleted here, so a reload keeps the sessions. The price: a set whose type or flags change in a
+    # later version needs a new name.
+    return "\n".join([
+        "#!/usr/sbin/nft -f", "# Generated by ARGOS. Changes here are lost.", "table inet argos_portal {",
+        "\tset guests { type ether_addr; flags timeout; }", "\tset free { type ether_addr; }",
+        "\tset knocks { type ether_addr; flags dynamic,timeout; timeout 1m; size 16384; }",
+        *(f"\tchain {c} {{ type {hook}; policy accept; }}" for c, hook in hooks.items()), "}",
+        "flush table inet argos_portal",                # the rules only
+        *(f"add rule inet argos_portal {c} {r}" for c, rs in rules.items() for r in rs),
+        "flush set inet argos_portal free",
+        *([f"add element inet argos_portal free {_set(free)}"] if free else []), ""])
+
+
+def _sessions(sessions: Dict[str, dict], now: float) -> str:
+    """Commands that make the kernel hold exactly these sessions."""
+    items = [f"{mac} timeout {math.ceil(s['end'] - now)}s" for mac, s in sorted(sessions.items()) if s["end"] > now]
+    return "\n".join(["flush set inet argos_portal guests",
+                      *([f"add element inet argos_portal guests {_set(items)}"] if items else []), ""])
+
+
+# ---------- state ----------
+def _clean(doc: Any) -> Dict[str, Dict[str, dict]]:
+    """Written by us or by the other node, and it ends up in nft commands: keep only what has the right shape."""
+    def number(x):
+        return isinstance(x, (int, float)) and not isinstance(x, bool) and math.isfinite(x) and 0 <= x < 1e11
+
+    def part(name):
+        found = doc.get(name) if isinstance(doc, dict) else None
+        return found.items() if isinstance(found, dict) else ()
+    sessions = {m: s for m, s in part("sessions") if MAC.fullmatch(m) and isinstance(s, dict) and number(s.get("end"))
+                and number(s.get("start"))}
+    vouchers = {i: v for i, v in part("vouchers") if isinstance(v, dict) and isinstance(v.get("code"), str)
+                and CODE.fullmatch(v["code"]) and all(number(v.get(k)) for k in ("minutes", "until"))}
+    return {"sessions": sessions, "vouchers": vouchers}
+
+
+def _read() -> Dict[str, Dict[str, dict]]:
+    try:
+        return _clean(json.loads(STATE.read_text()))
+    except (OSError, ValueError):
+        return _clean(None)
+
+
+def _stamp() -> Optional[tuple]:
+    try:
+        s = STATE.stat()
+    except OSError:
+        return None
+    return s.st_ino, s.st_mtime_ns, s.st_size
+
+
+# ---------- module ----------
+class PortalModule:
+    name = "portal"
+
+    def __init__(self) -> None:
+        self.lock = threading.RLock()                   # apply, the loop, the page and the API come from different threads
+        self.cfg: Optional[Config] = None
+        self.ctx: Optional[Context] = None
+        self.loaded: Any = False                        # stamp of the state file the kernel holds; False: unknown
+        self.serving: Optional[bool] = None
+        self.tries: Dict[str, Deque[float]] = {}
+        self.all_tries: Deque[float] = deque(maxlen=TRIES_ALL)
+
+    # ----- contract -----
+    def render(self, cfg: Config, node: str) -> List[File]:
+        near = guests(cfg)
+        if not near:
+            return []
+        web = set(cfg.system.web_interfaces) or {i.id for i in cfg.by_role("lan", "sync")}
+        for i in near:
+            if i.id in web:
+                raise ValueError(f"portal de visitantes: a rede {i.id} também abre o painel do ARGOS. Use uma rede só de visitantes, "
+                                 "ou tire essa rede das que acessam o painel")
+        page = {"title": cfg.portal.title, "terms": cfg.portal.terms, "method": cfg.portal.method}
+        return [File(PATH, ruleset(cfg)), File(PAGE, json.dumps(page), 0o644)]
+
+    def check(self, staged: Dict[str, Path]) -> List[str]:
+        if PATH not in staged:
+            return []
+        r = _nft("-c", "-f", str(staged[PATH]))
+        return [f"Regras do portal recusadas pelo nftables: {r.stderr.strip()[:500]}"] if r.returncode else []
+
+    def apply(self, cfg: Config, node: str, changed: List[str]) -> None:
+        with self.lock:
+            self.cfg = cfg
+            if not guests(cfg):
+                self._remove()
+            elif PATH in changed or not self._table():
+                r = _nft("-f", PATH)
+                if r.returncode:
+                    raise RuntimeError(f"nftables não carregou as regras do portal: {r.stderr.strip()[:500]}")
+                self.loaded = False
+                self._load()
+
+    def unload(self) -> None:
+        with self.lock:
+            self._remove()
+            self.cfg = None
+
+    def _remove(self) -> None:
+        _systemctl("stop", UNIT)
+        self.serving, self.loaded = False, False
+        if self._table():
+            r = _nft("delete", "table", *TABLE)
+            if r.returncode:
+                raise RuntimeError(f"nftables não removeu as regras do portal: {r.stderr.strip()[:500]}")
+
+    @staticmethod
+    def _table() -> bool:
+        return _nft("list", "set", *TABLE, "free").returncode == 0
+
+    def status(self) -> Dict[str, Any]:
+        on = bool(self.cfg and guests(self.cfg))
+        warnings = ["A página do portal de visitantes não está no ar: ninguém novo consegue entrar na rede de visitantes."] \
+            if on and self._active() and self.serving is False else []
+        return {"active": on, "warnings": warnings}
+
+    async def run(self, ctx: Context) -> None:
+        self.ctx = ctx
+        # Threads of its own: a crowd at the page must not hold up the other modules.
+        pool, loop, failed = ThreadPoolExecutor(2, "portal"), asyncio.get_running_loop(), False
+        waiting = asyncio.Semaphore(64)
+
+        async def client(reader, writer):
+            try:
+                async with waiting:
+                    ask = json.loads(await asyncio.wait_for(reader.readline(), 5))
+                    answer = await loop.run_in_executor(pool, self.answer, ask)
+                writer.write(json.dumps(answer).encode() + b"\n")
+                await asyncio.wait_for(writer.drain(), 5)
+            except (OSError, ValueError, asyncio.TimeoutError):
+                pass
+            except Exception:
+                log.exception("portal page")
+            finally:
+                writer.close()
+
+        SOCKET.unlink(missing_ok=True)
+        server = await asyncio.start_unix_server(client, str(SOCKET), limit=2048)
+        try:
+            shutil.chown(SOCKET, "root", GROUP)
+            SOCKET.chmod(0o660)
+            while True:
+                try:
+                    await loop.run_in_executor(pool, self.tick)
+                    failed = False
+                except Exception as e:
+                    log.exception("portal")
+                    if not failed:
+                        ctx.store.event("error", "portal", f"Falha no portal de visitantes: {e}")
+                    failed = True
+                await asyncio.sleep(TICK_S)
+        finally:
+            server.close()
+            pool.shutdown(wait=False)
+
+    # ----- the loop -----
+    def _active(self) -> bool:
+        return bool(self.ctx) and self.ctx.state.get("ha_role") in ("standalone", "master")
+
+    def tick(self) -> None:
+        """The page follows the HA role. The backup keeps the sessions loaded, so that a switch cuts nobody."""
+        with self.lock:
+            if self.cfg is None or not guests(self.cfg):
+                return                                  # apply() has stopped everything
+            want = self._active()
+            running = _systemctl("is-active", "--quiet", UNIT).returncode == 0
+            if want and not running:
+                self.serving = False
+                r = _systemctl("restart", UNIT)
+                if r.returncode:
+                    raise RuntimeError(f"a página não iniciou: {r.stderr.strip()[:300]}")
+            elif running and not want:
+                _systemctl("stop", UNIT)
+            self.serving = want
+            if want:
+                self._prune(time.time())
+            if self.loaded != _stamp():
+                self._load()
+
+    def _load(self) -> None:
+        if not (self.cfg and guests(self.cfg)):
+            return                                      # codes can be created before the portal is turned on
+        stamp = _stamp()
+        r = _nft("-f", "-", text=_sessions(_read()["sessions"], time.time()))
+        if r.returncode:
+            raise RuntimeError(f"nftables não carregou as sessões do portal: {r.stderr.strip()[:500]}")
+        self.loaded = stamp
+
+    def _prune(self, now: float) -> None:
+        doc = _read()
+        keep = {"sessions": {m: s for m, s in doc["sessions"].items() if s["end"] > now},
+                "vouchers": {i: v for i, v in doc["vouchers"].items() if v["until"] > now}}
+        if keep != doc:
+            self._save(keep)
+        self.tries = {k: t for k, t in self.tries.items() if t[-1] > now - TRY_S}
+
+    def _save(self, doc: Dict[str, Any]) -> None:
+        from ..engine import write_atomic
+        write_atomic(STATE, json.dumps(doc, separators=(",", ":")).encode(), 0o600)
+        self._load()
+
+    # ----- the page -----
+    def answer(self, ask: Any) -> Dict[str, Any]:
+        """For argos.portal_app, which faces strangers: nothing it says is trusted, and it learns only about the asker."""
+        try:
+            address = ipaddress.ip_address(str(ask["address"]).partition("%")[0])
+            code = re.sub(r"[\s-]", "", str(ask.get("code", "")))[:20].upper()
+            entering = ask["op"] == "enter"
+        except (KeyError, TypeError, ValueError, AttributeError):
+            return {"error": "invalid"}
+        with self.lock:
+            if self.cfg is None or not guests(self.cfg) or not self._active():
+                return {"error": "unavailable"}
+            mac, now = self._mac(address), time.time()
+            if not mac:
+                return {"error": "unavailable"}
+            if mac in self.cfg.portal.allowed_macs:
+                return {"open": True, "left": None}
+            session = _read()["sessions"].get(mac)
+            if session and session["end"] > now:
+                return {"open": True, "left": math.ceil((session["end"] - now) / 60)}
+            return self._enter(mac, str(address), code, now) if entering else {"open": False}
+
+    def _mac(self, address) -> Optional[str]:
+        """The kernel has just talked to this neighbour, so it knows. Two answers count as none."""
+        out = subprocess.run(["ip", "-j", "neigh", "show", "to", str(address)], capture_output=True, timeout=5, check=True).stdout
+        devices = {i.l3_device for i in guests(self.cfg)}
+        found = {n["lladdr"].lower() for n in json.loads(out or b"[]") if n.get("dev") in devices and "lladdr" in n}
+        mac = found.pop() if len(found) == 1 else ""
+        return mac if MAC.fullmatch(mac) else None
+
+    def _enter(self, mac: str, address: str, code: str, now: float) -> Dict[str, Any]:
+        mine = self.tries.setdefault(mac, deque(maxlen=TRIES))
+        if any(len(t) == t.maxlen and t[0] > now - TRY_S for t in (mine, self.all_tries)):
+            return {"error": "slow_down"}
+        mine.append(now)
+        self.all_tries.append(now)
+        doc = _read()
+        if len(doc["sessions"]) >= MAX_SESSIONS:
+            return {"error": "full"}
+        minutes, voucher = self.cfg.portal.session_minutes, None
+        if self.cfg.portal.method == "voucher":
+            voucher = next((i for i, v in doc["vouchers"].items() if v["code"] == code), None)
+            v = doc["vouchers"].get(voucher, {})
+            if not voucher or v["until"] <= now or v.get("mac", mac) != mac:
+                return {"error": "bad_code"}
+            if "mac" not in v:                              # first use: from now on it lasts as long as the session
+                v.update(mac=mac, until=now + v["minutes"] * 60)
+            minutes = (v["until"] - now) / 60
+        end = now + minutes * 60
+        doc["sessions"][mac] = {"start": now, "end": end, "address": address, "voucher": voucher}
+        self._save(doc)
+        self.tries.pop(mac, None)
+        self.ctx.store.event("info", "portal", f"Visitante conectado: {address}, MAC {mac}",
+                             {"mac": mac, "address": address, "voucher": voucher, "until": end})
+        return {"open": True, "left": math.ceil(minutes)}
+
+    # ----- for the API -----
+    def router(self, engine, ctx: Context):
+        from fastapi import APIRouter, Body, Depends, HTTPException
+        from ..auth import require_admin
+        self.ctx = ctx
+        r = APIRouter()
+
+        def writable() -> None:
+            if not self._active():
+                raise HTTPException(409, "faça isso no firewall principal")
+
+        @r.get("")
+        def overview():
+            doc, now = _read(), time.time()
+            sessions = [{"mac": m, **{k: s.get(k) for k in ("address", "start", "end", "voucher")}}
+                        for m, s in doc["sessions"].items() if s["end"] > now]
+            alive = [v for v in doc["vouchers"].values() if v["until"] > now]
+            used = sum("mac" in v for v in alive)
+            return {**self.status(), "serving": bool(self.serving), "sessions": sorted(sessions, key=lambda s: -s["start"]),
+                    "vouchers": {"free": len(alive) - used, "used": used}}
+
+        @r.delete("/sessions/{mac}")
+        def disconnect(mac: str, user: str = Depends(require_admin)):
+            """Its code, if any, dies with it."""
+            with self.lock:
+                writable()
+                doc = _read()
+                session = doc["sessions"].pop(mac.lower(), None)
+                if not session:
+                    raise HTTPException(404, "visitante não encontrado")
+                doc["vouchers"].pop(session.get("voucher"), None)
+                self._save(doc)
+            ctx.store.event("info", "audit", f"{user} desconectou o visitante {mac.lower()}", {"user": user, "mac": mac.lower()})
+            return {"ok": True}
+
+        @r.get("/vouchers", dependencies=[Depends(require_admin)])
+        def vouchers():
+            now = time.time()
+            return {"vouchers": [{"id": i, "code": f"{v['code'][:4]}-{v['code'][4:]}", "minutes": v["minutes"], "until": v["until"],
+                                  "mac": v.get("mac")} for i, v in _read()["vouchers"].items() if v["until"] > now]}
+
+        @r.post("/vouchers")
+        def create(count: int = Body(..., ge=1, le=200), minutes: Optional[int] = Body(None, ge=5, le=MAX_MINUTES),
+                   days: int = Body(30, ge=1, le=365), user: str = Depends(require_admin)):
+            """minutes: how long each lasts after its first use. days: how long an unused one waits."""
+            with self.lock:
+                writable()
+                doc = _read()
+                if len(doc["vouchers"]) + count > MAX_VOUCHERS:
+                    raise HTTPException(409, f"há códigos demais guardados, o limite é {MAX_VOUCHERS}: apague os que não vai usar")
+                minutes = minutes or (self.cfg or ctx.get_config()).portal.session_minutes
+                until, ids = time.time() + days * 86400, []
+                for _ in range(count):
+                    ids.append(secrets.token_hex(6))
+                    doc["vouchers"][ids[-1]] = {"code": "".join(secrets.choice(ALPHABET) for _ in range(8)), "minutes": minutes, "until": until}
+                self._save(doc)
+            ctx.store.event("info", "audit", f"{user} criou {count} código(s) de visitante", {"user": user, "count": count, "minutes": minutes})
+            return {"vouchers": [v for v in vouchers()["vouchers"] if v["id"] in ids]}
+
+        @r.delete("/vouchers/{id_}")
+        def revoke(id_: str, user: str = Depends(require_admin)):
+            """Disconnects who is using it."""
+            with self.lock:
+                writable()
+                doc = _read()
+                if not doc["vouchers"].pop(id_, None):
+                    raise HTTPException(404, "código não encontrado")
+                doc["sessions"] = {m: s for m, s in doc["sessions"].items() if s.get("voucher") != id_}
+                self._save(doc)
+            ctx.store.event("info", "audit", f"{user} apagou um código de visitante", {"user": user, "voucher": id_})
+            return {"ok": True}
+
+        return r
+
+
+module = PortalModule()

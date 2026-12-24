@@ -1,0 +1,401 @@
+"""Addresses, VLANs, bridges, bonds, DHCP and PPPoE on the WAN links, static routes, IPv6 announcements.
+
+systemd-networkd and pppd do the work, so the links come up at boot without the daemon.
+Interfaces in mode "unmanaged" stay with Debian.
+"""
+import asyncio
+import ipaddress
+import json
+import re
+import socket
+import struct
+import subprocess
+import time
+from pathlib import Path
+
+from ..contracts import RENDERED, File
+from ..model import Config
+
+OUT = RENDERED / "network"
+ROUTES = RENDERED / "static-routes.json"
+PPP = RENDERED / "ppp"
+PPP_UNIT = "argos-pppoe@{}.service"
+WANTS = Path("/etc/systemd/system/multi-user.target.wants")
+NETWORKD = Path("/etc/systemd/network")
+DROPIN = Path("/etc/systemd/networkd.conf.d/argos.conf")
+IFUPDOWN = Path("/etc/default/networking")
+PREFIX = "05-argos-"                # sorts before netplan's 10-*, so ours wins
+PROTO = "240"                       # marks our static routes in the kernel
+# The gateway module owns rules and default routes: networkd must not clean them up.
+DROPIN_TEXT = "[Network]\nManageForeignRoutes=no\nManageForeignRoutingPolicyRules=no\n"
+
+
+def cmd(*args, check=True):
+    """Run a tool; a failure carries the tool's own message."""
+    r = subprocess.run([str(a) for a in args], capture_output=True, text=True, timeout=30)
+    if check and r.returncode:
+        raise RuntimeError(f"{' '.join(map(str, args))}: {(r.stderr or r.stdout).strip()}")
+    return r.stdout
+
+
+def managed(cfg):
+    return [i for i in cfg.interfaces if i.enabled and i.mode != "unmanaged"]
+
+
+def owned(cfg):
+    """Every card ARGOS configures, ports of bridges and bonds included."""
+    return {d for i in managed(cfg) for d in (i.device, *i.members)}
+
+
+def _netdev(iface):
+    """Virtual devices to create; None for a physical card."""
+    if iface.vlan_parent:
+        return f"[NetDev]\nName={iface.device}\nKind=vlan\n\n[VLAN]\nId={iface.vlan_id}\n"
+    if iface.kind == "bridge":               # spanning tree: a wrong cable must not take the office down
+        return f"[NetDev]\nName={iface.device}\nKind=bridge\n\n[Bridge]\nSTP=yes\nForwardDelaySec=2\n"
+    if iface.kind == "bond":                 # active-backup is the mode that works with any switch
+        return f"[NetDev]\nName={iface.device}\nKind=bond\n\n[Bond]\nMode=active-backup\nMIIMonitorSec=100ms\n"
+    return None
+
+
+def _pppoe(iface):
+    mtu = min(iface.mtu or 1492, 1492)
+    return "\n".join([
+        "plugin rp-pppoe.so", f"nic-{iface.device}", f"ifname {iface.l3_device}",
+        f'user "{iface.pppoe_user}"', f'password "{iface.pppoe_password}"', "hide-password",
+        "noauth", "noipdefault", "nodefaultroute", "noipv6", "persist", "maxfail 0", "holdoff 5",
+        "lcp-echo-interval 5", "lcp-echo-failure 3", f"mtu {mtu}", f"mru {mtu}"]) + "\n"
+
+
+def _network(iface, node, vlans):
+    out = ["[Match]", f"Name={iface.device}", "", "[Link]", "RequiredForOnline=no"]
+    if iface.mtu:
+        out.append(f"MTUBytes={iface.mtu}")
+    # KeepConfiguration=static: do not remove the virtual IPs keepalived put here.
+    out += ["", "[Network]", "IPv6AcceptRA=no", "KeepConfiguration=static"]
+    out += [f"VLAN={v}" for v in vlans]
+    if iface.mode == "static":
+        # Services bind to these addresses, so they stay when the cable is out.
+        out.append("ConfigureWithoutCarrier=yes")
+        out += [f"Address={a}" for a in iface.addresses.get(node, [])]
+    elif iface.mode == "pppoe":              # the address lives on the PPP device
+        out.append("LinkLocalAddressing=no")
+    else:
+        out += ["DHCP=ipv4", "", "[DHCPv4]", "ClientIdentifier=mac", "UseRoutes=no", "UseDNS=no",
+                "UseNTP=no", "UseHostname=no", "UseDomains=no", "UseMTU=no"]
+    return "\n".join(out) + "\n"
+
+
+def _ifup_unit(dev):
+    return cmd("systemd-escape", "--template=ifup@.service", dev).strip()
+
+
+def ra_packet(networks, dns, lifetime):
+    """Router Advertisement: we are a router for `lifetime` seconds, the prefixes, the DNS server."""
+    out = struct.pack("!BBHBBHII", 134, 0, 0, 64, 0, lifetime, 0, 0)   # the kernel fills in the checksum
+    for n in networks:
+        out += struct.pack("!BBBBIII", 3, 4, n.prefixlen, 0xc0, 86400, 14400, 0) + n.network_address.packed
+    if dns:
+        out += struct.pack("!BBHI", 25, 3, 0, max(lifetime, 0)) + dns.packed
+    return out
+
+
+def announced(cfg, node):
+    """device -> (networks, dns) for the interfaces that announce IPv6. Clients only use /64 networks."""
+    out = {}
+    for i in managed(cfg):
+        own = [ipaddress.ip_interface(a) for a in i.addresses.get(node, [])]
+        vips = [ipaddress.ip_interface(v.address) for v in cfg.vips_on(i.id)]
+        usable = [a for a in vips + own if a.version == 6 and a.network.prefixlen == 64 and not a.is_link_local]
+        if i.ipv6_ra and usable:
+            out[i.device] = (sorted({a.network for a in usable}), usable[0].ip)
+    return out
+
+
+class Announcer:
+    """Sends Router Advertisements from the node in charge, so clients never pick the standby."""
+    EVERY_S, LIFETIME_S = 60, 1800
+    FIRST, FIRST_EVERY_S = 6, 5              # a new bridge drops what is sent in its first seconds
+
+    def __init__(self):
+        self.socks = {}
+        self.sent = {}
+
+    def step(self, wanted, now):
+        for dev in set(self.socks) - set(wanted):    # role lost or setting removed: stop being a router
+            self._send(dev, ([], None), 0)
+            self.socks.pop(dev).close()
+        for dev, what in wanted.items():
+            try:
+                asked = self._solicited(dev)
+            except OSError:
+                if dev in self.socks:
+                    self.socks.pop(dev).close()
+                continue                             # the card may appear later
+            known, last, count = self.sent.get(dev, (None, 0.0, 0))
+            count = count if known == what else 0
+            every = self.FIRST_EVERY_S if count < self.FIRST else self.EVERY_S
+            if known != what or now - last >= every or (asked and now - last >= 3):
+                self._send(dev, what, self.LIFETIME_S)
+                self.sent[dev] = (what, now, count + 1)
+
+    def _solicited(self, dev):
+        """Open the socket if needed; true when a client asked for a router."""
+        if dev not in self.socks:
+            s = socket.socket(socket.AF_INET6, socket.SOCK_RAW | socket.SOCK_NONBLOCK, socket.IPPROTO_ICMPV6)
+            try:
+                index = socket.if_nametoindex(dev)
+                s.setsockopt(socket.SOL_SOCKET, socket.SO_BINDTODEVICE, dev.encode())
+                s.setsockopt(socket.IPPROTO_IPV6, socket.IPV6_MULTICAST_IF, index)
+                s.setsockopt(socket.IPPROTO_IPV6, socket.IPV6_MULTICAST_HOPS, 255)
+                s.setsockopt(socket.IPPROTO_IPV6, socket.IPV6_MULTICAST_LOOP, 0)
+                s.setsockopt(socket.IPPROTO_IPV6, socket.IPV6_JOIN_GROUP,
+                             socket.inet_pton(socket.AF_INET6, "ff02::2") + struct.pack("@I", index))
+            except OSError:
+                s.close()
+                raise
+            self.socks[dev] = s
+            self.sent.pop(dev, None)
+        asked = False
+        try:
+            while True:
+                asked |= self.socks[dev].recv(2048)[:1] == b"\x85"
+        except BlockingIOError:
+            return asked
+
+    def _send(self, dev, what, lifetime):
+        try:
+            self.socks[dev].sendto(ra_packet(*what, lifetime), ("ff02::1", 0))
+        except OSError:                              # no carrier or no link-local address yet: next round
+            pass
+
+    def close(self):
+        for s in self.socks.values():                # a daemon restart is not a reason to drop the router
+            s.close()
+
+
+def _addresses(text):
+    return {l[8:] for l in text.splitlines() if l.startswith("Address=")}
+
+
+class Network:
+    name = "network"
+
+    def __init__(self):
+        self.cfg = None
+        self.warnings = []
+
+    def render(self, cfg, node):
+        files, vlans = {}, {}
+        for i in managed(cfg):
+            if i.vlan_parent:
+                vlans.setdefault(i.vlan_parent, []).append(i.device)
+            if _netdev(i):
+                files[f"{i.device}.netdev"] = _netdev(i)
+            for m in i.members:
+                files[f"{m}.network"] = (f"[Match]\nName={m}\n\n[Link]\nRequiredForOnline=no\n\n[Network]\n"
+                                         f"LinkLocalAddressing=no\n{i.kind.capitalize()}={i.device}\n")
+        for i in managed(cfg):
+            files[f"{i.device}.network"] = _network(i, node, vlans.get(i.device, []))
+        for parent in set(vlans) - {i.device for i in cfg.interfaces}:   # a trunk with no address of its own
+            files[f"{parent}.network"] = (f"[Match]\nName={parent}\n\n[Link]\nRequiredForOnline=no\n\n[Network]\n"
+                                          "KeepConfiguration=yes\nLinkLocalAddressing=no\nIPv6AcceptRA=no\n"
+                                          + "".join(f"VLAN={v}\n" for v in vlans[parent]))
+        routes = [[r.network, r.via] for r in cfg.static_routes if r.enabled]
+        return ([File(str(OUT / (PREFIX + n)), t) for n, t in sorted(files.items())]
+                + [File(str(PPP / f"{i.id}.conf"), _pppoe(i), 0o600) for i in managed(cfg) if i.mode == "pppoe"]
+                + [File(str(ROUTES), json.dumps(routes, indent=1) + "\n")])
+
+    def check(self, staged):
+        errors, carried, netdevs = [], set(), []
+        for real, path in staged.items():
+            name = Path(real).name
+            if name.endswith(".netdev") and "Kind=vlan" in Path(path).read_text():
+                netdevs.append(name[len(PREFIX):-len(".netdev")])
+            elif name.endswith(".network"):
+                carried |= set(re.findall(r"^VLAN=(.+)$", Path(path).read_text(), re.M))
+        for v in netdevs:
+            if v not in carried:
+                errors.append(f"VLAN {v}: a interface pai precisa ter modo definido no ARGOS (estático, DHCP ou PPPoE).")
+        if any(Path(real).parent == PPP for real in staged):
+            if subprocess.run(["modprobe", "-n", "-q", "pppoe"]).returncode:
+                errors.append("PPPoE: o kernel deste servidor não tem suporte. Instale o pacote linux-image-amd64, "
+                              "remova o linux-image-cloud-amd64 e reinicie.")
+            if not Path("/usr/sbin/pppd").exists():
+                errors.append("PPPoE: instale o pacote ppp.")
+        for real, path in staged.items():
+            if real == str(ROUTES):
+                for net, via in json.loads(Path(path).read_text()):
+                    if (":" in net) != (":" in via):
+                        errors.append(f"Rota {net}: o próximo salto {via} é de outra versão de IP.")
+        return errors
+
+    def apply(self, cfg, node, changed):
+        self.cfg = cfg
+        want = {Path(f.path).name: f.content for f in self.render(cfg, node) if Path(f.path).parent == OUT}
+        old = {p.name: p.read_text() for p in NETWORKD.glob(PREFIX + "*")}
+        if want != old:
+            self._load(owned(cfg), want, old)
+        # Reverse path filter in loose mode: with two links, replies may use another route.
+        Path("/proc/sys/net/ipv4/conf/all/rp_filter").write_text("2")
+        self._sessions({i.id for i in managed(cfg) if i.mode == "pppoe"}, changed)
+        self._wait(cfg, node)
+        self._routes(cfg)
+
+    def unload(self):
+        """Undo apply(): the cards go back to whoever configured them before."""
+        self._sessions(set(), [])
+        self._routes(Config(), strict=False)
+        old = {p.name: p.read_text() for p in NETWORKD.glob(PREFIX + "*")}
+        if old:
+            self._load(set(), {}, old)
+        DROPIN.unlink(missing_ok=True)
+        self.cfg = None
+
+    def _load(self, devices, want, old):
+        for name, text in old.items():       # networkd neither changes nor removes a device it created
+            if name.endswith(".netdev") and want.get(name) != text:
+                cmd("ip", "link", "del", name[len(PREFIX):-len(".netdev")], check=False)
+        released = self._ifupdown(devices)
+        NETWORKD.mkdir(parents=True, exist_ok=True)
+        for name in set(old) - set(want):
+            (NETWORKD / name).unlink()
+        for name, text in want.items():
+            (NETWORKD / name).write_text(text)
+            (NETWORKD / name).chmod(0o644)   # networkd does not run as root
+        fresh = not DROPIN.exists() or DROPIN.read_text() != DROPIN_TEXT
+        if fresh:
+            DROPIN.parent.mkdir(parents=True, exist_ok=True)
+            DROPIN.write_text(DROPIN_TEXT)
+        if subprocess.run(["systemctl", "is-enabled", "-q", "systemd-networkd"]).returncode:
+            cmd("systemctl", "enable", "systemd-networkd")
+            # It would hold the boot for two minutes when a WAN cable is out.
+            cmd("systemctl", "disable", "systemd-networkd-wait-online.service", check=False)
+        if fresh or subprocess.run(["systemctl", "is-active", "-q", "systemd-networkd"]).returncode:
+            cmd("systemctl", "restart", "systemd-networkd")
+        else:
+            cmd("networkctl", "reload")
+        for name, text in old.items():       # KeepConfiguration also keeps our own previous addresses
+            for a in _addresses(text) - _addresses(want.get(name, "")):
+                cmd("ip", "addr", "del", a, "dev", name[len(PREFIX):-len(".network")], check=False)
+        for dev in released:
+            cmd("ip", "addr", "flush", "dev", dev, "scope", "global", check=False)
+            cmd("ifup", dev, check=False)
+
+    def _ifupdown(self, devices):
+        """Take the devices from Debian's ifupdown; return the ones it gets back."""
+        if not Path("/sbin/ifup").exists():
+            return set()
+        text = IFUPDOWN.read_text() if IFUPDOWN.exists() else ""
+        block = re.compile(r'^# ARGOS\nEXCLUDE_INTERFACES="(.*)"\n', re.M)
+        m = block.search(text)
+        before = set(m.group(1).split()) if m else set()
+        text = block.sub("", text)
+        if devices:
+            text += ("" if not text or text.endswith("\n") else "\n") + f'# ARGOS\nEXCLUDE_INTERFACES="{" ".join(sorted(devices))}"\n'
+        IFUPDOWN.write_text(text)
+        state = Path("/run/network/ifstate")
+        up = {l.split("=")[0] for l in state.read_text().splitlines()} if state.exists() else set()
+        for dev in devices - before:
+            # The setting above covers "auto"; "allow-hotplug" cards come up through a unit that ignores it.
+            cmd("systemctl", "mask", _ifup_unit(dev))
+            if dev in up:
+                cmd("ifdown", dev, check=False)      # stops its dhclient too
+        for dev in before - devices:
+            cmd("systemctl", "unmask", _ifup_unit(dev))
+        return before - devices
+
+    def _sessions(self, want, changed):
+        """One pppd per PPPoE link. It keeps redialing by itself, so do not wait for the session."""
+        have = {p.name[len("argos-pppoe@"):-len(".service")] for p in WANTS.glob(PPP_UNIT.format("*"))}
+        for id_ in have - want:
+            cmd("systemctl", "disable", "--now", PPP_UNIT.format(id_))
+        for id_ in want - have:
+            cmd("systemctl", "enable", PPP_UNIT.format(id_))
+        for id_ in want:
+            restart = id_ in have and str(PPP / f"{id_}.conf") in changed
+            cmd("systemctl", "restart" if restart else "start", PPP_UNIT.format(id_))
+
+    def _wait(self, cfg, node):
+        """networkd works in the background; later modules need the addresses in place."""
+        want = {(i.device, a) for i in managed(cfg) if i.mode == "static" for a in i.addresses.get(node, [])}
+        end = time.monotonic() + 10
+        while True:
+            links = json.loads(cmd("ip", "-j", "addr"))
+            have = {(l["ifname"], f"{a['local']}/{a['prefixlen']}") for l in links if "ifname" in l
+                    for a in l.get("addr_info", []) if "local" in a}
+            present = {l.get("ifname") for l in links} | {i.device for i in managed(cfg) if _netdev(i)}
+            missing = {x for x in want - have if x[0] in present}   # an absent card must not block the rest
+            if not missing:
+                return
+            if time.monotonic() > end:
+                raise RuntimeError("Endereço não entrou em " + ", ".join(f"{d} ({a})" for d, a in sorted(missing)))
+            time.sleep(0.1)
+
+    def _routes(self, cfg, strict=True):
+        want = {(r.network, r.via) for r in cfg.static_routes if r.enabled}
+        for fam in "4", "6":
+            here = {w for w in want if (":" in w[0]) == (fam == "6")}
+            out = cmd("ip", "-j", f"-{fam}", "route", "show", "proto", PROTO, check=False)
+            have = {(r["dst"], r.get("gateway")) for r in json.loads(out or "[]")}
+            for net, via in have - here:
+                if net not in {n for n, _ in here}:
+                    cmd("ip", f"-{fam}", "route", "del", net, "proto", PROTO, check=False)
+            for net, via in here - have:
+                try:
+                    cmd("ip", f"-{fam}", "route", "replace", net, "via", via, "proto", PROTO)
+                except RuntimeError:
+                    if strict:
+                        raise RuntimeError(f"Rota {net}: o próximo salto {via} não está em nenhuma rede deste firewall.")
+
+    def _overlaps(self, cfg, node):
+        """A provider's modem often hands out the same private network the LAN uses."""
+        inside = [(ipaddress.ip_interface(a).network, i) for i in managed(cfg) if i.role != "wan"
+                  for a in i.addresses.get(node, [])]
+        out = []
+        for i in managed(cfg):
+            if i.role != "wan" or i.mode not in ("dhcp", "pppoe"):
+                continue
+            for l in json.loads(cmd("ip", "-j", "addr", "show", "dev", i.l3_device, check=False) or "[]"):
+                for a in l.get("addr_info", []):
+                    got = ipaddress.ip_interface(f"{a['local']}/{a['prefixlen']}").network
+                    out += [f"O link {i.id} recebeu da operadora um endereço na rede {got}, que se repete na interface "
+                            f"{lan.id} ({net}). Mude a rede da {lan.id}, senão a internet por esse link não funciona."
+                            for net, lan in inside if net.version == got.version and net.overlaps(got)]
+        return out
+
+    async def run(self, ctx):
+        """Repair static routes after an interface went down and up, look for clashes, announce IPv6."""
+        announcer, repair_at, failing = Announcer(), 0.0, None
+        try:
+            while True:
+                now = time.monotonic()
+                try:
+                    cfg = self.cfg = self.cfg or ctx.get_config()
+                    serving = ctx.state.get("ha_role", "standalone" if not cfg.ha.enabled else "") in ("standalone", "master")
+                    announcer.step(announced(cfg, ctx.node) if serving else {}, now)
+                    if now >= repair_at:
+                        repair_at = now + 5
+                        await asyncio.to_thread(self._routes, cfg, False)
+                        self.warnings = await asyncio.to_thread(self._overlaps, cfg, ctx.node)
+                    failing = None
+                except Exception as e:
+                    if str(e) != failing:
+                        failing = str(e)
+                        ctx.store.event("error", "network", f"Falha ao manter a rede: {e}")
+                await asyncio.sleep(1)
+        finally:
+            announcer.close()
+
+    def status(self):
+        def up(dev):
+            try:
+                return Path(f"/sys/class/net/{dev}/carrier").read_text().strip() == "1"
+            except OSError:
+                return False
+        return {"interfaces": {i.id: {"device": i.l3_device, "up": up(i.l3_device)}
+                               for i in (self.cfg.interfaces if self.cfg else [])},
+                "warnings": self.warnings}
+
+
+module = Network()

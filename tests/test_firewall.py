@@ -1,0 +1,453 @@
+"""Firewall renderer. What the kernel does with the result is proven by lab/test_firewall.sh."""
+import datetime as dt
+import re
+import subprocess
+
+import pytest
+
+from argos.model import Config, Schedule, ServiceInput
+from argos.modules import firewall
+from argos.modules.firewall import PATH, _nets, _ports, _schedule, module
+
+BASE = {
+    "interfaces": [
+        {"id": "lan", "device": "lan0", "role": "lan", "mode": "static", "addresses": {"a": ["192.168.50.1/24"], "b": ["192.168.50.3/24"]}},
+        {"id": "wan1", "device": "wan0", "role": "wan", "mode": "static", "addresses": {"a": ["10.10.1.2/24"], "b": ["10.10.1.3/24"]}},
+        {"id": "wan2", "device": "wan1", "role": "wan", "mode": "dhcp"},
+        {"id": "sync", "device": "sync0", "role": "sync"},
+    ],
+    "gateways": [
+        {"id": "gw1", "interface": "wan1", "address": "10.10.1.1", "monitor": "1.1.1.1"},
+        {"id": "gw2", "interface": "wan2", "address": "dhcp", "monitor": "8.8.8.8"},
+    ],
+}
+
+
+def nft_check(text):
+    """nftables' own verdict, in a network namespace of its own: needs no root and touches no network."""
+    return subprocess.run(["unshare", "-rn", "nft", "-c", "-f", "-"], input=text, capture_output=True, text=True)
+
+
+try:
+    NFT = nft_check("table inet t { }").returncode == 0
+except FileNotFoundError:
+    NFT = False
+
+
+@pytest.mark.skipif(not NFT, reason="needs nft and unprivileged namespaces: no ruleset here was checked by nftables")
+def test_nftables_accepts_every_ruleset_of_this_file():
+    assert nft_check("table inet t { chain c { redirect to :53 } }").returncode      # chains() checks the rest
+
+
+def chains(fw=None, node="a", **top):
+    cfg = Config.parse_obj({**BASE, "firewall": fw or {}, **top})
+    [f] = module.render(cfg, node)
+    assert f.path == PATH
+    if NFT:
+        r = nft_check(f.content)
+        assert not r.returncode, r.stderr
+    found = {n: [x.strip() for x in body.splitlines()] for n, body in re.findall(r"chain (\w+) \{\n(.*?)\n\t\}", f.content, re.S)}
+    found["text"] = f.content
+    return found
+
+
+def rule(**k):
+    return {"id": "x", "action": "drop", **k}
+
+
+def lines(chain, needle):
+    return [x for x in chain if needle in x]
+
+
+def test_replaces_only_its_table_and_drops_by_default():
+    c = chains()
+    assert "flush ruleset" not in c["text"]
+    assert c["text"].index("delete table inet argos") < c["text"].index("chain input")
+    for name in ("input", "forward"):
+        assert "policy drop;" in c[name][0] and c[name][-1] == "counter name r_default drop"
+
+
+def test_block_port_keeps_order():
+    c = chains({"rules": [
+        rule(id="smtp", interfaces=["lan"], protocol="tcp", destination={"ports": ["25", 465, "8000-8010", "8005-8020"]}, log=True),
+        rule(id="off", enabled=False),
+        rule(id="out", action="allow", interfaces=["lan"], out_interfaces=["wan1"])]})
+    [smtp], [out] = lines(c["forward"], "r_smtp"), lines(c["forward"], "r_out")
+    assert smtp == ('iifname { "lan0" } meta l4proto tcp th dport { 25, 465, 8000-8020 } counter name r_smtp '
+                    'log prefix "argos:smtp:drop " group 5 snaplen 128 drop')
+    assert out == 'iifname { "lan0" } oifname { "wan0" } counter name r_out accept'
+    assert c["forward"].index(smtp) < c["forward"].index(out)
+    assert "r_off" not in c["text"]
+
+
+def test_reject():
+    assert lines(chains({"rules": [rule(action="reject", protocol="tcp")]})["forward"], "tcp reset")
+    assert lines(chains({"rules": [rule(id="u", action="reject")]})["forward"], "counter name r_u reject with icmpx")
+
+
+def test_aliases_split_by_family_and_merge():
+    c = chains({"aliases": [{"id": "srv", "kind": "address", "values": ["10.0.0.0/8", "10.1.1.1", "2001:db8::1"]},
+                            {"id": "web", "kind": "port", "values": ["80", "443"]}],
+                "rules": [rule(source={"address_aliases": ["srv"], "addresses": ["172.16.0.1"]}, protocol="tcp",
+                               destination={"port_aliases": ["web"]})]})
+    assert "set alias_srv { type ipv4_addr; flags interval; elements = { 10.0.0.0/8 }; }" in c["text"]
+    assert "set alias6_srv { type ipv6_addr; flags interval; elements = { 2001:db8::1/128 }; }" in c["text"]
+    got = lines(c["forward"], "r_x")
+    assert [re.search(r"ip6? saddr (@\S+|\{.*?\})", x)[1] for x in got] == ["{ 172.16.0.1/32 }", "@alias_srv", "@alias6_srv"]
+    assert all("th dport @alias_web" in x for x in got)
+
+
+def test_empty_alias_matches_nothing():
+    for kind, extra in (("address", {"source": {"address_aliases": ["e"]}}),
+                        ("port", {"protocol": "tcp", "destination": {"port_aliases": ["e"]}})):
+        c = chains({"aliases": [{"id": "e", "kind": kind}], "rules": [rule(action="allow", **extra)]})
+        assert not lines(c["forward"], "r_x")
+
+
+def test_invert_covers_the_other_family():
+    got = lines(chains({"rules": [rule(destination={"addresses": ["10.0.0.1", "10.0.0.9"], "invert": True})]})["forward"], "r_x")
+    assert got[0].startswith("meta nfproto ipv4 ip daddr != { 10.0.0.1/32, 10.0.0.9/32 }")
+    assert got[1].startswith("meta nfproto ipv6 counter")
+
+
+def test_connection_limit():
+    got = lines(chains({"rules": [rule(id="l", action="allow", family="ipv4", max_conn_per_source=5)]})["forward"], "r_l")
+    assert "add @limit4_l { ip saddr ct count over 5 }" in got[0] and got[0].endswith("drop")
+    assert got[1].endswith("accept")
+    assert len(lines(chains({"rules": [rule(id="l", family="ipv4", max_conn_per_source=5)]})["forward"], "r_l")) == 1
+
+
+def matches(exprs, utc):
+    second = utc.hour * 3600 + utc.minute * 60 + utc.second
+    for e in exprs:
+        days, lo, hi = re.fullmatch(r"meta day \{ ([\d, ]+) \} meta hour (\d+)-(\d+)", e).groups()
+        if str(utc.isoweekday() % 7) in days.split(", ") and int(lo) <= second <= int(hi):
+            return True
+    return False
+
+
+@pytest.mark.parametrize("days,start,end", [([0, 1, 2, 3, 4], "08:00", "18:00"), ([0], "22:00", "06:00"),
+                                            ([6], "20:30", "23:59"), ([0, 1, 2, 3, 4, 5, 6], "00:00", "23:59"), ([2], "10:00", "10:00")])
+def test_schedule_every_minute_of_a_week(days, start, end):
+    exprs = _schedule(Schedule(days=days, start=start, end=end), "America/Sao_Paulo")
+    zone, monday = dt.timezone(dt.timedelta(hours=-3)), dt.datetime(2026, 1, 5)
+    for minute in range(7 * 1440):
+        local = monday + dt.timedelta(minutes=minute, seconds=59)
+        now, day = local.strftime("%H:%M"), local.weekday()
+        want = (day in days and start <= now <= end) if start <= end else \
+            (day in days and now >= start) or ((day - 1) % 7 in days and now <= end)
+        assert matches(exprs, local.replace(tzinfo=zone).astimezone(dt.timezone.utc)) == want, local
+
+
+def test_unknown_timezone_is_a_clear_error():
+    with pytest.raises(ValueError, match="fuso"):
+        _schedule(Schedule(), "Nowhere/Land")
+
+
+def test_panel_cannot_be_locked_out():
+    c = chains({"rules": [rule(id="all", direction="input")]})
+    panel = lines(c["input"], "tcp dport { 22, 8443 } accept")
+    assert panel == ['iifname { "lan0", "sync0" } tcp dport { 22, 8443 } accept']
+    assert c["input"].index(panel[0]) < c["input"].index(lines(c["input"], "r_all")[0])
+    assert 'iifname { "wan0" } tcp dport { 22, 8443 } accept' in chains(system={"web_interfaces": ["wan1"]})["input"]
+
+
+FORWARD = {"id": "rdp", "interface": "wan1", "external_port": "3390", "target": "192.168.50.100", "target_port": 3389}
+
+
+def test_port_forward_with_reflection():
+    c = chains({"port_forwards": [{**FORWARD, "source": ["203.0.113.0/24"]}]})
+    outside, inside = lines(c["nat_in"], "dnat ip to 192.168.50.100:3389")
+    assert outside.startswith('iifname "wan0" meta nfproto ipv4 fib daddr type local ip saddr { 203.0.113.0/24 }')
+    assert inside.startswith('iifname { "lan0" } meta nfproto ipv4 ip daddr { 10.10.1.2/32 }')
+    assert 'iifname "lan0" oifname "lan0" ct status dnat masquerade' in c["nat_out"]
+    assert lines(c["forward"], "ct status dnat ip daddr 192.168.50.100 meta l4proto tcp th dport { 3389 } counter name pf_rdp accept")
+    # The panel wins over a port forward on the interface that serves it.
+    assert c["nat_in"].index(lines(c["nat_in"], "fib daddr . iif type local")[0]) < c["nat_in"].index(outside)
+    assert len(lines(chains({"port_forwards": [{**FORWARD, "reflection": False}]})["nat_in"], "dnat")) == 1
+
+
+def test_port_forward_range_keeps_offset():
+    c = chains({"port_forwards": [{**FORWARD, "external_port": "5000-5002", "target_port": 6000}]})
+    assert "th dport map { 5000 : 192.168.50.100 . 6000, 5001 : 192.168.50.100 . 6001, 5002 : 192.168.50.100 . 6002 }" in c["text"]
+    with pytest.raises(ValueError, match="65535"):
+        chains({"port_forwards": [{**FORWARD, "external_port": "5000-5002", "target_port": 65534}]})
+    with pytest.raises(ValueError, match="família"):
+        chains({"port_forwards": [{**FORWARD, "external_address": "2001:db8::1"}]})
+
+
+HA = {"enabled": True, "sync_interface": "sync", "secret": "s" * 32,
+      "nodes": {"a": {"sync_address": "172.31.0.1"}, "b": {"sync_address": "172.31.0.2"}},
+      "virtual_ips": [{"id": "v1", "interface": "wan1", "address": "10.10.1.10/24", "vrid": 1}]}
+
+
+def test_outbound_nat():
+    assert lines(chains()["nat_out"], 'oifname "wan0" meta nfproto ipv4 fib saddr type != local masquerade')
+    assert lines(chains(ha=HA)["nat_out"], 'oifname "wan0" meta nfproto ipv4 fib saddr type != local snat ip to 10.10.1.10')
+    c = chains({"outbound_mode": "manual", "outbound": [{"id": "o", "interface": "wan1", "source": ["192.168.50.0/24"], "to": "10.10.1.9"}]})
+    assert c["nat_out"][1:] == ['oifname "wan0" meta nfproto ipv4 fib saddr type != local ip saddr { 192.168.50.0/24 } snat ip to 10.10.1.9']
+    # Automatic answers for the WANs; a VPN link still gets its rule.
+    pem = "-----BEGIN CERTIFICATE-----\nAA==\n-----END CERTIFICATE-----\n"
+    c = chains({"outbound": [{"id": "o", "interface": "wan1", "to": "10.10.1.9"}, {"id": "v", "interface": "vpn_mon"}]}, packages=["openvpn"],
+               vpn={"openvpn_links": [{"id": "mon", "server": "vpn.example.com", "ca_cert": pem, "cert": pem, "key": pem}]})
+    assert "10.10.1.9" not in c["text"] and lines(c["nat_out"], 'oifname "wan0"') and lines(c["nat_out"], 'oifname "oc_mon"')[0].endswith("masquerade")
+
+
+def test_ha_accepts_only_the_peer():
+    text = "\n".join(chains(ha=HA)["input"])
+    assert 'iifname "lan0" ip saddr { 192.168.50.3/32 } ip ttl 255 meta l4proto 112 accept' in text
+    assert not [x for x in text.splitlines() if "wan0" in x and "112" in x]
+    assert 'iifname "sync0" ip saddr 172.31.0.2 udp dport 3780 accept' in text
+    assert 'iifname "sync0" ip saddr 172.31.0.1 udp dport 3780 accept' in "\n".join(chains(ha=HA, node="b")["input"])
+    assert "112" not in "\n".join(chains()["input"])
+
+
+def test_gateway_marks():
+    c = chains({"rules": [rule(id="local", action="allow", out_interfaces=["wan1"], destination={"addresses": ["10.9.9.9"]}),
+                          rule(id="pin", action="allow", interfaces=["lan"], gateway="gw2"),
+                          rule(id="after", action="allow")]})
+    assert 'iifname "wan0" ct state new ct mark set ct mark & 0xfffff000 | 0x101' in c["mark_in"]
+    assert 'oifname "wan1" ct state new ct mark & 0xfff == 0 fib saddr type != local ct mark set ct mark & 0xfffff000 | 0x102' in c["mark_pin"]
+    assert c["route_by_rule"][-1] == 'iifname { "lan0" } ct mark set ct mark & 0xfffff000 | 0x102 meta mark set 0x102 accept'
+    assert 'fib daddr oifname { "wan0" }' in c["route_by_rule"][-2] and c["route_by_rule"][-2].endswith("accept")
+    # A disabled gateway keeps its number but is not used.
+    off = chains(gateways=[{**BASE["gateways"][0], "enabled": False}, BASE["gateways"][1]])["text"]
+    assert "0x101" not in off and "0x102" in off
+    assert len(chains()["route_by_rule"]) == 1
+
+
+def test_dns_redirect_and_encrypted_dns(monkeypatch):
+    monkeypatch.setattr(firewall, "_doh", lambda: ["1.1.1.1", "2620:fe::fe"])
+    c = chains()
+    assert lines(c["nat_in"], "th dport 53 fib daddr type != local jump dns_force") and c["dns_force"] == ["meta l4proto { tcp, udp } redirect to :53"]
+    assert lines(c["forward"], "th dport { 443, 853 } jump dns_guard") and c["dns_guard"] == ["goto dns_open"]
+    assert [x.split(" counter")[0] for x in c["dns_open"]] == ["th dport 853", "ip daddr { 1.1.1.1/32 }", "ip6 daddr { 2620:fe::fe/128 }"]
+    monkeypatch.setattr(firewall, "_nft", Nft())
+    assert module.status() == {"loaded": True, "warnings": []}
+    monkeypatch.setattr(firewall, "_doh", lambda: [])       # list missing: no broken rule, and a warning
+    assert len(chains()["dns_open"]) == 1 and "HTTPS" in module.status()["warnings"][0]
+    c = chains(dns={"enabled": False})
+    assert "dns_force" not in c["text"] and "dns_guard" not in c["text"] and not lines(c["input"], "dport 53")
+    c = chains(dns={"force_dns": False, "block_encrypted_dns": False})
+    assert "dns_force" not in c["text"] and "dns_guard" not in c["text"]
+
+
+def test_dns_groups():
+    everyone = {"id": "default", "name": "Todos"}
+    groups = [everyone, {"id": "caixa", "name": "x", "clients": ["192.168.50.0/25"], "default_action": "deny"},
+              {"id": "livre", "name": "x", "clients": ["192.168.50.9", "fd00::9"], "filtering": False},
+              {"id": "off", "name": "x", "enabled": False, "clients": ["192.168.50.10"], "filtering": False}]
+    c = chains(dns={"policies": groups, "force_dns": False, "block_encrypted_dns": False})
+    # Most specific first; a restricted group is always forced; the rest follows the switches.
+    assert c["dns_force"] == ["ip6 saddr fd00::9/128 return", "ip saddr 192.168.50.9/32 return",
+                              "ip saddr 192.168.50.0/25 meta l4proto { tcp, udp } redirect to :53", "return"]
+    assert "ip saddr 192.168.50.0/25 goto dns_strict" in c["dns_guard"] and c["dns_guard"][-1] == "return"
+    assert lines(c["dns_strict"], "udp dport 443") and not lines(c["dns_open"], "udp dport 443")
+    # Outside its schedule a group is left alone.
+    groups[1]["schedule"] = {"days": [0], "start": "08:00", "end": "09:00"}
+    c = chains(dns={"policies": groups})
+    [on], [off] = lines(c["dns_guard"], "meta hour"), [x for x in c["dns_guard"] if x == "ip saddr 192.168.50.0/25 return"]
+    assert on.endswith("goto dns_strict") and c["dns_guard"].index(on) + 1 == c["dns_guard"].index(off)
+
+
+def test_scoped_ipv6_text_never_reaches_the_ruleset():
+    evil = "fe80::1%x } ; flush ruleset ; #"
+    for fw in ({"aliases": [{"id": "e", "kind": "address", "values": [evil]}]},
+               {"rules": [rule(source={"addresses": [evil]})]},
+               {"port_forwards": [{**FORWARD, "target": evil}]},
+               {"port_forwards": [{**FORWARD, "source": [evil]}]},
+               {"outbound_mode": "manual", "outbound": [{"id": "o", "interface": "wan1", "to": evil}]}):
+        with pytest.raises(ValueError):                     # refused by the model or by the renderer
+            chains(fw)
+
+
+def test_link_where_argos_is_the_client_gets_no_service(monkeypatch):
+    from argos.model import Interface
+    monkeypatch.setattr(Config, "all_interfaces", lambda self: self.interfaces + [
+        Interface(id="vpn_mon", device="oc_mon", role="vpn"), Interface(id="vpn_wg", device="wg_wg", role="vpn")])
+    pem = "-----BEGIN CERTIFICATE-----\nAA==\n-----END CERTIFICATE-----\n"
+    c = chains(vpn={"openvpn_links": [{"id": "mon", "server": "vpn.example.com", "ca_cert": pem, "cert": pem, "key": pem}]})
+    ours = [x for x in lines(c["input"], "oc_mon") if "dport 123" not in x]     # 123 comes from service_inputs()
+    assert not ours and lines(c["input"], '"wg_wg"')
+
+
+def test_description_is_never_emitted():
+    assert "segredo" not in chains({"rules": [rule(description="segredo")]})["text"]
+
+
+def test_values():
+    assert _ports(["80", "81", "90-95", "93-99"]) == ["80-81", "90-99"]
+    assert _nets(["10.0.0.0/25", "10.0.0.128/25", "::1"], 4) == ["10.0.0.0/24"]
+
+
+class Nft:
+    """Stands in for the nft command."""
+    def __init__(self, fail=()):
+        self.calls, self.fail = [], fail
+
+    def __call__(self, *args):
+        self.calls.append(args)
+        return type("R", (), {"returncode": int(args[0] in self.fail), "stderr": "boom", "stdout":
+                    '{"nftables": [{"metainfo": {}}, {"counter": {"name": "r_x", "packets": 3, "bytes": 9}}, '
+                    '{"counter": {"name": "pf_y", "packets": 1, "bytes": 2}}]}'})()
+
+
+def test_apply_loads_only_what_changed(monkeypatch, tmp_path):
+    switch = tmp_path / "ip_forward"
+    switch.write_text("0")
+    monkeypatch.setattr(firewall, "FORWARDING", [switch])
+    nft = Nft()
+    monkeypatch.setattr(firewall, "_nft", nft)
+    module.apply(Config.parse_obj(BASE), "a", [])
+    assert ("-f", PATH) not in nft.calls and switch.read_text() == "1"
+    module.apply(Config.parse_obj(BASE), "a", [PATH])
+    assert ("-f", PATH) in nft.calls
+    # Rules refused: routing stays off.
+    switch.write_text("0")
+    monkeypatch.setattr(firewall, "_nft", Nft(fail=("-f",)))
+    with pytest.raises(RuntimeError, match="boom"):
+        module.apply(Config.parse_obj(BASE), "a", [PATH])
+    assert switch.read_text() == "0"
+
+
+def test_unload_stops_routing_before_removing_the_rules(monkeypatch, tmp_path):
+    was_off, was_on = tmp_path / "v4", tmp_path / "v6"
+    was_off.write_text("0\n"), was_on.write_text("1\n")
+    monkeypatch.setattr(firewall, "FORWARDING", [was_off, was_on])
+    seen = []
+
+    class Watch(Nft):
+        def __call__(self, *args):
+            if args[0] == "delete":
+                seen.append(was_off.read_text())
+            return super().__call__(*args)
+    monkeypatch.setattr(firewall, "_nft", Watch())
+    m = firewall.FirewallModule()
+    m.apply(Config.parse_obj(BASE), "a", [PATH])
+    m.apply(Config.parse_obj(BASE), "a", [PATH])
+    assert was_off.read_text() == "1"
+    m.unload()
+    assert seen == ["0\n"] and was_on.read_text() == "1\n"
+    monkeypatch.setattr(firewall, "_nft", nft := Watch(fail=("list",)))
+    m.unload()                                              # nothing left to remove
+    assert not [c for c in nft.calls if c[0] == "delete"]
+
+
+def test_one_to_one():
+    pair = {"id": "srv", "interface": "wan1", "external": "10.10.1.50", "internal": "192.168.50.100"}
+    c = chains({"one_to_one": [pair]})
+    assert 'iifname { "lan0", "wan0" } ip daddr 10.10.1.50 dnat ip to 192.168.50.100' in c["nat_in"]
+    out = [n for n, x in enumerate(c["nat_out"]) if "snat ip to 10.10.1.50" in x or x.endswith("local masquerade")]
+    assert "snat ip to 10.10.1.50" in c["nat_out"][out[0]]  # before the general masquerade
+    assert not lines(c["forward"], "192.168.50.100")        # translation alone opens nothing
+    with pytest.raises(ValueError, match="família"):
+        chains({"one_to_one": [{**pair, "internal": "fd00::1"}]})
+
+
+def test_fed_aliases():
+    c = chains({"aliases": [{"id": "br", "kind": "country", "values": ["BR"]}],
+                "rules": [rule(source={"address_aliases": ["br"]})]})
+    assert "set alias_br { type ipv4_addr; flags interval; auto-merge; }" in c["text"]
+    assert "set alias6_br { type ipv6_addr; flags interval; auto-merge; }" in c["text"]
+    assert c["text"].rstrip().endswith('include "/etc/argos/rendered/feeds/br.nf[t]"')
+    assert ["@alias_br" in x or "@alias6_br" in x for x in lines(c["forward"], "r_x")] == [True, True]
+
+
+def test_inverted_fed_alias_waits_for_its_list(monkeypatch, tmp_path):
+    fw = {"aliases": [{"id": "br", "kind": "country", "values": ["BR"], "description": "Brasil"}, {"id": "off", "kind": "address", "enabled": False}],
+          "rules": [rule(action=a, id=a, source={"address_aliases": ["br"], "invert": True}) for a in ("drop", "allow")]
+          + [rule(id="gone", source={"address_aliases": ["off"], "invert": True})]}
+    c = chains(fw)
+    assert "set ready_br { type nf_proto; }" in c["text"] and not lines(c["forward"], "r_gone")
+    for action in ("drop", "allow"):
+        got = lines(c["forward"], f"counter name r_{action} ")
+        assert len(got) == 2 and all("meta nfproto @ready_br ip" in x for x in got)
+    # A plain use needs no marker: an empty list matches nothing.
+    assert not lines(chains({**fw, "rules": [rule(source={"address_aliases": ["br"]})]})["forward"], "@ready_br")
+
+    out = [""]
+    monkeypatch.setattr(firewall, "_nft", lambda *a: subprocess.CompletedProcess(a, 0, out[0], ""))
+    monkeypatch.setattr(firewall, "FORWARDING", [])
+    m = firewall.FirewallModule()
+    m.apply(Config.parse_obj({**BASE, "firewall": fw}), "a", [])
+    assert [w for w in m.status()["warnings"] if "todos menos Brasil" in w]
+    out[0] = "elements = { ipv4, ipv6 }"
+    assert not [w for w in m.status()["warnings"] if "todos menos" in w]
+
+
+def test_reject_from_a_wan_warns_only_with_a_pair(monkeypatch):
+    monkeypatch.setattr(firewall, "_nft", lambda *a: subprocess.CompletedProcess(a, 0, "", ""))
+    monkeypatch.setattr(firewall, "FORWARDING", [])
+    rules = [rule(id="any", action="reject"), rule(id="wan", action="reject", interfaces=["lan", "wan1"]),
+             rule(id="lan", action="reject", interfaces=["lan"]), rule(id="drop"), rule(id="off", action="reject", enabled=False)]
+    m = firewall.FirewallModule()
+    warned = lambda: [w.split()[2] for w in m.status()["warnings"] if "troca de firewall" in w]
+    m.apply(Config.parse_obj({**BASE, "firewall": {"rules": rules}, "ha": HA}), "a", [])
+    assert warned() == ["any", "wan"]
+    m.apply(Config.parse_obj({**BASE, "firewall": {"rules": rules}}), "a", [])
+    assert not warned()
+
+
+def test_manual_nat_without_the_virtual_address_warns(monkeypatch):
+    monkeypatch.setattr(firewall, "_nft", lambda *a: subprocess.CompletedProcess(a, 0, "", ""))
+    monkeypatch.setattr(firewall, "FORWARDING", [])
+    m = firewall.FirewallModule()
+
+    def warned(mode="manual", ha=HA):
+        out = [{"id": "own", "interface": "wan1"}, {"id": "vip", "interface": "wan1", "to": "10.10.1.10"}, {"id": "novip", "interface": "wan2"},
+               {"id": "off", "interface": "wan1", "enabled": False}, {"id": "six", "interface": "wan1", "source": ["fd00::/64"]}]
+        m.apply(Config.parse_obj({**BASE, "firewall": {"outbound_mode": mode, "outbound": out}, "ha": ha}), "a", [])
+        return [w.split()[4] for w in m.status()["warnings"] if "caem na troca" in w]
+    assert warned() == ["own"] and not warned("automatic") and not warned(ha={})
+
+
+def test_service_inputs(monkeypatch):
+    def serve(*items):
+        monkeypatch.setattr(Config, "service_inputs", lambda self: list(items))
+    serve(ServiceInput(["wan1"], "udp", 51820), ServiceInput(["wan1"], "esp", None),
+          ServiceInput(None, "tcp", 179, ["10.0.0.9"]), ServiceInput(["lan"], "udp", 161, ["10.0.0.1", "fd00::1"]))
+    c = chains({"rules": [rule(id="all", direction="input")]})["input"]
+    wanted = ['iifname { "wan0" } udp dport 51820 accept', 'iifname { "wan0" } meta l4proto 50 accept',
+              "ip saddr { 10.0.0.9/32 } tcp dport 179 accept", 'iifname { "lan0" } ip saddr { 10.0.0.1/32 } udp dport 161 accept',
+              'iifname { "lan0" } ip6 saddr { fd00::1/128 } udp dport 161 accept']
+    assert [x for x in c if x in wanted] == wanted
+    assert c.index(wanted[-1]) < c.index(lines(c, "r_all")[0])
+    # An empty list must never turn into "every interface".
+    for bad in ([], ["vpn_missing"]):
+        serve(ServiceInput(bad, "tcp", 8081))
+        with pytest.raises(ValueError, match="interface"):
+            chains()
+
+
+def test_pppoe_link_uses_its_own_device_and_clamps_mss():
+    links = [BASE["interfaces"][0], {"id": "wan1", "device": "wan0", "role": "wan", "mode": "pppoe", "pppoe_user": "u", "pppoe_password": "p"}]
+    c = chains(interfaces=links, gateways=[{**BASE["gateways"][0], "address": "dhcp"}])
+    assert "wan0" not in c["text"]
+    assert c["forward"][1:3] == [f'{w} {{ "ppp_wan1" }} tcp flags & (syn | rst) == syn tcp option maxseg size set rt mtu'
+                                 for w in ("iifname", "oifname")]
+    assert lines(c["nat_out"], 'oifname "ppp_wan1" meta nfproto ipv4 fib saddr type != local masquerade')
+    assert not lines(chains()["forward"], "maxseg")
+
+
+def test_rule_without_its_interfaces_vanishes(monkeypatch):
+    """A VPN whose package is gone must not leave a rule that matches every interface."""
+    plain = Config.all_interfaces
+    monkeypatch.setattr(Config, "all_interfaces", lambda self: [i for i in plain(self) if i.id != "sync"])
+    c = chains({"rules": [rule(id="gone", action="allow", interfaces=["sync"]), rule(id="out", action="allow", out_interfaces=["sync"]),
+                          rule(id="half", action="allow", interfaces=["sync", "lan"])]})
+    assert "r_gone" not in c["text"] and "r_out" not in c["text"]
+    assert lines(c["forward"], 'iifname { "lan0" } counter name r_half accept')
+
+
+def test_bandwidth_class_keeps_the_gateway_bits():
+    c = chains({"rules": [rule(id="voz", action="allow", protocol="udp", qos_class="voz")]},
+               qos={"classes": [{"id": "bulk"}, {"id": "voz"}]})
+    [got] = lines(c["forward"], "r_voz")
+    assert "ct mark set ct mark & 0xff0fffff | 0x200000 meta mark set meta mark & 0xff0fffff | 0x200000 accept" in got
+    assert 'iifname { "wan0", "wan1" } ct mark & 0xf00000 != 0 meta mark set ct mark & 0xf00000' in c["mark_in"]
+
+
+def test_check_and_counters(monkeypatch, tmp_path):
+    monkeypatch.setattr(firewall, "_nft", Nft(fail=("-c",)))
+    assert "boom" in module.check({PATH: tmp_path / "x"})[0] and module.check({}) == []
+    assert module.counters() == {"x": {"packets": 3, "bytes": 9}, "pf_y": {"packets": 1, "bytes": 2}}
