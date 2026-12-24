@@ -12,7 +12,7 @@ import pathlib
 import secrets
 from typing import Any, Dict, List, Optional
 
-from pydantic import ValidationError
+from pydantic.v1 import ValidationError
 
 from .model import Config
 

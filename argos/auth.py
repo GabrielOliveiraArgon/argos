@@ -15,7 +15,7 @@ from pathlib import Path
 from typing import Any, Dict, List, NamedTuple, Optional, Tuple
 
 from fastapi import HTTPException, Request
-from pydantic import BaseModel
+from pydantic.v1 import BaseModel
 
 from .engine import as_dict
 from .model import Config, Ldap, User

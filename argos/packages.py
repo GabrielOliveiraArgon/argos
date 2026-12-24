@@ -3,7 +3,7 @@
 The document says which ones are wanted (cfg.packages); this file makes this machine have them, so the
 second firewall, a restored backup or a new version with other needs all catch up the same way.
 `units` in the catalog are Debian's own: masked before apt runs, because ARGOS starts those programs itself.
-`backports` names what Debian 12 only has in its backports, dependencies included. Each one is asked for by name and
+`backports` names what Debian 13 only has in its backports, dependencies included. Each one is asked for by name and
 release: `apt-get -t` would also move other libraries of the system to that origin.
 `unavailable` says why a package may not be installed on this Debian. One that is already here counts as missing.
 """
@@ -31,7 +31,7 @@ CATALOG: Dict[str, Dict[str, Any]] = {p["id"]: p for p in
                                       json.loads((Path(__file__).parent / "data" / "packages.json").read_bytes())}
 DPKG = Path("/var/lib/dpkg/status")
 SOURCE = Path("/etc/apt/sources.list.d/argos-backports.list")            # install.sh --uninstall removes it too
-BACKPORTS = "bookworm-backports"
+BACKPORTS = "trixie-backports"
 UNIT = "argos-apt"
 APT = ["apt-get", "-yq", "-o", "DPkg::Lock::Timeout=300", "-o", "Dpkg::Options::=--force-confdef",
        "-o", "Dpkg::Options::=--force-confold"]

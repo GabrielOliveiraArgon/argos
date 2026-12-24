@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Isolated ARGOS test lab: headless Debian 12 VMs in VirtualBox.
+"""Isolated ARGOS test lab: headless Debian 13 VMs in VirtualBox.
 
 Every VM is named argoslab-<lab>-<vm> and lives under ARGOS_LAB_DIR. Segments are
 VirtualBox internal networks named the same way, so nothing here can reach the host's
@@ -21,8 +21,8 @@ ARGOS_LAB_DIR (required) holds the images; keep it outside the repository.
 import fcntl, hashlib, json, os, pathlib, shutil, signal, subprocess, sys, time
 
 LAB = pathlib.Path(os.environ.get("ARGOS_LAB_DIR") or sys.exit("set ARGOS_LAB_DIR"))
-CLOUD = LAB / "debian-12-genericcloud-amd64.qcow2"
-BASE = LAB / "argos-base-v3.vdi"
+CLOUD = LAB / "debian-13-genericcloud-amd64.qcow2"
+BASE = LAB / "argos-base-v4.vdi"
 KEY = LAB / "id_lab"
 VM_MB = int(os.environ.get("ARGOS_LAB_MEM", 512))
 PACKAGES = ("linux-image-amd64 ppp pppoe nftables unbound dns-root-data keepalived conntrackd conntrack dnsmasq-base "

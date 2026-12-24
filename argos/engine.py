@@ -24,7 +24,7 @@ import time
 from pathlib import Path, PurePosixPath
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
-from pydantic import ValidationError
+from pydantic.v1 import ValidationError
 
 from .contracts import ETC, RENDERED, RUN, VAR, File
 from .migrate import migrate
@@ -96,7 +96,31 @@ _PT = {
     "value_error.list.max_items": "a lista aceita no máximo {} item(ns)",
     "value_error.number.not_ge": "o mínimo é {}",
     "value_error.number.not_le": "o máximo é {}",
+    # the same from pydantic 2, which reads the bodies of the API
+    "missing": "campo obrigatório",
+    "extra_forbidden": "campo desconhecido",
+    "int_type": "informe um número inteiro",
+    "int_parsing": "informe um número inteiro",
+    "int_from_float": "informe um número inteiro",
+    "float_type": "informe um número",
+    "float_parsing": "informe um número",
+    "bool_type": "informe verdadeiro ou falso",
+    "bool_parsing": "informe verdadeiro ou falso",
+    "string_type": "informe um texto",
+    "list_type": "informe uma lista",
+    "dict_type": "informe um objeto",
+    "model_attributes_type": "informe um objeto",
+    "string_pattern_mismatch": "formato inválido",
+    "literal_error": "opção inválida",
+    "json_invalid": "JSON inválido",
+    "string_too_short": "use ao menos {} caracteres",
+    "string_too_long": "use no máximo {} caracteres",
+    "too_short": "a lista precisa de ao menos {} item(ns)",
+    "too_long": "a lista aceita no máximo {} item(ns)",
+    "greater_than_equal": "o mínimo é {}",
+    "less_than_equal": "o máximo é {}",
 }
+_LIMITS = ("limit_value", "ge", "le", "min_length", "max_length")
 _NOUNS = {"rule": "regra", "gateway": "link", "route": "rota", "load balancer": "balanceador", "blocklist": "lista de bloqueio",
           "DNS policy": "política de DNS", "DNS record": "registro de DNS", "port forward": "redirecionamento de porta",
           "outbound NAT": "NAT de saída", "virtual IP": "IP virtual", "DHCP scope": "faixa de DHCP",
@@ -160,13 +184,13 @@ def _portuguese(text: str) -> str:
 
 
 def explain(e: Exception) -> List[Dict[str, str]]:
-    if not isinstance(e, ValidationError):
-        own = getattr(e, "errors", None)             # wizard.AnswerError carries its own list
+    own = getattr(e, "errors", None)
+    if not callable(own):                            # wizard.AnswerError carries its own list
         return own if isinstance(own, list) else [_err("", str(e))]
     out = []
-    for x in e.errors():
+    for x in own():
         known = _PT.get(x["type"])                   # only these are templates: the others may quote what was typed
-        msg = known.format(x.get("ctx", {}).get("limit_value")) if known else _portuguese(x["msg"])
+        msg = known.format(next((x["ctx"][k] for k in _LIMITS if k in x.get("ctx", {})), "")) if known else _portuguese(x["msg"])
         out.append(_err(".".join(str(p) for p in x["loc"] if p != "__root__"), msg))
     return out
 

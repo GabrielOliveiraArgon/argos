@@ -173,8 +173,9 @@ def test_login_errors_are_portuguese_and_logged_without_the_name(ready):
     r = ready.anon.post("/api/login", json={"username": "minha-senha", "password": "errada"}, headers=X)
     assert r.status_code == 401 and r.json()["error"]["message"] == "usuário ou senha incorretos"
     assert "minha-senha" not in str(ready.engine.store.log)
-    r = ready.anon.post("/api/login", json={"username": 1}, headers=X)
-    assert r.json()["error"]["errors"] == [{"path": "password", "message": "campo obrigatório"}]
+    r = ready.anon.post("/api/login", json={"username": "x" * 5000}, headers=X)
+    errors = {e["path"]: e["message"] for e in r.json()["error"]["errors"]}
+    assert errors["password"] == "campo obrigatório"
 
 
 def test_totp_login(ready):

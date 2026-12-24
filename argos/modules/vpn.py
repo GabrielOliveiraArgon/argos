@@ -25,7 +25,7 @@ import threading
 import time
 import zlib
 from pathlib import Path
-from typing import List
+from typing import List, Optional
 
 from ..contracts import RENDERED, RUN, File
 from ..model import ID, PEM, VPN_ID, OvpnLink, ip
@@ -938,6 +938,9 @@ class Vpn:
         from fastapi import APIRouter, Body, Depends, HTTPException, Request, Response
         from ..auth import require_admin
 
+        def pattern(regex: str) -> str:              # pydantic 2 has no \Z, and its $ accepts no final newline
+            return regex.removesuffix(r"\Z") + "$"
+
         def private(response: Response):
             response.headers["Cache-Control"] = "no-store"
         api = APIRouter(dependencies=[Depends(require_admin), Depends(private)])
@@ -957,8 +960,8 @@ class Vpn:
             return openvpn_authority()
 
         @api.post("/openvpn/client")
-        def _client(id: str = Body(..., regex=ID), server: str = Body(..., regex=VPN_ID),
-                    ca_cert: str = Body(None, max_length=20000, regex=PEM), ca_key: str = Body(None, max_length=20000, regex=PEM)):
+        def _client(id: str = Body(..., pattern=pattern(ID)), server: str = Body(..., pattern=pattern(VPN_ID)),
+                    ca_cert: Optional[str] = Body(None, max_length=20000, pattern=pattern(PEM)), ca_key: Optional[str] = Body(None, max_length=20000, pattern=pattern(PEM))):
             """ca_cert and ca_key only for a server not applied yet; otherwise the stored ones sign."""
             if not (ca_cert and ca_key):
                 t = find(engine.running_config().vpn.openvpn, server, "este servidor")
@@ -970,10 +973,10 @@ class Vpn:
             return {"certificate": cert, "private_key": key}
 
         @api.post("/openvpn/import")
-        def _import(request: Request, id: str = Body(..., regex=VPN_ID), content: str = Body(..., max_length=100000),
-                    networks: List[str] = Body(None, max_items=100), gateway: str = Body(None, regex=ID),
+        def _import(request: Request, id: str = Body(..., pattern=pattern(VPN_ID)), content: str = Body(..., max_length=100000),
+                    networks: Optional[List[str]] = Body(None, max_length=100), gateway: Optional[str] = Body(None, pattern=pattern(ID)),
                     username: str = Body("", max_length=128), password: str = Body("", max_length=128),
-                    description: str = Body("", max_length=200), check: bool = Body(True), base_revision: int = Body(None)):
+                    description: str = Body("", max_length=200), check: bool = Body(True), base_revision: Optional[int] = Body(None)):
             """Makes or renews a link from an .ovpn file. The answer never has the keys: that is why this applies by
             itself instead of handing the fields to the panel. Routes of the file are only shown (file_networks). In a renewal, what is not sent stays as it was."""
             from ..engine import ApplyError, explain

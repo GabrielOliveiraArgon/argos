@@ -1,7 +1,7 @@
 # Final test matrix (integrator, two VMs plus client and isp)
 | # | situation | passes when |
 | --- | --- | --- |
-| 1 | clean install from the link on plain Debian 12, with the site's questions | panel answers, LAN browses, nothing open on the WAN |
+| 1 | clean install from the link on plain Debian 13, with the site's questions | panel answers, LAN browses, nothing open on the WAN |
 | 2 | second node joins by code | same revision and hash, virtual IP answers |
 | 3 | block a port, a site, a service, a country; allow it again | proved from the client |
 | 4 | port forward, 1:1, reflection | proved from the isp side and from inside |

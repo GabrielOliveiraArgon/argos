@@ -178,7 +178,7 @@ def test_unavailable_package_is_never_installed(s, monkeypatch):
     monkeypatch.setattr(pk.subprocess, "run", lambda cmd, **k: calls.append(cmd))
     c = s.client(Engine("ids"))                                          # from a restored backup
     r = c.post("/api/packages/ids/install")
-    assert r.status_code == 409 and "correções de segurança" in r.json()["detail"]
+    assert r.status_code == 409 and pk.CATALOG["ids"]["unavailable"] in r.json()["detail"]
     assert not pk.ready("ids") and not pk.needs_backports(["ids"])
     with pytest.raises(RuntimeError, match="correções de segurança"):
         pk.apt_install("ids")
@@ -192,7 +192,7 @@ def test_unavailable_package_in_the_document_reports_once_and_can_be_removed(s, 
     monkeypatch.setattr(pk, "apt_install", REAL_INSTALL)
     pk.service.reconcile()
     pk.service.reconcile()
-    assert len(s.log) == 1 and "correções de segurança" in pk.service.failed["ids"] and not pk.SOURCE.exists()
+    assert len(s.log) == 1 and pk.CATALOG["ids"]["unavailable"] in pk.service.failed["ids"] and not pk.SOURCE.exists()
     assert finished(c, c.post("/api/packages/ids/remove"))["state"] == "done" and s.engine.cfg.packages == []
 
 
@@ -209,8 +209,8 @@ def test_only_the_marked_packages_come_from_backports(available, monkeypatch, tm
     pk._inside_unit("ids")
     cmd, enabled = calls[-1]
     assert enabled and "-t" not in cmd
-    assert cmd[cmd.index("--") + 1:] == ["suricata/bookworm-backports", "libhtp2/bookworm-backports", "suricata-update"]
-    assert pk.SOURCE.read_text() == "deb http://deb.debian.org/debian bookworm-backports main\n"
+    assert cmd[cmd.index("--") + 1:] == ["suricata/trixie-backports", "suricata-update/trixie-backports"]
+    assert pk.SOURCE.read_text() == "deb http://deb.debian.org/debian trixie-backports main\n"
     assert [i for i in pk.CATALOG if pk.needs_backports([i])] == ["ids"]
 
 

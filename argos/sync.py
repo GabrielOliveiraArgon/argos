@@ -19,7 +19,8 @@ from typing import Any, Dict, Optional, Tuple
 
 from fastapi import APIRouter, Request
 from fastapi.responses import JSONResponse, Response
-from pydantic import BaseModel, ValidationError
+from pydantic import BaseModel
+from pydantic.v1 import ValidationError
 from starlette.concurrency import run_in_threadpool
 
 from . import __version__

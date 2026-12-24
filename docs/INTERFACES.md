@@ -42,7 +42,6 @@ Complements ARCHITECTURE.md and wins where they differ. Only the integrator edit
 - A new block only counts for new connections; pausing or blocking a device also cuts the open ones.
 - Counters and per-source limits go back to zero when the rules are reloaded.
 - A rule that ties a computer to an IPv4 gateway does not tie its IPv6, which follows the default route.
-- This version does not detect or block intrusions by inspecting traffic.
 - The recursive DNS mode with DNSSEC needs TCP 53 open to the internet at the provider; without it the network has no DNS. Not tested here.
 - No FTP helper. Passive FTP from inside works like any other connection; active FTP and an FTP server behind a port forward need their own rules.
 
@@ -93,6 +92,12 @@ Complements ARCHITECTURE.md and wins where they differ. Only the integrator edit
 - 1:1 NAT only translates; the user's rules let traffic in, with the internal address as destination.
 - The firewall also clamps TCP MSS to the path on vpn and pppoe interfaces, and applies `one_to_one`.
 - nft tables besides `inet argos`: `inet argos_ids` (ids) and `inet argos_portal` (portal), each owned only by its module.
+
+## Debian 13
+- The only base. Models of the configuration import from `pydantic.v1`; bodies of the API (BaseModel, Body, Query) are pydantic 2.
+- In a body: `pattern=` ends in `$`, never `\Z`; a value that may be null is `Optional[...]`, and Optional without a default is required;
+  a number is not accepted where the type is text. The two kinds of model do not mix in one route.
+- `engine.explain()` translates the errors of both.
 
 ## Restricted mode (only what is allowed)
 - Order for a name, in every group that filters: danger (`dns.danger_domains`, and lists with `beats_allowed` that the group uses),
@@ -175,8 +180,9 @@ Based on the design in the project files (`controle-dispositivos/projeto.md`); t
 
 ## Notary office rules (CNJ)
 - `system.office_class` (1, 2, 3 or not told) only changes advice. The wizard asks it, optional ("class"). No text of ARGOS claims compliance.
-- Intrusion detection is not in this version (docs/IDS_RESEARCH.md): `ids` stays "unavailable" in the catalog, no screen recommends it, and
-  nothing enables backports.
+- `ids`: Suricata 8 from trixie-backports, pinned to that package alone, with detect and block modes. In block mode, if Suricata stops, traffic
+  goes on and a warning shows (queue bypass). It stays "unavailable" in the catalog until the module is joined. Rules are downloaded by each
+  firewall, never kept in the repository.
 
 ## Monitoring (services)
 - Packages `nrpe` (nagios-nrpe-server, monitoring-plugins-basic) and `node_exporter` (prometheus-node-exporter), on 5666 and 9100, only for
@@ -192,7 +198,7 @@ Based on the design in the project files (`controle-dispositivos/projeto.md`); t
   The person who runs the remote server hands over a client file (.ovpn with the certificates inside). The import route of vpn (admin) takes the file with
   `check=true`, which verifies it and answers a summary without secrets, or `check=false`, which saves it and goes through the normal apply, with
   its 60 s to confirm. Only the options ARGOS knows are taken, by name;
-  scripts, plugins, management and any other directive are listed as ignored and never reach a file. No secret goes to the log or the answer.
+  the file is refused when it has scripts, plugins, management or any directive it does not know. No secret goes to the log or the answer.
   From pfSense, decide by the client's `compression` field, not by allow_compression: LZO (any comp-lzo variant) is `legacy_lzo: true`; empty or
   "none" is false; lz4 or anything else is false with a note that the link may not work. The wrong value connects and passes nothing.
 

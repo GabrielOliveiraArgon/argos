@@ -194,7 +194,7 @@ class PortIn(B):
 
 class WolIn(B):
     interface: str
-    mac: str = Field(..., regex=r"^([0-9a-fA-F]{2}[:-]){5}[0-9a-fA-F]{2}\Z")
+    mac: str = Field(..., pattern=r"^([0-9a-fA-F]{2}[:-]){5}[0-9a-fA-F]{2}$")
 
 
 class ToolIn(B):
