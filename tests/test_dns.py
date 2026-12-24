@@ -40,9 +40,8 @@ DNS = dict(
              {"id": "r3", "name": "out.lan", "type": "CNAME", "value": "example.org"}])
 
 
-def build(cfg, now=datetime(2026, 12, 23, 10, 0), tweak=lambda view: None):
+def build(cfg, now=datetime(2026, 12, 23, 10, 0)):
     view = D.View(cfg, now)
-    tweak(view)
     lines, index = D.compile_filters(cfg, view)
     lists.write(D.lists.DIR / "index", (f"{d}\t{','.join(index[d])}\n" for d in sorted(index)))
     view.index = lists.Index(lists.DIR / "index")
@@ -102,25 +101,23 @@ def test_danger_allow_block_default_order():
     """danger beats allowed, allowed beats blocks, and a closed group blocks the rest."""
     put("bad", "evil.gov.br", "worst.com")
     put("ads", "gov.br", "ads.com")
-    cfg = config(blocklists=BL, forward_zones=[{"id": "z", "domain": "rede.interna", "servers": ["10.0.0.5"]}],
+    cfg = config(blocklists=[BL[0], {**BL[1], "beats_allowed": True}], danger_domains=["golpe.org.br"], forward_zones=[{"id": "z", "domain": "rede.interna", "servers": ["10.0.0.5"]}],
                  records=[{"id": "r", "name": "srv.lan", "value": "192.168.50.7"}],
-                 policies=[{"id": "default", "name": "Todos", "blocklists": ["ads"], "safe_search": True,
+                 policies=[{"id": "default", "name": "Todos", "blocklists": ["ads", "bad"], "safe_search": True, "default_action": "deny",
                             "allowed_domains": ["gov.br", "ok.worst.com", "www.google.com", "sub.evil.gov.br", "org.br"],
                             "blocked_domains": ["x.org.br"]},
                            {"id": "open", "name": "Aberto", "clients": ["192.168.50.9"]}])
-
-    def tweak(view):
-        view.default.danger, view.default.deny = {"bad"}, True
-    view, conf = build(cfg, tweak=tweak)
+    view, conf = build(cfg)
     ask, c = unbound(conf, view.records), "192.168.50.200"
     want = {"www.gov.br": "allowed", "gov.br": "allowed", "evil.gov.br": "list:bad", "a.evil.gov.br": "list:bad", "sub.evil.gov.br": "list:bad",
             "ok.worst.com": "list:bad", "ads.com": "list:ads", "random.com": "not_allowed", "com": "not_allowed", "srv.lan": "record",
-            "pc.rede.interna": "allowed", "www.google.com": "safe_search", "www.google.com.br": "not_allowed", "x.org.br": "allowed"}
+            "pc.rede.interna": "allowed", "www.google.com": "safe_search", "www.google.com.br": "not_allowed", "x.org.br": "allowed",
+            "www.golpe.org.br": "danger"}
     for n, reason in want.items():
         status, got, _ = view.verdict(n, c)
         assert got == reason, n
         assert (ask(n, c) == "always_nxdomain") == (status == "blocked"), (n, ask(n, c))
-        assert ask(n, "192.168.50.9") in ("resolve", "record")
+        assert (ask(n, "192.168.50.9") == "always_nxdomain") == (reason == "danger"), n
 
 
 def test_schedule():

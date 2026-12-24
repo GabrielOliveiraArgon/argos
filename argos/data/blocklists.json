@@ -1,8 +1,8 @@
 [
- {"id": "anuncios", "name": "Anúncios e rastreadores (OISD)", "url": "https://small.oisd.nl/domainswild2", "description": "Cerca de 70 mil domínios, com poucos bloqueios indevidos.", "recommended": true},
- {"id": "phishing", "name": "Golpes e phishing (Phishing Army)", "url": "https://phishing.army/download/phishing_army_blocklist.txt", "description": "Cerca de 150 mil domínios de páginas falsas.", "recommended": true},
- {"id": "adulto", "name": "Conteúdo adulto (OISD)", "url": "https://nsfw-small.oisd.nl/domainswild2", "description": "Cerca de 17 mil domínios.", "recommended": false},
- {"id": "ameacas", "name": "Ameaças (HaGeZi)", "url": "https://cdn.jsdelivr.net/gh/hagezi/dns-blocklists@latest/wildcard/tif.medium-onlydomains.txt", "description": "Cerca de 280 mil domínios de vírus e golpes. Use com 2 GB de memória ou mais.", "recommended": false},
- {"id": "anuncios_amplo", "name": "Anúncios e rastreadores, versão ampla (HaGeZi)", "url": "https://cdn.jsdelivr.net/gh/hagezi/dns-blocklists@latest/wildcard/multi-onlydomains.txt", "description": "Cerca de 200 mil domínios.", "recommended": false},
- {"id": "hosts_unificado", "name": "Lista unificada (StevenBlack)", "url": "https://raw.githubusercontent.com/StevenBlack/hosts/master/hosts", "description": "Cerca de 95 mil domínios de anúncios e programas nocivos.", "recommended": false}
+ {"id": "anuncios", "name": "Anúncios e rastreadores (OISD)", "url": "https://small.oisd.nl/domainswild2", "description": "Cerca de 70 mil domínios, com poucos bloqueios indevidos.", "recommended": true, "beats_allowed": false},
+ {"id": "phishing", "name": "Golpes e phishing (Phishing Army)", "url": "https://phishing.army/download/phishing_army_blocklist.txt", "description": "Cerca de 150 mil domínios de páginas falsas.", "recommended": true, "beats_allowed": true},
+ {"id": "adulto", "name": "Conteúdo adulto (OISD)", "url": "https://nsfw-small.oisd.nl/domainswild2", "description": "Cerca de 17 mil domínios.", "recommended": false, "beats_allowed": false},
+ {"id": "ameacas", "name": "Ameaças (HaGeZi)", "url": "https://cdn.jsdelivr.net/gh/hagezi/dns-blocklists@latest/wildcard/tif.medium-onlydomains.txt", "description": "Cerca de 280 mil domínios de vírus e golpes. Use com 2 GB de memória ou mais.", "recommended": false, "beats_allowed": true},
+ {"id": "anuncios_amplo", "name": "Anúncios e rastreadores, versão ampla (HaGeZi)", "url": "https://cdn.jsdelivr.net/gh/hagezi/dns-blocklists@latest/wildcard/multi-onlydomains.txt", "description": "Cerca de 200 mil domínios.", "recommended": false, "beats_allowed": false},
+ {"id": "hosts_unificado", "name": "Lista unificada (StevenBlack)", "url": "https://raw.githubusercontent.com/StevenBlack/hosts/master/hosts", "description": "Cerca de 95 mil domínios de anúncios e programas nocivos.", "recommended": false, "beats_allowed": false}
 ]

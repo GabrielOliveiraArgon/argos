@@ -94,10 +94,11 @@ class Policy:
     def __init__(self, p, dns: Dns, on: bool):
         self.id = p.id
         self.nets = [ipaddress.ip_network(c) for c in p.clients] if p.enabled else []
-        known = {b.id for b in dns.blocklists if b.enabled} if on else set()
-        self.danger: Set[str] = set()                # lists that beat the allowed names
-        self.lists: Set[str] = known & set(p.blocklists)
-        self.deny = False                            # block whatever is not allowed
+        used = [b for b in dns.blocklists if on and b.enabled and b.id in p.blocklists]
+        self.danger: Set[str] = {b.id for b in used if b.beats_allowed}
+        self.lists: Set[str] = {b.id for b in used} - self.danger
+        self.danger_names: Set[str] = set(dns.danger_domains) if on else set()
+        self.deny = on and p.default_action == "deny"
         # A domain with servers of its own is always meant to resolve.
         self.allowed: Set[str] = set(p.allowed_domains) | {z.domain for z in dns.forward_zones if z.enabled} if on else set()
         self.safe = on and p.safe_search
@@ -133,7 +134,7 @@ class View:
 
     def verdict(self, name: str, client: str) -> Tuple[str, str, str]:
         """(allowed|blocked, reason, policy id). Reasons: "", record, allowed, safe_search, rule,
-        encrypted_dns, service:<id>, list:<id>, not_allowed."""
+        danger, encrypted_dns, service:<id>, list:<id>, not_allowed."""
         p, names = self.policy(client), list(suffixes(name.lower().rstrip(".")))
         allow = any(n in p.allowed for n in names)
         return (*self._walk(p, names, allow), p.id)
@@ -142,6 +143,8 @@ class View:
         for i, n in enumerate(names):
             if n in self.records:
                 return "allowed", "record"
+            if n in p.danger_names:
+                return "blocked", "danger"
             found = self.index.get(n) if n and self.index and (p.lists or p.danger) else []
             hit = next((x for x in found if x in p.danger or not allow and x in p.lists), None)
             if not allow and n in p.own:
@@ -173,7 +176,7 @@ def networks(cfg: Config) -> List[str]:
 # ---------- filters ----------
 def compile_filters(cfg: Config, view: View) -> Tuple[List[str], Dict[str, List[str]]]:
     """(lines of filters.conf, list index). Pure except for reading the downloaded lists."""
-    pols = [p for p in view.policies if p.lists or p.danger or p.deny or p.own or p.safe]
+    pols = [p for p in view.policies if p.lists or p.danger or p.danger_names or p.deny or p.own or p.safe]
     used = sorted({i for p in pols for i in p.lists | p.danger})
     owners: Dict[str, int] = {}                      # name -> bit per list
     for n, lid in enumerate(used):
@@ -195,6 +198,8 @@ def compile_filters(cfg: Config, view: View) -> Tuple[List[str], Dict[str, List[
             danger[d] = bad
         blocks[d] = block
     for i, p in enumerate(pols):
+        for d in p.danger_names:
+            danger[d] = danger.get(d, 0) | 1 << i
         for d in list(p.own) + ([""] if p.deny else []):
             blocks[d] = blocks.get(d, 0) | 1 << i
         for d in p.allowed:
@@ -219,7 +224,7 @@ def compile_filters(cfg: Config, view: View) -> Tuple[List[str], Dict[str, List[
         return m
 
     zones: Dict[str, List[int]] = {}                 # name -> [block bits, allow bits]
-    for d in blocks:
+    for d in blocks.keys() | danger.keys():
         m = blocked(d)
         # Already covered by a parent, unless an allowed name in between opens it again.
         if m and d not in view.records and m & ~(above(d, True) & ~over(allows, suffixes(d))):

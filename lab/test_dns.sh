@@ -47,6 +47,8 @@ server:
   local-data: "forcesafesearch.google.com. 60 IN A 203.0.113.99"
   local-zone: "www.orgao.blocked.test." transparent
   local-data: "www.orgao.blocked.test. 60 IN CNAME cdn.ads.example.com."
+  local-zone: "www.orgao.example.net." transparent
+  local-data: "www.orgao.example.net. 60 IN CNAME cdn.ads.example.com."
 X
 touch /srv/q.log; chown unbound /srv/q.log
 printf '0.0.0.0 ads.example.com\n0.0.0.0 tracker.example.net\n' > /srv/www/ads.txt
@@ -251,6 +253,22 @@ is "DNS over TLS for clients" "$(lab ssh "$N" client "dig +tls +short @192.168.5
 is "DNS over HTTPS for clients" "$(lab ssh "$N" client "dig +https -p 8053 +short @192.168.50.2 www.example.net; dig +https -p 8053 @192.168.50.2 ads.example.com | grep -o NXDOMAIN")" "203.0.113.80?NXDOMAIN"
 is "extra client network" "$(lab ssh "$N" isp "dig +time=2 +tries=1 +short -b 198.51.100.9 @10.10.1.2 www.example.net")" "203.0.113.80"
 is "log without client addresses" "$(lab ssh "$N" fw1 "sleep 1; grep -c . /tmp/rows; grep -c 192.168.50 /tmp/rows")" "[1-9]*?0"
+
+echo "--- only what is allowed"
+base ',"danger_domains":["golpe.gov.br"]' | sed 's/"name":"Bad",/"name":"Bad","beats_allowed":true,/; s/"clients":\["192.168.50.5"\],/&"default_action":"deny","allowed_domains":["gov.br","example.org","www.google.com","orgao.example.net"],/' | put
+apply; daemon; wait_for 's["dns"]["domains_blocked"]==3 and not s["dns"]["updating"]'
+asks <<EOF
+allowed domain | 192.168.50.5 | www.receita.gov.br | A | NOERROR 203.0.113.80
+anything else is closed | 192.168.50.5 | www.example.com | A | NXDOMAIN
+danger list inside an allowed domain | 192.168.50.5 | www.casino.example.org | A | NXDOMAIN
+danger name inside an allowed domain | 192.168.50.5 | login.golpe.gov.br | A | NXDOMAIN
+allowed alias to a name that is not allowed | 192.168.50.5 | www.orgao.example.net | A | NOERROR cdn.ads.example.com. 203.0.113.80
+allowed search is still the safe one | 192.168.50.5 | www.google.com | A | NOERROR forcesafesearch.google.com. 203.0.113.99
+search that is not allowed | 192.168.50.5 | www.bing.com | A | NXDOMAIN
+own record | 192.168.50.5 | servidor.lan | A | NOERROR 192.168.50.7
+danger name in the default group | $D | golpe.gov.br | A | NXDOMAIN
+the default group stays open | $D | www.example.com | A | NOERROR 203.0.113.80
+EOF
 
 echo "--- 200 thousand domains"
 BIG=',{"id":"big","name":"Big","url":"http://10.10.1.1/big.txt"}'; BIGID=',"big"'
