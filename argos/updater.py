@@ -66,8 +66,8 @@ CHECK_S, RETRY_S = 6 * 3600, 600
 HANDOVER_S, PEER_WAIT_S = 60, 900
 STARTED = time.time()
 BOTH_NODES = ("argos-firewall", "argos-unbound", "argos-keepalived", "argos-conntrackd", "argos-ulogd")
-# What install.sh places outside /opt/argos. AppArmor reads its additions again at the next boot; that directory also
-# holds other programs' additions, so only the files with an ARGOS block count.
+# What install.sh places outside /opt/argos. AppArmor's directory also holds other programs' additions,
+# so only the files with an ARGOS block count.
 PLACED = ("etc/systemd/system/argos*.service", "etc/systemd/journald@argos-dns.conf", "etc/tmpfiles.d/argos.conf",
           "usr/local/bin/argos", "etc/apparmor.d/local/usr.sbin.*")
 BLOCK = b"# BEGIN ARGOS"
@@ -338,6 +338,17 @@ def schema(path: Path) -> int:
     return (read(path).get("config") or {}).get("schema_version", 1)
 
 
+def reload_profile(path: Path) -> None:
+    """A refusal must not stop the undo: the next boot reads the file again."""
+    try:
+        if (FS / "sys/module/apparmor/parameters/enabled").read_text().strip() == "Y" and path.is_file():
+            r = subprocess.run(["apparmor_parser", "-r", str(path)], capture_output=True, text=True, timeout=60)
+            if r.returncode:
+                log.warning("apparmor_parser %s: %s", path.name, r.stderr.strip()[-300:])
+    except (OSError, subprocess.SubprocessError) as e:
+        log.warning("apparmor_parser %s: %s", path.name, e)
+
+
 def undo(previous: str) -> None:
     """Uses nothing of the version that failed, not even its installer."""
     target = OPT / "releases" / previous
@@ -353,6 +364,8 @@ def undo(previous: str) -> None:
         if path.is_file() and path != config:
             to = FS / path.relative_to(saved)
             write_atomic(to, path.read_bytes(), path.stat().st_mode & 0o777)
+            if to.parent.name == "local":
+                reload_profile(to.parent.parent / to.name)
     link = OPT / "current.new"
     link.unlink(missing_ok=True)
     link.symlink_to(f"releases/{previous}")

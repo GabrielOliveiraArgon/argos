@@ -580,7 +580,9 @@ def test_peer_route_needs_the_pair_key(launched, monkeypatch):
     assert call("s" * 32, "2").status_code == 401    # replay
 
 
-def test_undo_restores_only_the_apparmor_additions_of_argos(box, monkeypatch):
+@pytest.mark.parametrize("enabled, failure", [("Y", None), ("Y", 1), ("Y", FileNotFoundError("apparmor_parser")),
+                                              ("Y", subprocess.TimeoutExpired("apparmor_parser", 60)), ("N", None)])
+def test_undo_restores_and_reloads_only_the_apparmor_additions_of_argos(box, monkeypatch, enabled, failure):
     monkeypatch.setattr(up, "PLACED", REAL_PLACED)
     local = box.fs / "etc/apparmor.d/local"
     local.mkdir(parents=True)
@@ -588,9 +590,26 @@ def test_undo_restores_only_the_apparmor_additions_of_argos(box, monkeypatch):
     for name in ("usr.sbin.unbound", "usr.sbin.chronyd"):
         (local / name).write_text(old)
     (local / "usr.sbin.cupsd").write_text("before\n")
+    for name in ("usr.sbin.unbound", "usr.sbin.chronyd", "usr.sbin.cupsd"):
+        (local.parent / name).write_text("profile")
+    flag = box.fs / "sys/module/apparmor/parameters/enabled"
+    flag.parent.mkdir(parents=True)
+    flag.write_text(enabled + "\n")
+    reloaded = []
+
+    def run(cmd, **kw):
+        assert cmd[:2] == ["apparmor_parser", "-r"]
+        assert (local / Path(cmd[2]).name).read_text() == old             # the file is back before its profile is read
+        reloaded.append(cmd[2])
+        if isinstance(failure, Exception):
+            raise failure
+        return SimpleNamespace(returncode=failure or 0, stderr="refused")
     up.snapshot()
+    monkeypatch.setattr(up.subprocess, "run", run)
     for path in local.iterdir():
         path.write_text("after\n")
     up.undo(OLD)
     assert {p.name: p.read_text() for p in local.iterdir()} == {
         "usr.sbin.unbound": old, "usr.sbin.chronyd": old, "usr.sbin.cupsd": "after\n"}
+    assert sorted(reloaded) == ([str(local.parent / n) for n in ("usr.sbin.chronyd", "usr.sbin.unbound")] if enabled == "Y" else [])
+    assert box.link() == f"releases/{OLD}" and ("restart", "argos") in box.calls
