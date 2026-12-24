@@ -148,6 +148,10 @@ SRV = [dict(address="10.0.0.5", port=1)]
     dict(services=dict(load_balancers=[dict(id=i, interface="wan1", port=443, servers=SRV) for i in "bc"])),
     dict(interfaces=[dict(id="lan", device="br0", role="lan", kind="bridge", members=["w0"]), dict(id="wan1", device="w0", role="wan")]),
     dict(interfaces=[dict(id="lan", device="wg_casa", role="lan")]),
+    dict(system=dict(web_port=22)), dict(system=dict(web_port=53)), dict(system=dict(ssh_port=8443)),
+    dict(interfaces=[dict(id="lan", device="l0", role="lan", mode="static", addresses={"a": ["192.168.0.2/24"], "b": ["192.168.0.3/24"]}),
+                     dict(id="wan1", device="w0", role="wan", mode="static", addresses={"a": ["192.168.0.50/24"]})]),
+    dict(packages=["wireguard", "haproxy", "upnp"], services=dict(load_balancers=[dict(id="b", interface="wan1", port=5000, servers=SRV)])),
     dict(qos=dict(classes=[dict(id="a", min_pct=80, max_pct=10)])),
 ])
 def test_clashes_are_refused(bad):
@@ -162,4 +166,5 @@ def test_two_tunnels_are_fine_when_apart():
 def test_digest_survives_new_fields():
     c = full()
     assert "services" not in c.document() and Config(**c.document()) == c
+    assert c.document()["schema_version"] == 1        # migrate.py depends on it
     assert Config(**c.document()).digest() == c.digest() != full(packages=[]).digest()
