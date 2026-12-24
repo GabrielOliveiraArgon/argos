@@ -10,7 +10,7 @@ vm() { $PY lab/lab.py ssh $LAB fw1 "$@"; }
 is() { if [ "$2" = "$3" ]; then echo "PASS $1"; else echo "FAIL $1: got '$2', want '$3'"; bad=1; fi; }
 vm mkdir -p /opt/argos
 mkdir -p "$tmp/argos/modules" "$tmp/web"
-cp argos/{__init__,__main__,api,auth,contracts,engine,model}.py "$tmp/argos/"; cp -r tests lab/core_ldap.py "$tmp/"
+cp argos/{__init__,__main__,api,auth,contracts,engine,migrate,model}.py "$tmp/argos/"; cp -r tests lab/core_ldap.py "$tmp/"
 echo '<p>argos' > "$tmp/web/index.html"
 cat > "$tmp/argos/modules/fake.py" <<'EOF'
 import subprocess
@@ -36,7 +36,6 @@ for m in network feeds firewall wan qos dns dhcp vpn ids portal services extras 
 echo "from .modules.fake import Fake; module = Fake('logs')" > "$tmp/argos/logs.py"
 echo "async def run(ctx): pass
 def snapshot(ctx): return {}" > "$tmp/argos/metrics.py"
-echo "def migrate(doc): return doc" > "$tmp/argos/migrate.py"
 for m in packages updater; do printf 'import fastapi\ndef router(e, c): return fastapi.APIRouter()\n' > "$tmp/argos/$m.py"; done
 echo "def build(a): raise ValueError('x')" > "$tmp/argos/wizard.py"
 echo "import fastapi

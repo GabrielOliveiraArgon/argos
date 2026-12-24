@@ -13,11 +13,6 @@ from argos import auth, engine as eng
 from argos.contracts import File
 from argos.model import Config
 
-try:
-    import argos.migrate  # noqa: F401
-except ImportError:                                  # until its module is merged
-    sys.modules["argos.migrate"] = types.SimpleNamespace(migrate=lambda doc: doc)
-
 PW = "senha-de-teste-1"
 HASHED = auth.hash_password(PW)
 USERS = [{"username": "admin", "password_hash": HASHED, "role": "admin"},
@@ -283,6 +278,24 @@ def test_one_apply_at_a_time(e, monkeypatch):
     with e._lock(), pytest.raises(eng.ApplyError) as err:
         e.confirm()
     assert err.value.code == "busy"
+
+
+def test_only_parts_of_a_later_version_may_be_missing(monkeypatch):
+    def fake(name):
+        if name.endswith(missing):
+            raise ModuleNotFoundError(name=name)
+        if name.endswith("qos"):
+            raise ModuleNotFoundError(name="outra_biblioteca")
+        return types.SimpleNamespace(module=name)
+    monkeypatch.setattr(eng.importlib, "import_module", fake)
+    missing = "vpn"
+    with pytest.raises(ModuleNotFoundError):         # qos exists but is broken
+        eng.load_modules()
+    missing = ("vpn", "qos")
+    assert len(eng.load_modules()) == len(eng.MODULE_NAMES) + 1 - 2
+    missing = ("firewall", "qos")
+    with pytest.raises(ModuleNotFoundError):
+        eng.load_modules()
 
 
 def test_every_model_message_is_translated():

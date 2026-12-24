@@ -27,11 +27,13 @@ from typing import Any, Callable, Dict, List, Optional, Tuple
 from pydantic import ValidationError
 
 from .contracts import ETC, RENDERED, RUN, VAR, File
+from .migrate import migrate
 from .model import Config
 
 log = logging.getLogger("argos.engine")
 MODULE_NAMES = ("network", "feeds", "firewall", "wan", "qos", "dns", "dhcp", "vpn", "ids", "portal", "services", "extras",
                 "ha")                                # apply order
+ESSENTIAL = {"network", "firewall", "wan", "dns", "dhcp", "ha", "logs"}
 CONFIRM_S = 60
 LOCK_WAIT_S = 30
 KEEP_REVISIONS = 200
@@ -51,7 +53,18 @@ def _err(path: str, message: str) -> Dict[str, str]:
 
 def load_modules() -> list:
     names = [f"argos.modules.{n}" for n in MODULE_NAMES] + ["argos.logs"]    # logs owns ulogd.conf
-    return [importlib.import_module(n).module for n in names]
+    return [m.module for m in map(load_part, names) if m]
+
+
+def load_part(name: str):
+    """None if the part is not in this version yet. The essential ones must exist, and any other import error is an error."""
+    try:
+        return importlib.import_module(name)
+    except ModuleNotFoundError as e:
+        if e.name != name or name.rpartition(".")[2] in ESSENTIAL:
+            raise
+        log.warning("%s is not part of this version", name)
+        return None
 
 
 def as_dict(cfg: Config) -> Dict[str, Any]:
@@ -60,7 +73,6 @@ def as_dict(cfg: Config) -> Dict[str, Any]:
 
 def load_document(doc: Dict[str, Any]) -> Config:
     """Any document that was ever saved, whatever the version that wrote it."""
-    from .migrate import migrate
     return Config.parse_obj(migrate(doc))
 
 
