@@ -380,6 +380,29 @@ def test_button_and_result(launched):
     assert (u.status()["state"], u.status()["error"]) == ("idle", "motivo")
 
 
+def test_a_later_check_keeps_the_reason_of_the_failure(launched, monkeypatch):
+    e = Engine(automatic=False)
+    u = up.Updater(e, Context("a", lambda: e.cfg, Store()))
+
+    def offline():
+        raise up.UpdateError("sem internet")
+    monkeypatch.setattr(up, "latest", lambda: (NEW, ""))
+    u.check()
+    u.give_up("não subiu")
+    u.check()
+    assert u.status()["error"] == "não subiu"
+    monkeypatch.setattr(up, "latest", offline)
+    with pytest.raises(up.UpdateError):
+        u.check()
+    monkeypatch.setattr(up, "latest", lambda: (NEW, ""))
+    u.check()
+    assert u.status()["error"] is None                                   # being offline is over
+    u.give_up("não subiu")
+    monkeypatch.setattr(up, "latest", lambda: ("9.0.0", ""))
+    u.check()
+    assert u.status()["error"] is None                                   # another version on offer
+
+
 def test_failed_download_ends_the_attempt(launched, monkeypatch):
     def fetch(v):
         raise up.UpdateError("sem internet")

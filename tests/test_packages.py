@@ -13,7 +13,7 @@ from argos.engine import ApplyError
 from argos.model import Config, PackageId
 
 
-REAL_INSTALL = pk.apt_install
+REAL_INSTALL, REAL_READY = pk.apt_install, pk.ready
 
 
 class Engine:
@@ -170,10 +170,15 @@ def test_debian_units_are_masked_before_apt(monkeypatch):
     assert calls[-1][-3:] == ["install", "--", "avahi-daemon"] and "--no-remove" in calls[-1]
 
 
-def test_unavailable_package_is_never_installed(s, monkeypatch):
+@pytest.fixture
+def unavailable(monkeypatch):
+    monkeypatch.setitem(pk.CATALOG, "ids", {**pk.CATALOG["ids"], "unavailable": "sem correções de segurança"})
+
+
+def test_unavailable_package_is_never_installed(s, unavailable, monkeypatch):
     calls = []
-    monkeypatch.undo()
-    monkeypatch.setattr(sync, "writable", lambda ctx: (True, ""))
+    monkeypatch.setattr(pk, "apt_install", REAL_INSTALL)
+    monkeypatch.setattr(pk, "ready", REAL_READY)
     monkeypatch.setattr(pk, "missing", lambda i: [])                     # even with its Debian packages already here
     monkeypatch.setattr(pk.subprocess, "run", lambda cmd, **k: calls.append(cmd))
     c = s.client(Engine("ids"))                                          # from a restored backup
@@ -187,7 +192,7 @@ def test_unavailable_package_is_never_installed(s, monkeypatch):
     assert row["unavailable"] and row["installed"] and not row["ready"]
 
 
-def test_unavailable_package_in_the_document_reports_once_and_can_be_removed(s, monkeypatch):
+def test_unavailable_package_in_the_document_reports_once_and_can_be_removed(s, unavailable, monkeypatch):
     c = s.client(Engine("ids"))
     monkeypatch.setattr(pk, "apt_install", REAL_INSTALL)
     pk.service.reconcile()
@@ -196,25 +201,19 @@ def test_unavailable_package_in_the_document_reports_once_and_can_be_removed(s, 
     assert finished(c, c.post("/api/packages/ids/remove"))["state"] == "done" and s.engine.cfg.packages == []
 
 
-@pytest.fixture
-def available(monkeypatch):
-    """The catalog as it would be on a Debian whose backports have a supported version."""
-    monkeypatch.setitem(pk.CATALOG, "ids", {k: v for k, v in pk.CATALOG["ids"].items() if k != "unavailable"})
-
-
-def test_only_the_marked_packages_come_from_backports(available, monkeypatch, tmp_path):
+def test_only_the_marked_packages_come_from_backports(monkeypatch, tmp_path):
     calls = []
     monkeypatch.setattr(pk, "SOURCE", tmp_path / "x.list")
     monkeypatch.setattr(pk.subprocess, "run", lambda cmd, **k: calls.append((cmd, pk.SOURCE.exists())))
     pk._inside_unit("ids")
     cmd, enabled = calls[-1]
     assert enabled and "-t" not in cmd
-    assert cmd[cmd.index("--") + 1:] == ["suricata/bookworm-backports", "libhtp2/bookworm-backports", "suricata-update"]
-    assert pk.SOURCE.read_text() == "deb http://deb.debian.org/debian bookworm-backports main\n"
+    assert cmd[cmd.index("--") + 1:] == ["suricata/trixie-backports"]
+    assert pk.SOURCE.read_text() == "deb http://deb.debian.org/debian trixie-backports main\n"
     assert [i for i in pk.CATALOG if pk.needs_backports([i])] == ["ids"]
 
 
-def test_backports_stay_only_while_a_package_needs_them(available, s, monkeypatch):
+def test_backports_stay_only_while_a_package_needs_them(s, monkeypatch):
     c = s.client(Engine("snmp"))
     pk.service.reconcile()
     assert not pk.SOURCE.exists()
