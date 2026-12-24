@@ -836,11 +836,13 @@ class Services(M):
     exporter_clients: List[str] = []                 # package node_exporter: Prometheus servers
     lldp_interfaces: List[str] = []                  # package lldp
     ups_host: Optional[str] = None                   # package ups: None = USB, else a remote NUT server
+    ups_driver: Literal["usbhid-ups", "nutdrv_qx"] = "usbhid-ups"   # nutdrv_qx: Megatec/Q1, common in Brazil
     ups_shutdown_pct: int = Field(20, ge=5, le=90)
     acme_domain: Optional[str] = None                # package acme: certificate for the panel
     acme_email: str = Field("", max_length=200, regex=r"^([^\s@<>,;]+@[^\s@<>,;]+)?\Z")
     load_balancers: List[LoadBalancer] = []          # package haproxy
-    auto_backup: bool = True                         # one encrypted copy a day in /var/lib/argos/backups
+    auto_backup: bool = True                         # one encrypted copy a day in /var/lib/argos/backups, once there is a passphrase
+    auto_backup_passphrase: Optional[str] = Field(None, min_length=12, max_length=128, secret=True)   # opens the copy on any machine
     auto_backup_keep: int = Field(14, ge=1, le=365)
 
     @validator("ntp_upstreams", each_item=True)
@@ -850,6 +852,10 @@ class Services(M):
     @validator("snmp_clients", "nrpe_clients", "exporter_clients", each_item=True)
     def _c(cls, v):
         return norm_net(v)
+
+    @validator("auto_backup_passphrase")
+    def _phrase(cls, v):
+        return one_line(v) if v is not None else v
 
     @validator("ups_host")
     def _uh(cls, v):

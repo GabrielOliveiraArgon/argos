@@ -178,3 +178,5 @@ Based on the design in the project files (`controle-dispositivos/projeto.md`); t
 ## Backup
 - `POST /api/backup {passphrase}` downloads the document, secrets included, encrypted (scrypt + AES-256-GCM, python3-cryptography);
   `POST /api/backup/restore {file, passphrase}` migrates, validates and goes through a normal apply. Never an unencrypted file with secrets.
+- The daily copy uses the same format with `services.auto_backup_passphrase`. Without a passphrase there is no daily copy, and a warning says so;
+  the applied revisions kept by the engine still allow going back.
