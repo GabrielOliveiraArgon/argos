@@ -1,0 +1,40 @@
+feature,area,priority,original,clone,notes
+Stateful firewall rules in order,firewall,must,yes,no,
+Block and allow by port,firewall,must,yes,no,
+Aliases for addresses and ports,firewall,must,yes,no,
+Port forward with reflection,nat,must,yes,no,
+Outbound NAT automatic and manual,nat,must,yes,no,
+Rule schedules,firewall,should,yes,no,
+Block sites by domain with subdomains,dns,must,yes,no,
+Subscribed blocklists with automatic update,dns,must,yes,no,
+Allowlist that beats the lists,dns,must,yes,no,
+Policies by client group,dns,must,yes,no,
+Block whole services,dns,should,yes,no,
+Safe search,dns,should,yes,no,
+Encrypted upstream DNS and DNSSEC,dns,must,yes,no,
+Own DNS records,dns,must,yes,no,
+Stop clients from bypassing the DNS,dns,should,yes,no,
+DHCP server with reservations,dhcp,must,yes,no,
+Virtual IP shared by two firewalls,ha,must,yes,no,
+Configuration replicated between firewalls,ha,must,yes,no,
+Open connections survive failover,ha,must,yes,no,
+Link failover by priority,wan,must,yes,no,
+Load balancing between links,wan,should,yes,no,
+Policy routing by rule,wan,should,yes,no,
+Firewall and DNS and event logs,logs,must,yes,no,
+Metrics with history,metrics,must,yes,no,
+Interactive dashboard,dashboard,must,yes,no,
+Users with roles and two-factor login,system,must,yes,no,
+Backup restore and revision history,system,must,yes,no,
+Automatic rollback of unconfirmed changes,system,must,no,no,ours
+Installer from one link,install,must,yes,no,
+Diagnostics ping traceroute dns connections,tools,should,yes,no,
+VLAN interfaces,network,should,yes,no,
+Remote syslog,logs,could,yes,no,
+WireGuard VPN,vpn,should,yes,no,stage 2
+OpenVPN and IPsec,vpn,could,yes,no,stage 3
+Traffic shaping,qos,should,yes,no,stage 2
+Intrusion detection,ids,should,yes,no,stage 2
+Captive portal,portal,could,yes,no,stage 3
+Dynamic DNS,services,could,yes,no,stage 2
+Block by country and address reputation lists,firewall,should,yes,no,stage 2

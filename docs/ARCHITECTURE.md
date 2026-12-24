@@ -1,0 +1,122 @@
+# ARGOS architecture
+
+A firewall, DNS filter and high-availability gateway for Debian 12, driven by a web
+interface on one port (8443 by default). Clean-room: features of pfSense, AdGuard Home
+and Pi-hole, none of their code, text, lists of theirs, icons or look.
+
+## Stack
+Debian packages only, so security updates come from Debian: nftables, unbound,
+dnsmasq (DHCP only), keepalived (VRRP), conntrackd, Python 3.11 with python3-fastapi 0.92,
+pydantic 1.10, uvicorn 0.17, python3-httpx. No pip, no Node, no build step, no CDN.
+Front end: plain ES modules, CSS and SVG served by the daemon. SQLite for logs and metrics.
+
+## Shape
+One systemd service, `argos.service` (`python3 -m argos`), installed in /opt/argos.
+One configuration document (`argos/model.py`) -> pure renderers -> files in
+/etc/argos/rendered -> validated by the real tool -> loaded.
+
+Apply: validate -> render all -> stage -> check all -> save files -> module.apply in order.
+Any failure restores the previous files and re-applies. After an apply started from the UI
+the new configuration must be confirmed in 60 s or it is rolled back, so nobody locks
+themselves out. Each confirmed configuration is a numbered revision that can be restored.
+
+The rules stay loaded if the daemon dies or is stopped. At boot, `argos-firewall.service`
+loads the last ruleset before the network comes up, without waiting for the daemon.
+
+## Modules and owners (one writer per path)
+| part | files |
+| --- | --- |
+| firewall | argos/modules/firewall.py, tests/test_firewall.py, lab/test_firewall.sh |
+| network + wan | argos/modules/network.py, wan.py, tests/test_wan.py, lab/test_wan.sh |
+| dns + dhcp | argos/modules/dns.py, dhcp.py, argos/lists.py, argos/data/*, tests/test_dns.py, tests/test_dhcp.py, lab/test_dns.sh |
+| ha | argos/modules/ha.py, argos/sync.py, tests/test_ha.py, lab/test_ha.sh |
+| core + api | argos/__main__.py, engine.py, store.py, auth.py, api.py, metrics.py, logs.py, tests/test_core.py, tests/test_api.py |
+| ui | web/**, tests/ui/** |
+| installer | install.sh, packaging/**, README.md, lab/test_install.sh |
+| integrator | model.py, contracts.py, docs/ARCHITECTURE.md, lab/lab.py |
+
+Each module file exposes `module = <instance>` implementing `contracts.Module`.
+
+## Fixed facts the parts rely on
+- nftables: ARGOS owns `table inet argos` and nothing else. Never `flush ruleset`.
+  Replace the table atomically in one transaction. Sets named `alias_<id>`.
+- Log prefix: `argos:<rule id>:<allow|drop|reject> ` (default drop: `argos:default:drop `), sent to NFLOG group 5.
+  core/logs.py reads group 5 through ulogd2 (JSON to a unix socket or file under /run/argos), so nothing floods the kernel log.
+- Counters: every rule carries a named counter `r_<rule id>`.
+- Firewall marks: 0x100 + n for gateway n (1-based index in cfg.gateways, disabled ones included),
+  mask 0xfff. Routing table 100 + n. The firewall sets and
+  restores marks (ct mark); wan owns `ip rule`, the tables and the main default route.
+  Traffic without a policy follows the main table; replies to inbound WAN connections leave
+  through the WAN they came in on (firewall saves the mark by ingress interface).
+- When a gateway goes down wan removes its `ip rule` so pinned traffic falls back to the main
+  route, and flushes the conntrack entries that carry its mark.
+- Automatic input accepts, before the user's rules: loopback, established, ICMP needed for
+  operation, DHCP and DNS from lan/opt when enabled, web and SSH ports from system.web_interfaces
+  (default lan and sync), VRRP between nodes, and conntrackd (UDP 3780) and the web port from
+  the peer's sync_address on the sync interface. These anti-lockout rules cannot be removed.
+- unbound listens on 53 on all addresses with `ip-freebind`/`interface-automatic` so virtual IPs work.
+  dnsmasq runs with `port=0`. DHCP serves only while ha_role is standalone or master.
+- keepalived notifies the daemon through /run/argos/ha.state (one word: MASTER, BACKUP, FAULT).
+- Service units are ARGOS's own (packaging/): argos-unbound, argos-dnsmasq, argos-keepalived,
+  argos-conntrackd, argos-ulogd. Distribution units of those packages are disabled by the installer.
+  Each runs `<tool> -c /etc/argos/rendered/<file>`; module.apply starts, reloads or stops its unit.
+- Secrets (password hashes, totp secrets, ha.secret) leave the API as "__secret__"; a PUT
+  carrying "__secret__" keeps the stored value.
+
+## Store (argos/store.py, SQLite WAL, thread-safe, batched)
+    event(level, source, message, data=None)        level: info|warn|error|critical; message in pt-BR
+    add_dns(rows)   row: ts, client, name, qtype, status(allowed|blocked|cached|error), reason, policy, ms
+    add_fw(rows)    row: ts, rule, action, iface_in, iface_out, proto, src, sport, dst, dport, length
+    metric(name, value, label="")                   sampled every 10 s, rolled up to 5 min after 24 h
+    events(...), dns(...), fw(...)                  filters + before-id paging
+    series(name, label, since, until, points)
+
+Metrics: cpu_pct, mem_pct, disk_pct, load1, temp_c, conntrack, if_rx_bps/if_tx_bps (label interface id),
+gw_latency_ms/gw_loss_pct (label gateway id), dns_qps, dns_blocked_pct, fw_drops_ps.
+
+## API (JSON, session cookie, header X-Argos: 1 on every write as CSRF guard)
+    GET  /api/session                          {setup_needed, user|null, role, version}
+    POST /api/setup                            {username,password} only while there are no users; needs the token printed by the installer {token}
+    POST /api/login {username,password,totp?}  POST /api/logout
+    GET  /api/config                           {revision, config, pending: null|{revision, expires_at}, writable, writable_reason}
+    POST /api/config/validate {config}         {ok, errors:[{path,message}]}
+    POST /api/config/apply {base_revision, config, comment}   409 if base_revision is stale; {revision, confirm_by}
+    POST /api/config/confirm   POST /api/config/rollback
+    GET  /api/revisions                        [{revision, ts, user, comment}]
+    GET  /api/revisions/{n}                    {config}      POST /api/revisions/{n}/restore
+    GET  /api/backup                           download       POST /api/backup/restore {config}
+    GET  /api/status                           {node, name, uptime_s, time, version, ha_role, peer, gateways, services:{unit:active|failed|inactive},
+                                                interfaces:[{id,device,role,up,addresses,rx_bps,tx_bps}], cpu_pct, mem_pct, disk_pct, conntrack:{count,max},
+                                                dns:{queries_24h,blocked_24h,domains_blocked}, fw:{drops_24h}, warnings:[text]}
+    GET  /api/stream                           server-sent events: `status` every 2 s, `event`, `dns`, `fw` as they happen
+    GET  /api/metrics/{name}?label&since&until&points      {points:[[ts,value]]}
+    GET  /api/logs/{events|dns|fw}?q&status&client&rule&before&limit
+    GET  /api/top/{domains|blocked|clients|fw_sources|fw_ports}?hours&limit   [{key,count}]
+    GET  /api/rules/counters                   {rule_id:{packets,bytes}}
+    GET  /api/dns/services                     [{id,name,category}]
+    GET  /api/dns/lists                        [{id,entries,updated,error}]   POST /api/dns/lists/update
+    GET  /api/dns/check?domain&client          {status, reason, policy}
+    GET  /api/dhcp/leases                      [{mac,address,hostname,expires,static}]
+    GET  /api/system/devices                   [{device,mac,up,addresses}]  for the setup wizard
+    POST /api/tools/{ping|traceroute|dns|connections} {target,...}   strict argument validation, no shell
+    POST /api/ha/pair {address, token}         join an existing node      GET /api/ha/token   short-lived pairing token
+    POST /api/ha/role {action: release|resume} planned switchover
+    POST /ha/sync, GET /ha/state               peer to peer, HMAC-SHA256 with ha.secret + timestamp + nonce
+Errors: {"error": {"code", "message"}} with message in pt-BR. Viewer role: GET only.
+
+## High availability
+Two nodes with the same document. keepalived runs every virtual IP in one sync group, so all
+move together. conntrackd (FTFW over the sync link) mirrors connections, so open sessions
+survive. Configuration: a confirmed apply is pushed to the peer; on reconnect the node with the
+lower revision pulls the higher one; the same revision with a different hash is reported as a
+conflict and never merged silently. Edits are accepted on the MASTER only while the peer is reachable.
+Per-node files never travel: node.json, TLS keys, logs, metrics.
+
+## Security
+UI over TLS only (self-signed at install, replaceable). scrypt hashes, optional TOTP, login
+throttling, HttpOnly SameSite=Strict cookie, strict CSP without inline script, no secrets in logs.
+Subprocesses take argument lists, never a shell. Blocklists are data: only valid domains are kept,
+with size and entry limits. The service runs with a reduced capability set.
+
+## Language
+Interface, messages and README in Brazilian Portuguese; code and comments in English.
