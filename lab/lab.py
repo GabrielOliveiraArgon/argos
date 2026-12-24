@@ -20,12 +20,12 @@ import fcntl, hashlib, json, os, pathlib, shutil, subprocess, sys, time
 
 LAB = pathlib.Path(os.environ.get("ARGOS_LAB_DIR") or sys.exit("set ARGOS_LAB_DIR"))
 CLOUD = LAB / "debian-12-genericcloud-amd64.qcow2"
-BASE = LAB / "argos-base.vdi"
+BASE = LAB / "argos-base-v2.vdi"
 KEY = LAB / "id_lab"
 PACKAGES = ("nftables unbound dns-root-data keepalived conntrackd conntrack dnsmasq-base "
             "python3-fastapi python3-uvicorn python3-pydantic python3-httpx python3-pytest "
             "iproute2 iputils-ping iputils-arping curl ca-certificates openssl git tcpdump "
-            "dnsutils netcat-openbsd iperf3 ulogd2 rsync").split()
+            "dnsutils netcat-openbsd iperf3 ulogd2 ulogd2-json rsync ethtool traceroute isc-dhcp-client openssh-server").split()
 # segment -> addresses per VM
 NET = {
     "fw1": {"lan0": "192.168.50.2/24", "wan0": "10.10.1.2/24", "wan1": "10.10.2.2/24", "sync0": "172.31.0.1/30"},
@@ -135,10 +135,20 @@ def destroy(n):
         vbox("controlvm", n, "poweroff", stderr=subprocess.DEVNULL)
         time.sleep(1.5)
     if listed("vms", n):
-        vbox("unregistervm", n, "--delete", stderr=subprocess.DEVNULL)
+        # Not "unregistervm --delete": that also deletes the shared base image under the VM's disk.
+        info = subprocess.run(["VBoxManage", "showvminfo", n, "--machinereadable"], capture_output=True, text=True).stdout
+        disk = next((l.split("=", 1)[1].strip('"') for l in info.splitlines() if l.startswith('"scsi-0-0"=')), None)
+        vbox("unregistervm", n)
+        if disk and disk != str(BASE):
+            vbox("closemedium", "disk", disk, "--delete", stderr=subprocess.DEVNULL, check=False)
 
 
 def base():
+    lock = open(LAB / "base.lock", "w")
+    try:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        sys.exit("another build of the base image is running")
     if BASE.exists():
         return print("base already built")
     if not KEY.exists():
