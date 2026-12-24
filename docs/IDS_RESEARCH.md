@@ -33,7 +33,7 @@ https://docs.suricata.io/en/latest/security.html https://docs.suricata.io/en/lat
 
 ## To prove in a VM with Debian 13
 
-`lab/test_ids.sh` covers this list. It has not run yet.
+`lab/test_ids.sh` covers this list, except the real qos module (it checks a class set by hand) and failover in detect mode. It has not run yet.
 1. `suricata -T` accepts the generated file, and warns of no unknown key. Several keys come from the source's example file, read in part.
 2. The unit starts with DynamicUser and only CAP_NET_ADMIN, opens the four queues and writes to /run/argos/ids.sock, also when
    the daemon starts later or restarts.
