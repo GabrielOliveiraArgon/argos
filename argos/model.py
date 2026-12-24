@@ -726,8 +726,7 @@ class Devices(M):
     quarantine_allow: List[str] = []                 # networks an unapproved device may reach
     site_reports: bool = False                       # sites per device and person: only after the office confirms it told its staff
     unrecorded_policies: List[str] = []              # groups whose sites are never recorded, such as visitors
-    sites_days: int = Field(30, ge=1, le=90)
-    flows_days: int = Field(7, ge=1, le=90)
+    sites_days: int = Field(30, ge=1, le=90)         # after it, the DNS log keeps the names without the client
     usage_months: int = Field(12, ge=1, le=60)
 
     @validator("quarantine_allow", each_item=True)
@@ -739,10 +738,10 @@ class Devices(M):
 class Ids(M):
     mode: Literal["detect", "block"] = "detect"
     interfaces: List[str] = []                       # empty: every WAN
-    rule_urls: List[str] = ["https://rules.emergingthreats.net/open/suricata-6.0/emerging.rules.tar.gz"]
+    rule_urls: List[str] = ["https://rules.emergingthreats.net/open/suricata-7.0.3/emerging.rules.tar.gz"]
     disabled_sids: List[int] = Field([], max_items=5000)
     block_severity: int = Field(1, ge=1, le=3)       # block mode: drop alerts up to this severity
-    update_hours: int = Field(24, ge=1, le=720)
+    update_hours: int = Field(24, ge=6, le=720)      # the source asks for once a day
 
     @validator("rule_urls", each_item=True)
     def _u(cls, v):
@@ -837,11 +836,13 @@ class Services(M):
     exporter_clients: List[str] = []                 # package node_exporter: Prometheus servers
     lldp_interfaces: List[str] = []                  # package lldp
     ups_host: Optional[str] = None                   # package ups: None = USB, else a remote NUT server
+    ups_driver: Literal["usbhid-ups", "nutdrv_qx"] = "usbhid-ups"   # nutdrv_qx: Megatec/Q1, common in Brazil
     ups_shutdown_pct: int = Field(20, ge=5, le=90)
     acme_domain: Optional[str] = None                # package acme: certificate for the panel
     acme_email: str = Field("", max_length=200, regex=r"^([^\s@<>,;]+@[^\s@<>,;]+)?\Z")
     load_balancers: List[LoadBalancer] = []          # package haproxy
-    auto_backup: bool = True                         # one encrypted copy a day in /var/lib/argos/backups
+    auto_backup: bool = True                         # one encrypted copy a day in /var/lib/argos/backups, once there is a passphrase
+    auto_backup_passphrase: Optional[str] = Field(None, min_length=12, max_length=128, secret=True)   # opens the copy on any machine
     auto_backup_keep: int = Field(14, ge=1, le=365)
 
     @validator("ntp_upstreams", each_item=True)
@@ -851,6 +852,10 @@ class Services(M):
     @validator("snmp_clients", "nrpe_clients", "exporter_clients", each_item=True)
     def _c(cls, v):
         return norm_net(v)
+
+    @validator("auto_backup_passphrase")
+    def _phrase(cls, v):
+        return one_line(v) if v is not None else v
 
     @validator("ups_host")
     def _uh(cls, v):
@@ -1001,6 +1006,7 @@ class System(M):
     web_interfaces: List[str] = []                   # interface ids allowed to open the UI; empty = lan and sync
     ssh_port: int = Field(22, ge=1, le=65535)
     log_retention_days: int = Field(30, ge=1, le=3650)
+    audit_retention_days: int = Field(1825, ge=30, le=3650)   # who changed what, and who opened reports
     metrics_retention_days: int = Field(90, ge=1, le=3650)
     syslog_remote: Optional[str] = None              # "ip:port", UDP
     users: List[User] = []
