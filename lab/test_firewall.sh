@@ -301,7 +301,7 @@ on fw1 "nft add table inet spy; nft 'add chain inet spy c { type filter hook pos
 client 203.0.113.10 9000 stream 20 >/dev/null
 spy=$(on fw1 "nft list chain inet spy c | grep -o 'packets [0-9]*' | tr '\n' ' '; nft delete table inet spy")
 isnt "the class marks both directions ($spy)" "*packets 0 *" "$spy"
-is "the class and the link share the connection mark" "*mark=2097409*" "$(on fw1 'conntrack -L -p tcp --dport 9000 2>/dev/null | tail -1')"
+is "the class and the link share the connection mark" "1" "$(on fw1 'conntrack -L -p tcp --dport 9000 2>/dev/null | grep -c mark=2097409')"
 is "service ports are open as listed" "2" "$(on fw1 "nft list chain inet argos input | grep -c -E 'ospf|l4proto 89|dport 179'")"
 
 echo "# DNS"
@@ -317,12 +317,13 @@ echo "# DNS by client group: the client is restricted, the second host is exempt
 is "groups load" "applied in*" "$(apply '{"top":{"dns":{"force_dns":false,"block_encrypted_dns":false,"policies":[{"id":"default","name":"Todos"},
  {"id":"caixa","name":"Caixa","clients":["192.168.50.100"],"default_action":"deny","only_resolved":false},{"id":"livre","name":"Livre","clients":["192.168.50.101"],"filtering":false}]}}}')"
 try "restricted: DNS is forced" "192.0.2.53" on client 'dig +short +time=2 +tries=1 @203.0.113.10 argos.test'
-try "restricted: DNS over TLS refused" "FAILED* after 0.*" client 203.0.113.10 853
-try "restricted: QUIC refused" "FAILED* after 0.*" client 203.0.113.10 443 udp
+try "restricted: DNS over TLS refused" "FAILED*No route to host*" client 203.0.113.10 853
+# "No route to host" is the refusal of ARGOS; "connection refused" comes from the far server, so the packet got there.
+try "restricted: QUIC refused" "FAILED*No route to host*" client 203.0.113.10 443 udp
 try "restricted: HTTPS over TCP works" "10.10.1.2 on 443" client 203.0.113.10 443
-try "exempt: DNS goes where it was sent" "*timed out*" on client 'ip netns exec srv dig +short +time=1 +tries=1 @203.0.113.10 argos.test'
+try "exempt: DNS goes where it was sent" "*connection refused*" on client 'ip netns exec srv dig +short +time=1 +tries=1 @203.0.113.10 argos.test'
 try "exempt: DNS over TLS works" "10.10.1.2 on 853" on client "ip netns exec srv $PROBE 203.0.113.10 853"
-try "exempt: QUIC passes" "FAILED TimeoutError*" on client "ip netns exec srv $PROBE 203.0.113.10 443 udp"
+try "exempt: QUIC passes" "FAILED*Connection refused*" on client "ip netns exec srv $PROBE 203.0.113.10 443 udp"
 gather
 
 echo "# limits"
@@ -366,8 +367,10 @@ big=$(on fw1 'python3 /root/t/apply.py @/root/big.json' 2>&1)
 is "alias with 20000 addresses (${big:0:60})" "applied in*" "$big"
 
 is "unload removes the rules and stops routing" "0 none" "$(on fw1 "cd /opt/argos && python3 -c '
+from argos.model import Firewall
+from types import SimpleNamespace
 from argos.modules import firewall as f
-f.module.apply(None, \"a\", [])
+f.module.apply(SimpleNamespace(firewall=Firewall()), \"a\", [])
 f.module.before = {p: \"0\" for p in f.FORWARDING}
 f.module.unload()'; echo \$(cat /proc/sys/net/ipv4/ip_forward) \$(nft list table inet argos 2>/dev/null || echo none)")"
 
