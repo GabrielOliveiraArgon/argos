@@ -7,7 +7,7 @@ import { metric, metricChart, vigil } from "../charts.js";
 
 const gws = (c) => c.gateways;
 const TIER = ["", "Principal", "Reserva", "Segunda reserva", "Terceira reserva", "Quarta reserva"];
-const v6 = (g) => g.monitor.includes(":"), auto6 = (id) => S.draft.interfaces.some((i) => i.id === id && i.ipv6 === "auto");
+export const v6 = (g) => g.monitor.includes(":"), auto6 = (id) => S.draft.interfaces.some((i) => i.id === id && i.ipv6 === "auto");
 const open = (x) => sheet(x ? "Editar link" : "Novo link", [
   { k: "description", label: "Nome", req: true, len: 200, ph: "Ex.: Fibra da operadora" }, { k: "interface", label: "Porta de rede", type: "select", req: true, opts: ifOpts(["wan"]) },
   { k: "auto", label: "Gateway da operadora", type: "seg", opts: [["dhcp", "Automático"], ...(x?.address === "ra" || S.draft.interfaces.some((i) => i.ipv6 === "auto") ? [["ra", "IPv6 automático"]] : []), ["", "Informar"]], check: (v, o) => (v === "ra" && !auto6(o.interface) ? "Ligue antes o IPv6 automático desta porta, em Rede e DHCP." : null) }, { k: "address", label: "IP do gateway", req: true, check: V.ip, if: (v) => !v.auto },
