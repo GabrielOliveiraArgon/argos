@@ -417,7 +417,7 @@ def test_directory_login(tmp_path, monkeypatch):
         asked.append(name)
         if password == "fora":
             raise auth.Denied(503, "directory_unavailable", "x")
-        return {"maria": "admin", "joao@x": "viewer"}.get(name) if password == "certa" else None
+        return {"maria": "admin", "joao@x": "viewer", "jose": "viewer"}.get(name) if password == "certa" else None
     monkeypatch.setattr(auth, "directory_role", role)
     a = auth.Auth(lambda: box[0], tmp_path / "t")
 
@@ -430,6 +430,11 @@ def test_directory_login(tmp_path, monkeypatch):
     box[0] = Config.parse_obj({"system": {"users": USERS, "ldap": {"server": "ad.exemplo", "admin_group": "g"}}})
     t = a.login("10.0.0.1", "Maria", "certa")
     assert a.user(t) == ("maria", "admin") and a.user(a.login("10.0.0.1", "joao@x", "certa"))[1] == "viewer"
+    # Someone from the directory never inherits site_reports from a local account created later with the same name.
+    j = a.login("10.0.0.1", "jose", "certa")
+    box[0] = Config.parse_obj({"system": {**eng.as_dict(box[0])["system"], "users": USERS + [
+        {**USERS[1], "username": a.user(j)[0], "site_reports": True}]}})
+    assert a.user(j)[1] == "viewer" and not a.sees_clients(j) and a.sees_clients(t) and not a.sees_clients("")
     asked.clear()
     assert refused("admin", "certa") == refused("Admin", "certa") == "bad_login"   # a local name is never asked to the directory
     assert refused("maria", "") == "bad_login" and refused("a)(uid=*", "certa") == "bad_login" and asked == []

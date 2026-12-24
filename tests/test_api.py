@@ -397,9 +397,31 @@ def test_traceroute(ready, monkeypatch):
     assert r == {"ok": True, "output": " 1  10.0.0.1\n 2  10.0.0.2\n 3  1.1.1.1  9.1 ms"}
 
 
-def test_stream(ready):
+def test_who_asked_for_a_site(ready):
+    """A viewer without site_reports gets no client address: not in the rows, the filters, the search or the ranking."""
+    row = {"id": 1, "client": "192.168.0.50", "name": "exemplo.com"}
+    store, asked = ready.engine.store, []
+    store.dns = lambda **k: asked.append(k) or [dict(row)]
+    store.fw = lambda **k: [{"src": "192.168.0.50"}]
+    log = "/api/logs/dns"
+
+    def everything(c):
+        return [c.get(log).json(), c.get(log + "?client=192.168.0.50").status_code, c.get(log + "?q=168.0.5").status_code,
+                c.get("/api/top/clients").status_code]
+    assert everything(ready.viewer) == [[{"id": 1, "name": "exemplo.com"}], 403, 422, 403] and len(asked) == 1
+    assert ready.viewer.get(log + "?q=exemplo").status_code == ready.viewer.get("/api/top/domains").status_code == 200
+    assert ready.viewer.get("/api/logs/fw").json() == [{"src": "192.168.0.50"}]
+    assert everything(ready.admin) == [[row], 200, 200, 200]
+    doc = eng.as_dict(ready.engine.current()[1])
+    doc["system"]["users"][1]["site_reports"] = True
+    ready.engine.apply(Config.parse_obj(doc), "x", "", confirm=False)
+    assert everything(ready.viewer) == [[row], 200, 200, 200]      # at once, in the same session
+
+
+@pytest.mark.parametrize("name", ["admin", "viewer"])
+def test_stream(ready, name):
     """Driven as raw ASGI: the test client cannot read an endless response."""
-    token = ready.admin.cookies["argos_session"]
+    token = getattr(ready, name).cookies["argos_session"]
 
     async def go():
         out, done = [], asyncio.Event()
@@ -411,6 +433,7 @@ def test_stream(ready):
         async def send(m):
             out.append(m.get("body", b"").decode())
             if len(out) == 2:
+                ready.engine.store.callback("dns", {"client": "192.168.0.50", "name": "exemplo.com"})
                 ready.engine.store.callback("fw", {"rule": "r1"})
             if "event: fw" in out[-1]:
                 ready.app.state.auth.logout(token)   # the stream must end with the session
@@ -421,4 +444,5 @@ def test_stream(ready):
         await asyncio.wait_for(ready.app(scope, receive, send), 8)
         return "".join(out)
     text = asyncio.run(go())
+    assert '"name": "exemplo.com"' in text and ("192.168.0.50" in text) == (name == "admin")
     assert "event: status\ndata: {" in text and 'event: fw\ndata: {"rule": "r1"}' in text

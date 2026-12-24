@@ -222,6 +222,12 @@ class Auth:
         return next(((u.username, u.role) for u in self._config().system.users
                      if u.username == s.username and u.password_hash == s.password_hash), None)
 
+    def sees_clients(self, token: str) -> bool:
+        """May tie a site to who asked for it: administrators, and local viewers with site_reports."""
+        s, user = self._sessions.get(token), self.user(token)
+        return bool(user) and (user[1] == "admin" or not s.ldap and any(
+            u.username == user[0] and u.site_reports for u in self._config().system.users))
+
     # ---------- first access ----------
     def setup_needed(self) -> bool:
         return not self._config().system.users

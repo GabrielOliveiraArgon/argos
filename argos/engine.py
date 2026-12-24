@@ -31,7 +31,7 @@ from .migrate import migrate
 from .model import Config
 
 log = logging.getLogger("argos.engine")
-MODULE_NAMES = ("network", "feeds", "firewall", "wan", "qos", "dns", "dhcp", "vpn", "ids", "portal", "services", "extras",
+MODULE_NAMES = ("network", "feeds", "firewall", "devices", "wan", "qos", "dns", "dhcp", "vpn", "ids", "portal", "services", "extras",
                 "ha")                                # apply order
 ESSENTIAL = {"network", "firewall", "wan", "dns", "dhcp", "ha", "logs"}
 CONFIRM_S = 60
@@ -92,7 +92,8 @@ _PT = {
 }
 _NOUNS = {"rule": "regra", "gateway": "link", "route": "rota", "load balancer": "balanceador", "blocklist": "lista de bloqueio",
           "DNS policy": "política de DNS", "DNS record": "registro de DNS", "port forward": "redirecionamento de porta",
-          "outbound NAT": "NAT de saída", "virtual IP": "IP virtual", "DHCP scope": "faixa de DHCP"}
+          "outbound NAT": "NAT de saída", "virtual IP": "IP virtual", "DHCP scope": "faixa de DHCP",
+          "device": "dispositivo", "person": "pessoa"}
 _NOUN = re.compile(rf"(^|\(|por |a )({'|'.join(_NOUNS)})(?=[ )])")
 _MODEL = [(re.compile(a), b) for a, b in (
     (r"invalid domain(?:: (.*))?", r"domínio inválido: \1"),
@@ -128,6 +129,10 @@ _MODEL = [(re.compile(a), b) for a, b in (
     (r"HA needs both nodes with a sync_address", "a alta disponibilidade precisa do endereço de sincronização dos dois firewalls"),
     (r"HA needs a secret of at least 32 characters", "a alta disponibilidade precisa de um segredo de ao menos 32 caracteres"),
     (r"two virtual IPs on one interface share a vrid", "dois IPs virtuais da mesma interface usam o mesmo VRID"),
+    (r"not the MAC of a device", "este endereço MAC não é de um dispositivo"),
+    (r"a device needs a MAC or an address", "o dispositivo precisa de um MAC ou de um endereço"),
+    (r"a MAC or address belongs to two devices", "o mesmo MAC ou endereço está em dois dispositivos"),
+    (r"a group has two sets of limits", "o mesmo grupo tem limites repetidos"),
     (r"duplicate username", "nome de usuário repetido"),
 )]
 

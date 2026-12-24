@@ -46,6 +46,7 @@ HEADERS = [(k.encode(), v.encode()) for k, v in {
 }.items()]
 CODES = {400: "bad_request", 401: "unauthorized", 403: "forbidden", 404: "not_found", 405: "method_not_allowed",
          409: "conflict", 411: "length_required", 413: "too_large", 422: "invalid", 429: "throttled", 503: "unavailable"}
+NO_CLIENTS = "seu usuário não tem permissão para ver qual computador acessou cada site"
 PT = {"Not Found": "não encontrado", "Method Not Allowed": "método não permitido"}
 
 
@@ -112,6 +113,10 @@ def _cookie(header: str) -> str:
     except CookieError:
         return ""
     return c.value if c else ""
+
+
+def nameless(row: Dict[str, Any]) -> Dict[str, Any]:
+    return {k: v for k, v in row.items() if k != "client"}
 
 
 class Hub:
@@ -597,12 +602,14 @@ def create_app(engine: Engine, ctx: Context, *, metrics, wizard, setup_cli, sync
                 while auth.user(token):              # ends with the session
                     value = await loop.run_in_executor(None, status)
                     yield f"event: status\ndata: {json.dumps(value)}\n\n"
-                    end = loop.time() + STATUS_S
+                    end, named = loop.time() + STATUS_S, auth.sees_clients(token)
                     while (left := end - loop.time()) > 0:
                         try:
                             kind, item = await asyncio.wait_for(q.get(), left)
                         except asyncio.TimeoutError:
                             break
+                        if kind == "dns" and not named:
+                            item = nameless(item)
                         yield f"event: {kind}\ndata: {json.dumps(item)}\n\n"
             finally:
                 hub.queues.pop(q, None)
@@ -617,13 +624,23 @@ def create_app(engine: Engine, ctx: Context, *, metrics, wizard, setup_cli, sync
         return {"points": store.series(name, label, since, until, max(1, min(points, 2000)))}
 
     @app.get("/api/logs/{kind}")
-    def logs(kind: Literal["events", "dns", "fw"], q: Optional[str] = None, status: Optional[str] = None,
+    def logs(request: Request, kind: Literal["events", "dns", "fw"], q: Optional[str] = None, status: Optional[str] = None,
              client: Optional[str] = None, rule: Optional[str] = None, before: Optional[int] = None, limit: int = 100):
         given = {"q": q, "status": status, "client": client, "rule": rule, "before": before}
-        return getattr(store, kind)(limit=max(1, min(limit, 1000)), **{k: v for k, v in given.items() if v is not None})
+        hide = kind == "dns" and not auth.sees_clients(request.scope["argos_token"])
+        if hide and client:                          # the filters would answer what the rows leave out
+            raise HTTPException(403, NO_CLIENTS)
+        if hide and q and re.fullmatch(r"[0-9a-fA-F.:]+", q):    # the search also looks at the address
+            raise HTTPException(422, "digite um pedaço maior do nome do site: esta busca também serviria para um endereço")
+        rows = getattr(store, kind)(limit=max(1, min(limit, 1000)), **{k: v for k, v in given.items() if v is not None})
+        return [nameless(r) for r in rows] if hide else rows
 
     @app.get("/api/top/{kind}")
-    def top(kind: Literal["domains", "blocked", "clients", "fw_sources", "fw_ports"], hours: int = 24, limit: int = 10):
+    def top(request: Request, kind: Literal["domains", "blocked", "clients", "fw_sources", "fw_ports"],
+            hours: int = 24, limit: int = 10):
+        # Its counts go up at the same instant a query shows in the live log, which would tell who made it.
+        if kind == "clients" and not auth.sees_clients(request.scope["argos_token"]):
+            raise HTTPException(403, NO_CLIENTS)
         return store.top(kind, max(1, min(hours, 24 * 365)), max(1, min(limit, 100)))
 
     @app.get("/api/rules/counters")
