@@ -31,6 +31,7 @@ class Fake:
     def unload(self): subprocess.run(["nft", "delete", "table", "inet", f"coretest_{self.name}"], check=True)
     async def run(self, ctx): pass
     def status(self): return {}
+    def locks_out(self, cfg, address): return "seu aparelho" if cfg.system.site_name == "trava" else None
 EOF
 for m in network feeds firewall devices wan qos dns dhcp vpn ids portal services extras ha; do echo "from .fake import Fake; module = Fake('$m')" > "$tmp/argos/modules/$m.py"; done
 echo "from .modules.fake import Fake; module = Fake('logs')" > "$tmp/argos/logs.py"
@@ -62,6 +63,7 @@ http) code http://127.0.0.1:8443/;;
 tls11) curl -sk --tls-max 1.1 https://127.0.0.1:8443/ -o /dev/null; [ $? -ne 0 ] && echo refused;;
 key) stat -c %a /etc/argos/tls.key /etc/argos/config.json;;
 broken) doc "{'site_name':'quebra','web_port':9000}" | $A $U/config/apply -d @- | grep -o '"code":"[a-z]*"' | head -1; for m in network firewall ha; do port $m; done;;
+lockout) doc "{'site_name':'trava'}" | $A $U/config/apply -d @- | grep -o '"code":"[a-z_]*"';;
 apply) doc "{'web_port':9443}" | $A $U/config/apply -d @- | grep -o '"revision":[0-9]*'; sleep 2.5; port ha; code https://127.0.0.1:9443/; code $U/session;;
 confirm) $A -X POST $U/config/confirm;;
 after) sleep 6; code https://127.0.0.1:9443/; code $U/session;;
@@ -101,6 +103,7 @@ is "TLS 1.1 refused" "$(t tls11)" refused
 is "key and configuration readable by root only" "$(t key)" "600 600"
 is "login" "$(t login)" '{setup_needed:false,user:chefe,role:admin,version:'"$(sed -n 's/^__version__ = "\(.*\)"/\1/p' argos/__init__.py)}"
 is "failure in the last module puts every table back" "$(t broken)" "code:failed 8443 8443 8443"
+is "blocking the computer in use is refused" "$(t lockout)" code:self_lockout
 is "new port served beside the old one until confirmed" "$(t apply)" "revision:3 9443 200200"
 is "confirm" "$(t confirm)" '{revision:3}'
 is "old port closed after confirmation" "$(t after)" "200000"
