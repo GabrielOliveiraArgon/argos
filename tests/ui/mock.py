@@ -344,14 +344,17 @@ async def import_pfsense(request: Request):
         return err(422, "O arquivo não é um backup completo do pfSense.")
     dev, other = b.get("devices") or {}, (b.get("peer") or {}).get("lan")
     ports = [{"name": n, "interfaces": [i], "device": dev.get(n)} for n, i in (("igb0", "FIBRA"), ("igb1", "LAN"), ("igb2", "SYNC"))]
-    errors = [{"path": f"devices.{p['name']}", "message": f"escolha a placa deste computador para {p['interfaces'][0]}"} for p in ports if not p["device"]]
+    errors = [{"path": f"devices.{p['name']}", "message": f"escolha a placa deste computador para {p['interfaces'][0]}"} for p in ports if p["device"] is None]
+    if "" in (dev.get("igb0"), dev.get("igb1")):
+        return err(422, "A LAN e pelo menos um link de internet precisam de uma placa.")
     note = lambda status, section, text: {"status": status, "section": section, "text": text}
-    notes = [note("imported", "Interfaces", "3: FIBRA (wan), LAN (lan), SYNC (opt1)."), note("imported", "Apelidos", "1: Impressoras."), note("imported", "Regras", "1: Saída da LAN [LAN].")]
+    notes = [note("imported", "Interfaces", "3: FIBRA (wan), LAN (lan), SYNC (opt1)."), note("imported", "Grupos de IPs e portas", "1: Impressoras."), note("imported", "Regras", "1: Saída da LAN [LAN].")]
     notes += [note("adapted", "Alta disponibilidade", "Ligada. Pareie o segundo firewall pela tela Alta disponibilidade.")] if other else [
         note("adapted", "IP virtual", "192.168.50.1/24 em LAN: virou um endereço fixo deste firewall. O outro firewall não pode ter o mesmo endereço."),
         note("adapted", "Alta disponibilidade", "Ficou desligada: informe o endereço do outro firewall em LAN.")]
     notes += [note("adapted", "Links", "FIBRA_DHCP: não tinha um endereço de teste. O ARGOS vai testar o link com 1.1.1.1."),
-              note("skipped", "Sistema", "Usuários, senhas, chaves de SSH e certificados do painel do pfSense nunca são importados."), note("skipped", "Pacotes", "ntopng: use Métricas e Dispositivos.")]
+              note("skipped", "Sistema", "Usuários, senhas, chaves de SSH e certificados do painel do pfSense nunca são importados."), note("skipped", "Pacotes", "ntopng: use Métricas e Aparelhos.")]
+    notes += [note("skipped", "Rede e DHCP", f"{p['interfaces'][0]}: a placa não será usada.") for p in ports if p["device"] == ""]
     if not b.get("check", True):
         return {"notes": notes, **replace_config()}
     lan = {"a": ["192.168.50.2/24"], "b": [other]} if other else {"a": ["192.168.50.2/24", "192.168.50.1/24"]}

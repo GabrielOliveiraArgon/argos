@@ -6,6 +6,7 @@ import { V, isIp4, plural } from "../format.js";
 
 const v4 = (i) => Object.values(i.addresses || {})[0]?.find((a) => isIp4(a.split("/")[0]));
 const waiting = () => changes().length > 0 || !!S.pending;
+const SKIP = "-";      // in the list "" means not chosen yet; the server gets "" for a card that is not used
 const HOLD = "Aplique ou descarte antes as alterações que estão aguardando.";
 
 export function pfsense(body, ctx) {
@@ -21,15 +22,16 @@ export function pfsense(body, ctx) {
   /** Cards and, when the old one was a pair, the addresses of the other firewall. */
   function match() {
     const { ports, config, notes } = res, pair = notes.some((n) => n.section === "Alta disponibilidade"), nets = pair ? (config?.interfaces || []).filter((i) => i.mode === "static" && v4(i) && Object.keys(i.addresses).length < 2) : [];
-    const once = (k) => (v, o) => (v && ports.some((_, i) => `c${i}` !== k && o[`c${i}`] === v) ? "Esta placa já foi escolhida em outra linha." : null);
-    const f = form([...ports.map((p, i) => ({ k: `c${i}`, label: `${p.interfaces.join(", ")} (era ${p.name})`, type: "select", req: true, check: once(`c${i}`), opts: [["", "Escolha a placa"], ...cards.map((d) => [d.device, `${d.device} · ${d.mac} · ${d.up ? "com cabo" : "sem cabo"}`])] })),
+    const once = (k) => (v, o) => (v !== SKIP && ports.some((_, i) => `c${i}` !== k && o[`c${i}`] === v) ? "Esta placa já foi escolhida em outra linha." : null);
+    const f = form([...ports.map((p, i) => ({ k: `c${i}`, label: `${p.interfaces.join(", ")} (era ${p.name})`, type: "select", req: true, check: once(`c${i}`), opts: [["", "Escolha a placa"], [SKIP, "Não usar esta placa"], ...cards.map((d) => [d.device, `${d.device} · ${d.mac} · ${d.up ? "com cabo" : "sem cabo"}`])] })),
+      { k: "skipnote", type: "note", if: (o) => ports.some((_, i) => o[`c${i}`] === SKIP), label: note("warn", h("strong", "O que depende da placa não usada fica de fora"), h("p", "Isso inclui a rede dela, as regras e a VPN presa àquele link, como a do monitoramento. O relatório mostra item por item.")) },
       ...(nets.length ? [{ k: "pairnote", type: "note", label: note("warn", h("strong", "O pfSense fazia par com outro firewall"), h("p", "A alta disponibilidade só liga se você informar os endereços do outro firewall. Sem eles, o IP virtual vira um endereço fixo deste firewall.")) }] : []),
       ...nets.map((i, n) => ({ k: `p${n}`, label: `Endereço do outro firewall em ${i.description || i.id} (opcional)`, check: V.cidr, ph: "192.168.0.3/24", help: `Este firewall usa ${v4(i)}. O outro precisa ser diferente, na mesma rede.` }))], Object.fromEntries(ports.map((_, i) => [`c${i}`, ""])));
     const go = h("button.btn.primary", { type: "submit" }, "Conferir"); f.el.style.display = ""; f.el.classList.add("stack"); f.el.append(h("div", go));
     const stale = () => { if (fresh) { fresh = false; mount(report, note("", "Você mudou uma escolha. Confira de novo para ver o relatório.")); } };
     f.el.addEventListener("input", stale); f.el.addEventListener("change", stale);
     f.el.addEventListener("submit", (e) => { e.preventDefault(); const v = f.read(); if (!v) return;
-      const send = { file: text, devices: Object.fromEntries(ports.map((p, i) => [p.name, v[`c${i}`]])), peer: Object.fromEntries(nets.map((n, i) => [n.id, v[`p${i}`]]).filter(([, a]) => a)) };
+      const send = { file: text, devices: Object.fromEntries(ports.map((p, i) => [p.name, v[`c${i}`] === SKIP ? "" : v[`c${i}`]])), peer: Object.fromEntries(nets.map((n, i) => [n.id, v[`p${i}`]]).filter(([, a]) => a)) };
       busy(go, async () => { fresh = false; mount(report); res = await api("import/pfsense", { ...send, check: true }); if (ctx.signal.aborted) return; fresh = true; show(send); report.scrollIntoView({ block: "start" }); }); });
     mount(setup, panel("2. Ligue as placas", f.el, { sub: "Diga qual placa deste computador faz o papel de cada placa do pfSense." }));
   }
