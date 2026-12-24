@@ -175,6 +175,20 @@ def test_one_firewall_keeps_the_address_the_office_uses():
     assert said(notes, "informe o endereço do outro firewall em LAN", "adapted")
 
 
+def test_mac_and_bond_modes():
+    lagg = "<lagg><laggif>{}</laggif><members>{}</members><proto>{}</proto></lagg>"
+    body = ("<laggs>" + lagg.format("lagg0", "em4,em5", "lacp") + lagg.format("lagg1", "em6,em7", "loadbalance") + lagg.format("lagg2", "em8", "failover")
+            + "</laggs><vlans><vlan><if>lagg0</if><tag>30</tag><vlanif>lagg0.30</vlanif></vlan><vlan><if>lagg0</if><tag>31</tag><vlanif>lagg0.31</vlanif></vlan></vlans>")
+    more = "".join(f"<opt{n}><enable/><if>{d}</if><descr>O{n}</descr><spoofmac>{mac}</spoofmac></opt{n}>" for n, d, mac in (
+        (1, "lagg0.30", "02:00:00:00:00:0a"), (2, "lagg0.31", ""), (3, "lagg1", "03:00:00:00:00:01"), (4, "lagg2", "")))
+    cfg, notes = run(backup(body, more, wan=WAN.replace("</wan>", "<spoofmac>02:00:00:00:00:AA</spoofmac></wan>")))
+    i = {x.device: x for x in cfg.interfaces}
+    assert i["em0"].mac_address == {"a": "02:00:00:00:00:aa"} and said(notes, "LINK A: o MAC trocado veio", "adapted")
+    assert not i["lagg0.30"].mac_address and said(notes, "uma VLAN usa o MAC", "skipped") and not i["lagg1"].mac_address and said(notes, "que não é válido")
+    assert (i["lagg0"].bond_mode, i["lagg0"].members, i["lagg0"].enabled) == ("802.3ad", ["em4", "em5"], True)       # only VLANs used it
+    assert i["lagg1"].bond_mode == "balance-xor" and i["lagg2"].bond_mode == "active-backup" and len(said(notes, "O switch precisa")) == 2
+
+
 # ---------- cards that this computer does not have ----------
 def big(pems):
     more = ("<opt1><enable/><if>em2</if><descr>B</descr><ipaddr>dhcp</ipaddr></opt1>"
@@ -233,18 +247,21 @@ def alias(name, kind, address):
 
 
 def test_aliases():
-    a = (alias("Dentro", "host", "192.0.2.9 192.0.2.16-192.0.2.19"), alias("Fora", "network", "Dentro 198.51.100.0/24 nome.example.org"),
+    a = (alias("Dentro", "host", "192.0.2.9 192.0.2.16-192.0.2.19"), alias("Fora", "network", "Dentro 198.51.100.0/24"),
+         alias("Nomes", "host", "nome.example.org Dentro"), alias("Misto", "host", "outro.example.org Lista servidor 192.0.2.8"),
          alias("Portas", "port", "80 8000:8010"), alias("Volta", "host", "Volta 192.0.2.8"),
          "<alias><name>Lista</name><type>urltable</type><url>https://example.org/l.txt</url><updatefreq>2</updatefreq></alias>")
     cfg, notes = run(backup(f"<aliases>{''.join(a)}</aliases>"))
     got = {x.id: x for x in cfg.firewall.aliases}
     assert sorted(got["fora"].values) == ["192.0.2.16/30", "192.0.2.9", "198.51.100.0/24"] and got["portas"].values == ["80", "8000-8010"]
     assert got["volta"].values == ["192.0.2.8"] and (got["lista"].kind, got["lista"].update_hours) == ("url", 48)
-    assert said(notes, "nome.example.org", "adapted")
+    assert (got["nomes"].kind, set(got["nomes"].values)) == ("host", {"nome.example.org", "192.0.2.9", "192.0.2.16/30"})
+    assert (got["misto"].kind, set(got["misto"].values)) == ("host", {"outro.example.org", "192.0.2.8"})
+    assert said(notes, "Misto: veio sem 2 item(ns)", "adapted") and not said(notes, "nome.example.org")
 
 
 def test_what_cannot_be_exact_closes():
-    a = "<aliases>" + alias("Furado", "host", "192.0.2.9 nome.example.org") + "</aliases>"
+    a = "<aliases>" + alias("Furado", "host", "192.0.2.9 nome_invalido") + "</aliases>"
     to = "<source><any/></source><destination><address>Furado</address>{}</destination>"
     cfg, notes = run(backup(rules(
         rule(name="menos", ends=to.format("<not/>")),                         # would open what the name used to protect
@@ -285,17 +302,17 @@ def linked(id_="n1", more=""):
 
 
 def test_port_forwards():
-    a = "<aliases>" + alias("Site", "port", "80 443") + alias("Quem", "host", "198.51.100.9") + alias("Nome", "host", "x.example.org") + "</aliases>"
+    a = "<aliases>" + alias("Site", "port", "80 443") + alias("Quem", "host", "198.51.100.9") + alias("Nome", "host", "x.example.org") + alias("Mistura", "host", "x.example.org 198.51.100.9") + "</aliases>"
     body = a + "<nat>" + "".join((
         nat(), nat(port="Site", inside="Site", source="<address>Quem</address>"), nat("n2", port="81"), nat("", port="82"),
-        nat(port="83", source="<address>Nome</address>"), nat(port="84", target="192.0.2.2"), nat(port="85", more="<disabled/>"),
+        nat(port="83", source="<address>Nome</address>"), nat(port="84", target="192.0.2.2"), nat(port="86", source="<address>Mistura</address>"), nat(port="85", more="<disabled/>"),
         nat("pass", port="53", target="127.0.0.1", inside="53", interface="lan"))) + "</nat>"
     cfg, notes = run(backup(body + rules(linked(), linked("n2", "<disabled/>"))))
     got = {p.external_port: (p.target_port, p.source, p.enabled) for p in cfg.firewall.port_forwards}
     assert got == {"8080": (80, [], True), "443": (None, ["198.51.100.9"], True), "80": (None, ["198.51.100.9"], True), "81": (80, [], False),
                    "82": (80, [], False), "85": (80, [], False)}
     assert not cfg.firewall.rules                    # the forwards open the way by themselves
-    assert said(notes, "porta 83", "skipped") and said(notes, "porta 84", "skipped") and said(notes, "forçar o DNS", "adapted")
+    assert said(notes, "porta 83", "skipped") and said(notes, "porta 84", "skipped") and said(notes, "mistura endereços e nomes", "skipped") and said(notes, "forçar o DNS", "adapted")
 
 
 def test_a_later_block_does_not_close_the_port_forward():
@@ -352,6 +369,44 @@ def test_dns_names_and_servers():
     assert (cfg.dns.upstream_mode, cfg.dns.upstreams, cfg.dns.dnssec) == ("forward_tls", ["198.51.100.53@853#dns.example.org"], False)
     assert {r.name for r in cfg.dns.records} == {"srv.example.org", "www.example.org"}
     assert cfg.dns.forward_zones[0].servers == ["192.0.2.10"] and cfg.system.timezone == "America/Bahia"
+
+
+def scope(more):
+    return run(backup("<dhcpd><lan><enable/><range><from>192.0.2.100</from><to>192.0.2.200</to></range>" + more + "</lan></dhcpd>"))
+
+
+def test_dhcp_options():
+    def o(code, kind, value):
+        return f"<item><number>{code}</number><type>{kind}</type><value>{value}</value></item>"
+    cfg, notes = scope("<numberoptions>" + "".join((
+        o(66, "text", b64('"tftp.example.org"')), o(150, "ip-address", "192.0.2.5 192.0.2.6"), o(2, "unsigned integer 32", b64("3600")), o(23, "unsigned integer 8", "64"),
+        o(19, "boolean", b64("true")), o(43, "string", b64("01:04:c0")), o(6, "ip-address", "192.0.2.5"), o(66, "text", "abcd"), o(67, "text", "abcd"),
+        o(160, "text", "a, b"), o("x", "text", "a"))) + "</numberoptions>")
+    assert {x.code: (x.kind, x.value) for x in cfg.dhcp[0].options} == {
+        66: ("text", "tftp.example.org"), 150: ("ip", "192.0.2.5,192.0.2.6"), 2: ("number", "3600"), 23: ("number", "64"), 19: ("number", "1"), 67: ("text", "abcd")}
+    for code, status in ((43, "skipped"), (6, "skipped"), (160, "skipped"), (2, "adapted")):
+        assert said(notes, f"opção {code} de LAN:", status), code
+    assert said(notes, "opção 66 de LAN: repetida") and not said(notes, "opção 23 de LAN:")
+
+
+def test_network_boot():
+    files = "<nextserver>192.0.2.5</nextserver><filename>pxelinux.0</filename><filename64>efi/boot.efi</filename64><filename32arm>x</filename32arm>"
+    cfg, notes = scope("<netboot/>" + files)
+    assert (cfg.dhcp[0].boot_server, cfg.dhcp[0].boot_file, cfg.dhcp[0].boot_file_uefi) == ("192.0.2.5", "pxelinux.0", "efi/boot.efi") and said(notes, "ARM", "skipped")
+    for wrong, why in ((files, "estava desligado"), ("<netboot/>" + files.replace("192.0.2.5", "nome"), "precisa do IP"), ("<netboot/><nextserver>192.0.2.5</nextserver>", "precisa do IP")):
+        cfg, notes = scope(wrong)
+        assert cfg.dhcp[0].boot_server is None and said(notes, why, "skipped")
+
+
+def test_mx_and_inside_answers():
+    custom = b64('server:\nprivate-domain: "casa.example.org"\nprivate-domain: example.net # nota\n#private-domain: fora.example.org\n')
+    body = ("<system><webgui><nodnsrebindcheck/></webgui></system><unbound><enable/><hosts><domain>example.org</domain><mx>mail.example.org</mx><mxprio>5</mxprio></hosts>"
+            "<custom_options>{}</custom_options></unbound>")
+    cfg, notes = run(backup(body.format(custom)))
+    assert [(r.name, r.type, r.value, r.priority) for r in cfg.dns.records] == [("example.org", "MX", "mail.example.org", 5)]
+    assert cfg.dns.rebind_exceptions == ["casa.example.org", "example.net"] and cfg.dns.rebind_protection
+    assert said(notes, "por segurança", "adapted") and not said(notes, "Opções personalizadas")
+    assert said(run(backup(body.format(b64("server:\nverbosity: 2"))))[1], "Opções personalizadas", "skipped")
 
 
 # ---------- VPN, DDNS, Nagios ----------

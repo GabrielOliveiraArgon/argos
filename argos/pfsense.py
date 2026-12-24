@@ -29,6 +29,7 @@ TESTED = "23.3"                                      # config revision: docs.net
 IMPORTED, ADAPTED, SKIPPED = "imported", "adapted", "skipped"
 LZO = ("lzo", "yes", "no", "adaptive", "noadapt")             # every form of comp-lzo changes the packets
 PROTOCOLS = {"": "any", "any": "any", "tcp": "tcp", "udp": "udp", "tcp/udp": "tcp_udp", "icmp": "icmp"}
+BONDS = {"lacp": "802.3ad", "loadbalance": "balance-xor"}
 FAMILIES = {"": "ipv4", "inet": "ipv4", "inet6": "ipv6", "inet46": "any"}
 
 # Sections that are only reported, when they have something inside.
@@ -224,16 +225,22 @@ class Import:
             return {"device": f"{parent}.{text(vlan, 'tag')}", "vlan_parent": parent, "vlan_id": text(vlan, "tag")}
         lagg = next((x for x in self.all("laggs/lagg") if text(x, "laggif") == name), None)
         if lagg is not None:
-            self.note(ADAPTED, "Interfaces", f"{who}: o grupo de placas {clean(name, 20)} passa a ter uma placa ativa e as outras de reserva.")
-            members = []
+            proto, new, members = text(lagg, "proto"), name not in self.bonds, []
             for x in words(text(lagg, "members")):
                 try:
                     members.append(self.card(x, who, inside + 1)["device"])
                 except Unused:
-                    self.note(ADAPTED, "Interfaces", f"{who}: o grupo de placas ficou sem {clean(x, 20)}, que não será usada.")
+                    if new:
+                        self.note(ADAPTED, "Interfaces", f"{who}: o grupo de placas ficou sem {clean(x, 20)}, que não será usada.")
             if not members:
                 raise Unused("nenhuma placa dela será usada neste computador")
-            return {"device": name, "kind": "bond", "members": members}
+            if new and proto in BONDS:
+                self.note(ADAPTED, "Interfaces", f"{who}: o grupo de placas {clean(name, 20)} divide o tráfego entre as placas. O switch precisa estar "
+                                                 "configurado para isso, como já estava no pfSense.")
+            elif new and proto != "failover":
+                self.note(ADAPTED, "Interfaces", f"{who}: o grupo de placas {clean(name, 20)} passa a ter uma placa ativa e as outras de reserva.")
+            self.bonds[name] = {"device": name, "kind": "bond", "members": members, "bond_mode": BONDS.get(proto, "active-backup")}
+            return dict(self.bonds[name])
         if not name or re.match(r"(bridge|gif|gre|ipsec|enc|tun|wg|l2tp|pptp|ppp|qinq|ovpn)", name):
             raise Cannot("é de um tipo que o importador não converte")
         users = self.ports.setdefault(name, [])
@@ -261,6 +268,7 @@ class Import:
         self.nets: Dict[str, List[str]] = {}         # interface -> its networks, for rules that say "LAN net"
         self.own: set = set()                        # every address of the firewall itself
         self.vpn_on: Dict[str, str] = {}             # interface -> ovpnc1
+        self.bonds: Dict[str, Dict[str, Any]] = {}   # lagg0 -> its fields
         self.unused: Dict[str, List[Any]] = {}       # interface without a card here -> its networks
         self.sync = text(self.root, "hasync/pfsyncinterface")
         self.tracked = set()                         # networks whose computers really got IPv6 from a link
@@ -314,13 +322,24 @@ class Import:
                                                  "Dá para ligar em Rede e DHCP.")
             if text(e, "mtu"):
                 f["mtu"] = text(e, "mtu")
-            if text(e, "spoofmac") or text(e, "mss"):
-                self.note(SKIPPED, "Interfaces", f"{name}: o MAC trocado ou o MSS fixo. Se a operadora exige o MAC antigo, avise a ela.")
+            mac = text(e, "spoofmac")
+            if mac and "vlan_parent" not in f and self.valid(m.Interface, id="x", device="x", role="opt", mac_address={self.node: mac}):
+                f["mac_address"] = {self.node: mac}
+                self.note(ADAPTED, "Interfaces", f"{name}: o MAC trocado veio só para este firewall. Desligue o pfSense antes de aplicar, porque dois "
+                                                 "aparelhos com o mesmo MAC não funcionam. Se a operadora aceita um só MAC, o segundo firewall não navega por ela.")
+            elif mac:
+                self.note(SKIPPED, "Interfaces", f"{name}: o MAC trocado, " + ("porque uma VLAN usa o MAC da placa dela." if "vlan_parent" in f else "que não é válido."))
+            if text(e, "mss"):
+                self.note(SKIPPED, "Interfaces", f"{name}: o MSS fixo.")
             role = "lan" if key == "lan" else "wan" if wan else "sync" if key == self.sync else "opt"
             if self.add(self.doc["interfaces"], "Interfaces", f"{name} ({key})", m.Interface, id=key, role=role, enabled=has(e, "enable"),
                         description=name, **f):
                 self.nets[key] = [m.norm_net(a) for a in mine]
                 self.own |= {a.split("/")[0] for a in mine}
+        taken = {i["device"] for i in self.doc["interfaces"]}
+        for name in sorted({i.get("vlan_parent") for i in self.doc["interfaces"]} & set(self.bonds) - taken):
+            self.add(self.doc["interfaces"], "Interfaces", f"{clean(name, 20)} (grupo de placas)", m.Interface, id=self.ident("carrier", f"grupo_{name}"),
+                     role="opt", mode="static", description=f"Grupo de placas {clean(name, 20)}", **self.bonds[name])      # without it the VLANs have no parent
         self.role = {i["id"]: i["role"] for i in self.doc["interfaces"]}
         if "lan" in self.unused:
             raise Refused(f"Escolha uma placa para {self.names['lan']}: sem a rede interna o firewall não funciona.")
@@ -556,10 +575,16 @@ class Import:
                 made = self.add(self.fw["aliases"], "Grupos de IPs e portas", label, m.Alias, kind="url", values=urls, update_hours=hours, **base)
             elif kind in ("host", "network", "port"):
                 found, lost = self.expand(name, ())
-                made = self.add(self.fw["aliases"], "Grupos de IPs e portas", label, m.Alias, kind="port" if kind == "port" else "address", values=found, **base)
+                names = [v for v in unique(lost) if "." in v and v not in self.raw and self.valid(m.Alias, id="x", kind="host", values=[v])]
+                if names and kind != "port" and len(found) + len(names) <= 500:
+                    lost = [v for v in lost if v not in names]
+                    made = self.add(self.fw["aliases"], "Grupos de IPs e portas", label, m.Alias, kind="host", values=found + names, **base)
+                else:
+                    made = self.add(self.fw["aliases"], "Grupos de IPs e portas", label, m.Alias, kind="port" if kind == "port" else "address",
+                                    values=found, **base)
                 if lost and made:
                     self.partial.add(name)
-                    self.note(ADAPTED, "Grupos de IPs e portas", f"{label}: veio sem {len(lost)} item(ns), porque o ARGOS só aceita endereços e portas: "
+                    self.note(ADAPTED, "Grupos de IPs e portas", f"{label}: veio sem {len(lost)} item(ns) que o ARGOS não aceita ali: "
                                                    f"{clean(', '.join(lost[:10]), 300)}.")
             else:
                 self.note(SKIPPED, "Grupos de IPs e portas", f"{label}: o tipo {clean(kind, 20)} não é convertido.")
@@ -688,7 +713,9 @@ class Import:
         fields, me = self.endpoint(e)
         if me or fields.get("invert") or text(e, "port"):
             raise Cannot("a origem usa \"não\", porta ou o próprio firewall")
-        found = fields.get("addresses") or self.addresses([text(e, "address") or text(e, "network")])[0]
+        found, lost = (fields["addresses"], []) if fields.get("addresses") else self.addresses([text(e, "address") or text(e, "network")])
+        if found and lost:
+            raise Cannot("a origem mistura endereços e nomes, e aqui o ARGOS só aceita endereços")
         if not found:
             raise Cannot("a origem permitida não foi entendida")
         return found
@@ -1011,6 +1038,7 @@ class Import:
             seconds = text(e, "defaultleasetime")
             if seconds.isdigit() and int(seconds[:9]) >= 120:
                 f["lease_minutes"] = int(seconds[:9]) // 60
+            f.update(options=self.dhcp_options(e, name), **self.boot(e, name))
             reservations: List[dict] = []
             for s in e.findall("staticmap"):
                 label = f"reserva {clean(text(s, 'hostname') or text(s, 'mac'), 60)}"
@@ -1027,10 +1055,57 @@ class Import:
             self.add(self.doc["dhcp"], "DHCP", f"faixa de {name}", m.DhcpScope, id=e.tag, interface=e.tag, range_start=text(e, "range/from"),
                      range_end=text(e, "range/to"), netmask=str(net.netmask), reservations=reservations, **f)
             odd = ["faixas adicionais"] * has(e, "pool") + ["denyunknown"] * has(e, "denyunknown")
-            odd += [k for k in ("mac_allow", "mac_deny", "tftp", "nextserver", "ldap", "winsserver", "ntpserver", "numberoptions", "ddnsdomain")
+            odd += [k for k in ("mac_allow", "mac_deny", "tftp", "ldap", "winsserver", "ntpserver", "ddnsdomain")
                     if filled(e.find(k))]
             if odd:
                 self.note(SKIPPED, "DHCP", f"{name}: opções sem equivalente ({', '.join(odd)}).")
+
+    def dhcp_options(self, e: ET.Element, name: str) -> List[dict]:
+        made: List[dict] = []
+        for o in e.findall("numberoptions/item"):
+            code, kind, value = text(o, "number"), text(o, "type").lower(), text(o, "value")
+            plain = decoded(value)                   # the file has it in base64 or not; only real base64 gives readable text back
+            if plain and plain.isascii() and plain.isprintable() and base64.b64encode(plain.encode()).decode() == value:
+                value = plain.strip()
+            label = f"opção {clean(code, 5)} de {name}"
+            size = re.search(r"integer (8|16|32)$", kind)
+            if kind == "boolean":
+                kind, value = "number", {"true": "1", "on": "1", "1": "1", "false": "0", "off": "0", "0": "0"}.get(value.lower(), value)
+            elif size:
+                kind = "number"
+            elif kind == "ip-address":
+                kind, value = "ip", ",".join(words(value))
+            elif kind == "string" and re.fullmatch(r"[0-9a-fA-F]{1,2}(:[0-9a-fA-F]{1,2})+", value):
+                self.note(SKIPPED, "DHCP", f"{label}: o valor é binário. Só texto, número e endereço são convertidos.")
+                continue
+            else:
+                kind, value = "text", value.strip('"')
+            if code in {str(x["code"]) for x in made}:
+                self.note(SKIPPED, "DHCP", f"{label}: repetida.")
+            elif self.add(made, "DHCP", label, m.DhcpOption, code=code, kind=kind, value=value) and size and int(size[1]) != (
+                    8 if int(value) < 1 << 8 else 16 if int(value) < 1 << 16 else 32):
+                self.note(ADAPTED, "DHCP", f"{label}: o pfSense enviava um número de {size[1]} bits. O ARGOS escolhe o tamanho sozinho: teste o aparelho que a usa.")
+        if len(made) > 50:
+            self.note(SKIPPED, "DHCP", f"{name}: só as 50 primeiras opções vieram.")
+        return made[:50]
+
+    def boot(self, e: ET.Element, name: str) -> Dict[str, str]:
+        """Network boot. pfSense has one file for each kind of computer; ARGOS has one for BIOS and one for UEFI."""
+        files = {k: text(e, k) for k in ("filename", "filename32", "filename64", "filename32arm", "filename64arm") if text(e, k)}
+        if not files and not text(e, "nextserver"):
+            return {}
+        f = {"boot_server": text(e, "nextserver"), "boot_file": files.get("filename") or files.get("filename64", ""), "boot_file_uefi": files.get("filename64", "")}
+        if not has(e, "netboot"):
+            self.note(SKIPPED, "DHCP", f"{name}: o início pela rede, que estava desligado no pfSense.")
+            return {}
+        if not f["boot_file"] or not self.valid(m.DhcpScope, id="x", interface="x", range_start="192.0.2.1", range_end="192.0.2.2", **f):
+            self.note(SKIPPED, "DHCP", f"{name}: o início pela rede precisa do IP do servidor e de um arquivo com nome simples.")
+            return {}
+        self.done.setdefault("DHCP", []).append(f"início pela rede de {name}")
+        other = [k for k in files if k not in ("filename", "filename64")]
+        if other:
+            self.note(SKIPPED, "DHCP", f"{name}: o arquivo de início para computadores UEFI de 32 bits ou ARM.")
+        return f
 
     def dns(self) -> None:
         dns, resolver = self.doc["dns"], self.root.find("unbound")
@@ -1055,6 +1130,10 @@ class Import:
                 for ip in words(text(h, "ip")):
                     self.add(records, "Sites e DNS", f"nome {clean(full, 80)}", m.DnsRecord, id=self.ident("record", full), name=full, value=ip,
                              type="AAAA" if ":" in ip else "A", description=clean(text(h, "descr")))
+            if text(h, "mx"):
+                full = ".".join(p for p in (text(h, "host"), text(h, "domain")) if p)
+                self.add(records, "Sites e DNS", f"e-mail de {clean(full, 80)}", m.DnsRecord, id=self.ident("record", f"mx_{full}"), name=full, type="MX",
+                         value=text(h, "mx"), priority=text(h, "mxprio") or 10, description=clean(text(h, "descr")))
         for d in (d for x in on for d in x.findall("domainoverrides")):
             server, _, number = text(d, "ip").partition("@")
             if number not in ("", "53"):
@@ -1064,7 +1143,17 @@ class Import:
         for domain, asked in zones.items():
             self.add(made, "Sites e DNS", f"domínio {clean(domain, 80)}", m.ForwardZone, id=self.ident("zone", domain), domain=domain, servers=asked)
         dns.update(records=records, forward_zones=made)
-        if any(filled(x.find("custom_options")) or filled(x.find("acls")) for x in on):
+        custom = ""
+        if on[0] is resolver:
+            custom = text(resolver, "custom_options")
+            custom = re.sub(r"(?m)#.*$", "", decoded(custom) or custom)
+            inside, _ = self.sites(re.findall(r"private-domain:\s*\"?([^\"\s]+)", custom), "Domínios que respondem com IP interno")
+            if inside and self.simple(dns, m.Dns, "rebind_exceptions", inside[:1000], "Sites e DNS", "domínios que respondem com IP interno"):
+                custom = re.sub(r"private-domain:\s*\"?[^\"\s]+\"?|server:", "", custom)
+        if has(self.root, "system/webgui/nodnsrebindcheck"):
+            self.note(ADAPTED, "Sites e DNS", "O pfSense aceitava sites de fora respondendo com IP interno. O ARGOS recusa, por segurança. Se um sistema parar, "
+                                              "libere só o domínio dele em Sites e DNS.")
+        if custom.strip() or any(filled(x.find("custom_options")) for x in on if x is not resolver) or any(filled(x.find("acls")) for x in on):
             self.note(SKIPPED, "Sites e DNS", "Opções personalizadas ou listas de acesso do DNS.")
 
     # ----- services and system -----
@@ -1146,6 +1235,14 @@ class Import:
                                       "do SSH continuam as do ARGOS.")
         if has(self.root, "snmpd/enable"):
             self.note(SKIPPED, "Sistema", "SNMP: configure de novo em Serviços, com os servidores que podem consultar.")
+
+    @staticmethod
+    def valid(kind, /, **fields) -> bool:
+        try:
+            kind(**fields)
+            return True
+        except ValidationError:
+            return False
 
     def simple(self, into: dict, kind, field: str, value: Any, section: str, label: str) -> bool:
         """One field alone. False when the model refuses it, and the default stays."""
