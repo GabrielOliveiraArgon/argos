@@ -168,3 +168,30 @@ def test_digest_survives_new_fields():
     assert "services" not in c.document() and Config(**c.document()) == c
     assert c.document()["schema_version"] == 1        # migrate.py depends on it
     assert Config(**c.document()).digest() == c.digest() != full(packages=[]).digest()
+
+
+def test_monitoring_opens_only_to_named_servers():
+    c = full(packages=["nrpe", "node_exporter", "wireguard"], services=dict(nrpe_clients=["10.9.9.1"]))
+    assert ServiceInput(None, "tcp", 5666, ["10.9.9.1"]) in c.service_inputs()
+    assert all(x.port != 9100 for x in c.service_inputs())        # installed, but nobody was named
+    with pytest.raises(ValueError):
+        full(packages=["nrpe", "wireguard"], system=dict(web_port=5666))
+
+
+def test_outgoing_openvpn_is_an_interface_without_a_door():
+    pem = "-----BEGIN CERTIFICATE-----\nAAAA\n-----END CERTIFICATE-----\n"
+    link = dict(id="monitor", server="vpn.example.org", port=5005, ca_cert=pem, cert=pem, key=pem, networks=["10.9.9.0/24"])
+    c = full(vpn=dict(openvpn_links=[link]), firewall={})
+    assert c.iface("vpn_monitor").device == "oc_monitor" and all(x.port != 5005 for x in c.service_inputs())
+    for bad in (dict(link, server="a b"), dict(link, gateway="nope"), dict(link, networks=["x"])):
+        with pytest.raises(ValueError):
+            full(vpn=dict(openvpn_links=[bad]), firewall={})
+
+
+def test_restricted_mode_values():
+    p = dict(id="default", name="Todos", default_action="deny", allowed_domains=["*.gov.br"], allowed_addresses=["200.1.1.5"])
+    d = Dns(policies=[p], danger_domains=["*.Mau.example"])
+    assert d.policies[0].allowed_addresses == ["200.1.1.5"] and d.danger_domains == ["mau.example"]
+    for bad in (dict(danger_domains=["a b"]), dict(policies=[dict(p, allowed_addresses=["x"])]), dict(policies=[dict(p, default_action="x")])):
+        with pytest.raises(ValueError):
+            Dns(**bad)
