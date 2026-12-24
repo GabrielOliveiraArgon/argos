@@ -75,7 +75,7 @@ def s(tmp_path, monkeypatch):
     (web / "index.html").write_text("<p>argos")
     app = api.create_app(engine, ctx, metrics=SimpleNamespace(snapshot=lambda c: {"cpu_pct": 1.0, "dns": {"queries_24h": 3}}),
                          wizard=SimpleNamespace(build=build),
-                         setup_cli=SimpleNamespace(check_kernel=lambda c: None, install_second=second), sync=SimpleNamespace(router=sync_router, writable=writable), web=web)
+                         setup_cli=SimpleNamespace(check_kernel=lambda c: None, install_second=second), sync=SimpleNamespace(router=sync_router, writable=writable, peer=None), web=web)
 
     def client(user=None):
         c = TestClient(app, base_url="https://argos", raise_server_exceptions=False)
@@ -99,7 +99,7 @@ def use_modules(ready, *more):
     engine = ready.engine
     kept, engine.modules = engine.modules, engine.modules + list(more)
     app = api.create_app(engine, ready.ctx, metrics=None, wizard=None, setup_cli=None,
-                         sync=SimpleNamespace(router=sync_router, writable=writable))
+                         sync=SimpleNamespace(router=sync_router, writable=writable, peer=None))
     engine.modules = kept
     for c, name in ((ready.admin, "admin"), (ready.viewer, "ver")):
         c.app = c._transport.app = app
@@ -145,7 +145,7 @@ def test_every_route(ready):
         "session config revisions revisions/1 status stream metrics/ping logs/dns top/dns rules/counters dns/services dns/profile "
         "dns/lists dns/check dhcp/leases feeds/lists system/devices").split()} | {("POST", "/api/" + p) for p in (
         "setup setup/preview login logout config/validate config/apply config/confirm config/rollback revisions/1/restore "
-        "backup backup/restore tools/capture tools/port tools/wol dns/lists/update feeds/{alias_id}/update tools/ping").split()}
+        "backup backup/restore tools/capture tools/port tools/wol dns/lists/update feeds/{alias_id}/update tools/ping system/power").split()}
     assert s.anon.post("/api/nao-existe", headers=X).status_code == 401
     assert s.admin.get("/api/nao-existe").status_code == 404
     assert not s.engine.modules[1].__dict__.get("updated")   # the viewer reached nothing
@@ -375,6 +375,20 @@ def test_no_one_blocks_the_computer_in_use(ready):
         assert c.post(path, json=body).json()["error"]["code"] == "self_lockout" and not ready.engine.pending()
         assert c.post(path + "?allow_lockout=true", json=body).status_code == 200
         c.post("/api/config/rollback?allow_lockout=true")
+
+
+def test_restart_and_power_off(ready, monkeypatch):
+    went = []
+    monkeypatch.setattr(api.Power, "go", lambda self, action: went.append(action))
+    monkeypatch.setattr(api.Power, "_check_idle", lambda self: None)
+    c = ready.admin
+    for body in ({"action": "restart"}, {"action": "restart", "confirm": "argos-b"}, {"action": "halt", "confirm": "argos-a"}):
+        assert c.post("/api/system/power", json=body).status_code == 422
+    assert ready.viewer.post("/api/system/power", json={"action": "restart", "confirm": "argos-a"}).status_code == 403
+    assert went == audit(ready) == []
+    assert c.post("/api/system/power", json={"action": "poweroff", "confirm": "argos-a"}).json() == {"ok": True}
+    assert went == ["poweroff"] and audit(ready) == ["admin mandou desligar o firewall argos-a"]
+    assert c.post("/api/system/power", json={"action": "restart", "confirm": "argos-a"}).json()["error"]["code"] == "busy"
 
 
 def test_feeds(ready):

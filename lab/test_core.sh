@@ -10,7 +10,7 @@ vm() { $PY lab/lab.py ssh $LAB fw1 "$@"; }
 is() { if [ "$2" = "$3" ]; then echo "PASS $1"; else echo "FAIL $1: got '$2', want '$3'"; bad=1; fi; }
 vm mkdir -p /opt/argos
 mkdir -p "$tmp/argos/modules" "$tmp/web"
-cp argos/{__init__,__main__,api,auth,contracts,engine,migrate,model}.py "$tmp/argos/"; cp -r tests lab/core_ldap.py "$tmp/"
+cp argos/{__init__,__main__,api,auth,contracts,engine,migrate,model,power}.py "$tmp/argos/"; sed -n "s/^CapabilityBoundingSet=//p" packaging/argos.service > "$tmp/caps"; cp -r tests lab/core_ldap.py "$tmp/"
 echo '<p>argos' > "$tmp/web/index.html"
 cat > "$tmp/argos/modules/fake.py" <<'EOF'
 import subprocess
@@ -37,12 +37,13 @@ for m in network feeds firewall devices wan qos dns dhcp vpn ids portal services
 echo "from .modules.fake import Fake; module = Fake('logs')" > "$tmp/argos/logs.py"
 echo "async def run(ctx): pass
 def snapshot(ctx): return {}" > "$tmp/argos/metrics.py"
-for m in packages updater; do printf 'import fastapi\ndef router(e, c): return fastapi.APIRouter()\n' > "$tmp/argos/$m.py"; done
+for m in packages updater; do printf 'import fastapi\ndef router(e, c): return fastapi.APIRouter()\nservice = None\ndef busy(): return False\n' > "$tmp/argos/$m.py"; done
 echo "def check_kernel(cfg): pass" > "$tmp/argos/setup_cli.py"
 echo "def build(a): raise ValueError('x')" > "$tmp/argos/wizard.py"
 echo "import fastapi
 def router(e, c): return fastapi.APIRouter()
-def writable(c): return True, ''" > "$tmp/argos/sync.py"
+def writable(c): return True, ''
+peer = None" > "$tmp/argos/sync.py"
 echo "class Store:
     def __init__(self, p): pass
     def event(self, level, source, message, data=None): print('EVENT', level, message, flush=True)
@@ -54,7 +55,7 @@ U=https://127.0.0.1:8443/api
 port() { nft list table inet coretest_$1 2>/dev/null | grep -o 'dport [0-9]*' | cut -d' ' -f2; }
 code() { curl -sk -m 5 -o /dev/null -w '%{http_code}' "$@"; }
 doc() { $A $U/config | python3 -c "import json,sys; d=json.load(sys.stdin); d['config']['system'].update($1); print(json.dumps({'base_revision':d['revision'],'config':d['config']}))"; }
-start() { systemd-run -q --unit argos-core -p WorkingDirectory=/opt/argos python3 -m argos daemon; }
+start() { systemd-run -q --unit argos-core -p "CapabilityBoundingSet=$(cat /opt/argos/caps)" -p NoNewPrivileges=yes -p WorkingDirectory=/opt/argos python3 -m argos daemon; }
 case $1 in
 wait) start; for i in $(seq 40); do [ "$(code $U/session)" = 200 ] && break; sleep .5; done; code $U/session;;
 login) $A $U/login -d '{"username":"chefe","password":"senha-de-teste-1"}';;
@@ -83,10 +84,14 @@ capture) U=https://127.0.0.1:9443/api; doc "{}); d['config']['interfaces']=[{'id
   $A $U/tools/port -d '{"target":"127.0.0.1","port":9443}' | grep -o '"ok":[a-z]*'; $A $U/tools/port -d '{"target":"127.0.0.1","port":1}' | grep -o '"ok":[a-z]*';;
 rollback) cd /opt/argos; python3 -m argos rollback >/dev/null 2>&1; port ha; sleep 2; journalctl -u argos-core -o cat | grep -c 'EVENT info Revisão';;
 stop) U=https://127.0.0.1:9443/api; sleep 5; (timeout 20 $A -N $U/stream >/root/s &) ; sleep 3; S=$(date +%s); systemctl stop argos-core; E=$(($(date +%s)-S)); [ $E -lt 8 ] && echo fast; grep -q 'event: status' /root/s && echo streamed; journalctl -u argos-core -o cat | grep -c CLOSED; port ha;;
+power) U=https://127.0.0.1:9443/api; start; for i in $(seq 40); do [ "$(code $U/session)" = 200 ] && break; sleep .5; done
+  $A $U/login -d '{"username":"chefe","password":"senha-de-teste-1"}' >/dev/null
+  $A $U/system/power -d "{\"action\":\"$2\",\"confirm\":\"outro\"}" | grep -o '"code":"[a-z]*"'
+  $A $U/system/power -d "{\"action\":\"$2\",\"confirm\":\"argos-a\"}"; journalctl -u argos-core -o cat | grep -c "EVENT warn chefe mandou";;
 esac 2>/dev/null
 EOF
 $PY lab/lab.py push $LAB fw1 "$tmp/" /opt/argos
-t() { vm "bash /opt/argos/t.sh $1" | xargs; }
+t() { vm "bash /opt/argos/t.sh $*" | xargs; }
 
 echo '{"system":{"site_name":"um"}}' > "$tmp/c.json"; $PY lab/lab.py push $LAB fw1 "$tmp/c.json" /root/c.json
 vm 'ip route add default via 10.0.2.2 dev mgmt0; rm -f /etc/resolv.conf; echo nameserver 10.0.2.3 >/etc/resolv.conf; export DEBIAN_FRONTEND=noninteractive
@@ -122,4 +127,12 @@ is "Wake-on-LAN seen by the packet capture, port test" "$(t capture)" "ok:true 1
 vm 'python3 /opt/argos/core_ldap.py' || bad=1
 is "CLI rollback, noticed by the daemon" "$(t rollback)" "9443 3"
 is "stops quickly with a stream open, rules stay" "$(t stop)" "fast streamed 1 9443"
+# The unit's own capabilities, without CAP_SYS_BOOT: systemd has to do it. Last, because the machine really goes.
+boot=$(vm cat /proc/sys/kernel/random/boot_id)
+is "restart needs the name, answers first and is recorded" "$(t power restart)" "code:invalid {ok:true} 1"
+for i in $(seq 30); do sleep 3; now=$(vm cat /proc/sys/kernel/random/boot_id 2>/dev/null); [ -n "$now" ] && [ "$now" != "$boot" ] && break; done
+[ -n "$boot" ] && [ -n "$now" ] && [ "$boot" != "$now" ]; is "the machine restarted" $? 0
+is "power off answers first" "$(t power poweroff | cut -d' ' -f1,2)" "code:invalid {ok:true}"
+for i in $(seq 30); do off=$(VBoxManage list runningvms | grep -c "argoslab-$LAB-fw1\""); [ "$off" = 0 ] && break; sleep 2; done
+is "the machine is off" "$off" 0
 exit $bad
