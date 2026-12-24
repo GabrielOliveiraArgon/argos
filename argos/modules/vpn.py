@@ -25,9 +25,10 @@ import threading
 import time
 import zlib
 from pathlib import Path
+from typing import List
 
 from ..contracts import RENDERED, RUN, File
-from ..model import ID, PEM, VPN_ID, ip
+from ..model import ID, PEM, VPN_ID, OvpnLink, ip
 
 log = logging.getLogger("argos.vpn")
 OUT = RENDERED / "vpn"
@@ -44,6 +45,7 @@ RULES = 1400
 SETTLE_S, STATUS_S = 3, 10
 HANDSHAKE_S = 180                                # WireGuard renews the session every 2 minutes while there is traffic
 MODERN = "AES-256-GCM:AES-128-GCM:CHACHA20-POLY1305"
+DIGESTS, OLD_CIPHERS = (OvpnLink.__fields__[n].type_.__args__ for n in ("auth", "fallback_cipher"))
 
 
 def ready(package):
@@ -221,11 +223,10 @@ def _link(cfg, t):
     # pushes compression is refused. legacy_lzo is for one that compresses and does not push it: set by
     # mistake (or missing) the tunnel connects and carries nothing.
     out.append("allow-compression asym")
-    if t.legacy_lzo:                             # an old server, so CBC too
-        out += ["comp-lzo", f"data-ciphers {MODERN}:AES-256-CBC:AES-128-CBC",
-                "data-ciphers-fallback AES-256-CBC"]
-    else:
-        out.append(f"data-ciphers {MODERN}")
+    if t.legacy_lzo:
+        out.append("comp-lzo")
+    old = [t.fallback_cipher] if t.fallback_cipher else ["AES-256-CBC", "AES-128-CBC"] if t.legacy_lzo else []    # LZO: an old server
+    out += [f"auth {t.auth}", f"data-ciphers {':'.join([MODERN, *old])}", *(f"data-ciphers-fallback {c}" for c in old[:1])]
     files = []
     if t.username:
         files = [File(f"{OUT}/{dev}.login", f"{t.username}\n{t.password}\n", 0o600)]
@@ -323,7 +324,7 @@ def _verify_routes(cfg):
     seen = {}
     for n, _, t in wanted_routes(cfg):
         net = ipaddress.ip_network(n)
-        if net.prefixlen == 0:
+        if net.prefixlen < 2:                    # two halves are the whole too
             raise ValueError(f"VPN {t.id}: informe as redes do outro lado, não a internet inteira ({n}).")
         for who, l in local:
             if l.version == net.version and net.subnet_of(l):
@@ -413,6 +414,150 @@ def qr_code(text):
         return cmd("qrencode", "-t", "SVG", "--inline", "-o", "-", stdin=text)
     except (OSError, RuntimeError):
         return None
+
+
+# ---------- a ready .ovpn file ----------
+class Refused(ValueError):
+    """Says what is wrong with a file, in pt-BR and without quoting it: the file holds a private key."""
+
+
+_PARTS = re.compile(r"-----BEGIN ([A-Z0-9a-z ]+)-----\n.*?-----END \1-----", re.S)
+_INLINE = {"ca": "o certificado da autoridade (ca)", "cert": "o certificado (cert)", "key": "a chave privada (key)",
+           "tls-auth": "a chave TLS (tls-auth)", "tls-crypt": "a chave TLS (tls-crypt)"}
+
+# They run a program, read another file or open a door on this machine.
+_FORBIDDEN = frozenset("""up down up-restart down-pre route-up route-pre-down ipchange tls-verify auth-user-pass-verify client-connect
+    client-disconnect client-crresponse learn-address tls-export-cert plugin script-security setenv setenv-safe config cd chroot tmp-dir
+    log log-append status writepid management management-client management-external-key management-external-cert management-hold
+    management-query-passwords management-client-user management-client-group management-up-down daemon setcon askpass
+    pkcs11-providers pkcs11-id pkcs12 crl-verify capath dh extra-certs http-proxy http-proxy-user-pass socks-proxy engine providers
+    dev-node iproute mode server server-bridge client-config-dir""".split())
+# Read below, or harmless: what they ask for is already how we connect, or does not matter.
+_KNOWN = frozenset("""client tls-client pull dev dev-type proto remote port rport lport nobind bind float local remote-random
+    remote-random-hostname resolv-retry connect-retry connect-retry-max connect-timeout server-poll-timeout persist-tun persist-key user group
+    ca cert key tls-auth tls-crypt key-direction auth cipher data-ciphers data-ciphers-fallback ncp-ciphers ncp-disable tls-cipher
+    tls-ciphersuites tls-groups tls-cert-profile tls-version-min tls-version-max remote-cert-tls ns-cert-type verify-x509-name
+    remote-cert-ku remote-cert-eku auth-user-pass auth-nocache auth-retry comp-lzo compress allow-compression comp-noadapt route
+    route-ipv6 route-nopull route-metric route-delay route-method redirect-gateway pull-filter topology ifconfig-nowarn keepalive ping
+    ping-restart ping-exit ping-timer-rem inactive explicit-exit-notify reneg-sec reneg-bytes tran-window hand-window tls-timeout
+    tun-mtu link-mtu mssfix fragment sndbuf rcvbuf txqueuelen passtos fast-io mute mute-replay-warnings replay-window verb
+    ignore-unknown-option block-outside-dns register-dns dhcp-option mlock nice disable-dco push-peer-info multihome""".split())
+
+
+def _pems(text):
+    return "\n".join(m.group(0) for m in _PARTS.finditer(text)) + "\n"        # exporters write comments around them
+
+
+def _identity(cert, key):
+    """(name, last day) of the certificate, after checking that the key is its own."""
+    from cryptography import x509
+    from cryptography.hazmat.primitives import serialization as s
+    from cryptography.x509.oid import NameOID
+    try:
+        c = x509.load_pem_x509_certificate(cert.encode())
+    except ValueError:
+        raise Refused("O certificado (cert) do arquivo não é válido.") from None
+    try:
+        k = s.load_pem_private_key(key.encode(), None)
+    except TypeError:
+        raise Refused("A chave privada está protegida por senha. Gere o arquivo sem senha na chave.") from None
+    except Exception:                            # also UnsupportedAlgorithm
+        raise Refused("A chave privada (key) do arquivo não é válida.") from None
+    form = s.Encoding.DER, s.PublicFormat.SubjectPublicKeyInfo
+    if k.public_key().public_bytes(*form) != c.public_key().public_bytes(*form):
+        raise Refused("A chave privada não é a deste certificado.")
+    name = c.subject.get_attributes_for_oid(NameOID.COMMON_NAME)
+    return (name[0].value if name else ""), c.not_valid_after
+
+
+def read_ovpn(text):
+    """(fields of an OvpnLink, about) of a client file with everything inside it. Unknown options are left out:
+    nothing from the file reaches our configuration except through the model."""
+    text = text.replace("\r\n", "\n").lstrip("\ufeff")
+    blocks, inside = {}, None
+    options, notes = {}, ["As rotas que o servidor enviar são ignoradas: só vão pela VPN as redes informadas aqui."]
+    for n, line in enumerate(text.split("\n"), 1):
+        tag = line.strip()
+        if inside:
+            if tag == f"</{inside}>":
+                inside = None
+            else:
+                blocks[inside] += line.rstrip() + "\n"
+            continue
+        if tag.startswith("<"):
+            inside = tag[1:-1]
+            if inside in blocks or not tag.endswith(">") or inside not in (*_INLINE, "connection", "tls-crypt-v2", "secret"):
+                raise Refused(f"A linha {n} do arquivo abre um bloco que o ARGOS não aceita.")
+            blocks[inside] = ""
+            continue
+        words = line.split("#")[0].split(";")[0].split()
+        if not words:
+            continue
+        name = words[0].lstrip("-")
+        if name in _FORBIDDEN:
+            raise Refused(f"O arquivo usa a opção {name} (linha {n}), que executa programas ou mexe em outros arquivos. Ela não é aceita.")
+        if name not in _KNOWN and name not in ("connection", "tls-crypt-v2", "secret"):   # not quoted: it may be a piece of a key
+            raise Refused(f"A linha {n} do arquivo não é uma opção conhecida. O arquivo pode estar cortado.")
+        options.setdefault(name, []).append([w.strip("\"'") for w in words[1:]])
+
+    def last(name, default=""):
+        return ((options.get(name) or [[]])[-1] or [default])[0]
+    if inside:
+        raise Refused(f"O arquivo está cortado: o bloco {inside} não termina.")
+    if any(len(b) > 20000 for b in blocks.values()):
+        raise Refused("O arquivo tem um bloco grande demais.")
+    if "connection" in blocks or "tls-crypt-v2" in blocks or "tls-crypt-v2" in options:
+        raise Refused("O arquivo usa uma opção que o ARGOS não aceita (connection ou tls-crypt-v2).")
+    if "secret" in blocks or "secret" in options:
+        raise Refused("O arquivo é de chave compartilhada. O ARGOS só aceita certificados.")
+    if last("dev", "tun").startswith("tap") or last("dev-type", "tun") == "tap":
+        raise Refused("O arquivo é de uma VPN em modo tap. O ARGOS só aceita tun.")
+    for tag, what in _INLINE.items():
+        if tag not in blocks and (tag in options or tag in ("ca", "cert", "key")):
+            raise Refused(f"Falta {what} dentro do arquivo. Exporte com os certificados incluídos (no pfSense, \"Inline Configurations\").")
+    if not options.get("remote") or not options["remote"][0]:
+        raise Refused("O arquivo não diz o endereço do servidor (remote).")
+    remote = options["remote"][0]
+    if len(options["remote"]) > 1:
+        notes.append("O arquivo tem mais de um servidor. Só o primeiro foi usado.")
+    port = remote[1] if len(remote) > 1 else last("port", "1194")
+    protocol = "tcp" if (remote[2] if len(remote) > 2 else last("proto", "udp")).startswith("tcp") else "udp"
+    cert, key = _pems(blocks["cert"]), _pems(blocks["key"])
+    name, until = _identity(cert, key)
+    days = (until - datetime.datetime.utcnow()).days
+    if days < 30:
+        notes.append("O certificado já venceu." if days < 0 else f"O certificado vence em {days} dias.")
+    f = {"server": remote[0], "port": port, "protocol": protocol, "ca_cert": _pems(blocks["ca"]), "cert": cert, "key": key}
+    routes = []
+
+    if "tls-crypt" in blocks:
+        f["tls_crypt"] = _pems(blocks["tls-crypt"])
+    elif "tls-auth" in blocks:
+        f["tls_auth"] = _pems(blocks["tls-auth"])
+        direction = last("key-direction")
+        f["tls_auth_direction"] = int(direction) if direction in ("0", "1") else None
+    digest = last("auth", "SHA1").upper().replace("-", "")
+    if digest not in DIGESTS:
+        raise Refused("O arquivo pede um resumo (auth) que o ARGOS não aceita. Use SHA1, SHA256, SHA384 ou SHA512 no servidor.")
+    f["auth"] = digest
+    cipher = last("data-ciphers-fallback", last("cipher")).upper()
+    f["fallback_cipher"] = cipher if cipher in OLD_CIPHERS else None
+    packing = "lzo" if "comp-lzo" in options else last("compress", "stub") if "compress" in options else ""
+    f["legacy_lzo"] = packing == "lzo"
+    if packing.startswith("lz4"):
+        notes.append("O arquivo pede compressão LZ4. A VPN só passa tráfego se o servidor enviar essa opção ou se ela for desligada nele.")
+
+    for r in options.get("route", []):           # only shown: the administrator says what goes through the link
+        try:
+            routes.append(str(ipaddress.ip_network("/".join(r[:2]), strict=False)))
+        except ValueError:
+            notes.append("Uma rota do arquivo não foi entendida e ficou de fora.")
+    if "redirect-gateway" in options:
+        notes.append("O arquivo manda toda a internet pela VPN. O ARGOS não faz isso: só vão por ela as redes informadas.")
+    if "verify-x509-name" in options:
+        notes.append("O nome do certificado do servidor não é conferido, só que ele é de servidor e da mesma autoridade.")
+    return f, {"certificate": name, "valid_until": until.date().isoformat(), "needs_login": "auth-user-pass" in options,
+               "file_networks": routes, "notes": notes}
 
 
 # ---------- live state ----------
@@ -790,7 +935,7 @@ class Vpn:
 
     # ---------- API, under /api/vpn ----------
     def router(self, engine, ctx):
-        from fastapi import APIRouter, Body, Depends, HTTPException, Response
+        from fastapi import APIRouter, Body, Depends, HTTPException, Request, Response
         from ..auth import require_admin
 
         def private(response: Response):
@@ -823,6 +968,51 @@ class Vpn:
             except (ValueError, TypeError):
                 raise HTTPException(400, "a autoridade certificadora desta VPN não é válida") from None
             return {"certificate": cert, "private_key": key}
+
+        @api.post("/openvpn/import")
+        def _import(request: Request, id: str = Body(..., regex=VPN_ID), content: str = Body(..., max_length=100000),
+                    networks: List[str] = Body(None, max_items=100), gateway: str = Body(None, regex=ID),
+                    username: str = Body("", max_length=128), password: str = Body("", max_length=128),
+                    description: str = Body("", max_length=200), check: bool = Body(True), base_revision: int = Body(None)):
+            """Makes or renews a link from an .ovpn file. The answer never has the keys: that is why this applies by
+            itself instead of handing the fields to the panel. Routes of the file are only shown (file_networks). In a renewal, what is not sent stays as it was."""
+            from ..engine import ApplyError, explain
+            from ..sync import writable
+            rev, cfg, _ = engine.current()
+            doc = cfg.document()
+            links = doc.setdefault("vpn", {}).setdefault("openvpn_links", [])
+            old = next((x for x in links if x["id"] == id), {})
+            try:
+                f, about = read_ovpn(content)
+            except Refused as e:
+                raise HTTPException(422, str(e)) from None
+            f["networks"] = networks if networks is not None else old.get("networks", [])
+            kept = {k: v for k, v in old.items() if k in ("gateway", "description", "enabled", "username", "password")}
+            sent = {k: v for k, v in (("gateway", gateway), ("description", description), ("username", username), ("password", password)) if v}
+            new = {**kept, **f, **sent, "id": id}
+            if about["needs_login"] and not (new.get("username") and new.get("password")):
+                about["notes"].append("Esta VPN pede usuário e senha. Informe os dois.")
+                if not check:
+                    raise HTTPException(422, "Esta VPN pede usuário e senha. Informe os dois.")
+            if not cfg.has("openvpn"):
+                raise HTTPException(409, "Instale antes o pacote OpenVPN.")
+            doc["vpn"]["openvpn_links"] = [new if x is old else x for x in links] if old else [*links, new]
+            try:
+                cfg = type(cfg).parse_obj(doc)
+            except ValueError as e:
+                raise ApplyError(explain(e)) from None
+            t = next(x for x in cfg.vpn.openvpn_links if x.id == id)
+            out = {**about, "id": id, "replaces": bool(old), "server": t.server, "port": t.port, "protocol": t.protocol,
+                   "networks": t.networks, "gateway": t.gateway, "legacy_lzo": t.legacy_lzo,
+                   "tls_key": "tls-crypt" if t.tls_crypt else "tls-auth" if t.tls_auth else None}
+            if check:
+                return {**out, "errors": engine.validate(cfg)}
+            ok, reason = writable(ctx)
+            if not ok:
+                raise HTTPException(409, reason)
+            n = engine.apply(cfg, request.scope["argos_user"][0], f"Importa a VPN {id} de um arquivo",
+                             base=rev if base_revision is None else base_revision)
+            return {**out, "revision": n, "confirm_by": (engine.pending() or {}).get("expires_at")}
 
         @api.get("/profile/{tunnel}/{who}")
         def _profile(tunnel: str, who: str):

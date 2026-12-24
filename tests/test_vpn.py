@@ -353,6 +353,113 @@ def test_api(monkeypatch, pki):
     assert http.post("/api/vpn/wireguard/keys").status_code == 403
 
 
+# ---------- a ready .ovpn file ----------
+def ovpn(pki, *lines, drop=(), **blocks):
+    """As pfSense exports it, for a server with compression."""
+    a, client = pki
+    parts = {"ca": "exported by a tool\n" + a["ca_cert"], "cert": client["certificate"], "key": client["private_key"], "tls-auth": "#\n# 2048 bit\n" + STATIC,
+             **{k.replace("_", "-"): v for k, v in blocks.items()}}
+    head = ["dev tun", "persist-tun", "persist-key", "data-ciphers AES-256-GCM:AES-256-CBC", "data-ciphers-fallback AES-256-CBC", "auth SHA1",
+            "tls-client", "client", "resolv-retry infinite", "remote vpn.example.org 5005 udp4", "nobind", "remote-cert-tls server",
+            "key-direction 1 # comment", "comp-lzo adaptive", *lines]
+    return "\r\n".join(head + [x for k, v in parts.items() if k not in drop for x in (f"<{k}>", *v.strip().split("\n"), f"</{k}>")]) + "\r\n"
+
+
+def test_reads_an_ovpn_file(pki):
+    f, about = vpn.read_ovpn(ovpn(pki, "route 10.9.9.0 255.255.255.0", "route 0.0.0.0 0.0.0.0"))
+    assert (f["server"], f["port"], f["protocol"], f["legacy_lzo"], f["tls_auth_direction"]) == ("vpn.example.org", "5005", "udp", True, 1)
+    assert f["tls_auth"] == STATIC and f["ca_cert"] == pki[0]["ca_cert"] and about["certificate"] == "ana" and not about["needs_login"]
+    assert "networks" not in f and about["file_networks"] == ["10.9.9.0/24", "0.0.0.0/0"]
+    assert "comp-lzo" in files(alone(oc=[dict(f, id="monitor")]))["oc_monitor.conf"]
+    f, about = vpn.read_ovpn(ovpn(pki, "auth-user-pass", "auth SHA256", "compress lz4-v2", tls_crypt=STATIC, drop=["tls-auth"]).replace("comp-lzo adaptive", "proto tcp"))
+    assert f["auth"] == "SHA256" and f["fallback_cipher"] == "AES-256-CBC"
+    text = files(alone(oc=[dict(f, id="monitor", username="u", password="p")]))["oc_monitor.conf"]
+    assert "\nauth SHA256\ndata-ciphers " + vpn.MODERN + ":AES-256-CBC\ndata-ciphers-fallback AES-256-CBC\n" in text
+    assert "tls_crypt" in f and not f["legacy_lzo"] and about["needs_login"] and any("LZ4" in n for n in about["notes"])
+
+
+@pytest.mark.parametrize("lines, words", [
+    *((f"{x} /tmp/x", x.split()[0]) for x in ("up", "down", "route-up", "tls-verify", "plugin", "script-security 2", "config", "management", "--up",
+                                              "setenv A b", "log", "crl-verify", "pkcs12", "client-connect", "askpass", "iproute")),
+    ("whatever 1", "não é uma opção conhecida"), ("<up>\n/bin/sh\n</up>", "não aceita"), ("<ca>\nx\n</ca>", "não aceita"), ("dev tap0", "tap"),
+    ("secret x", "compartilhada"), ("tls-crypt-v2 x", "não aceita"), ("auth MD5", "SHA256"), ("auth none", "SHA256"), ("<connection>\nremote a 1\n</connection>", "não aceita"),
+    ("tls-crypt chave.key", "Falta a chave TLS")])
+def test_refuses_what_is_not_only_a_connection(pki, lines, words):
+    with pytest.raises(vpn.Refused) as e:
+        vpn.read_ovpn(ovpn(pki, lines))
+    assert words.lstrip("-") in str(e.value)
+
+
+def test_broken_files_are_refused_without_quoting_them(pki):
+    whole, secret = ovpn(pki), pki[1]["private_key"].split("\n")
+    body = secret[1]
+    broken = ["", "\x00" * 50, "<" * 50000, "<key>\n" * 9000, body, *(whole[:n] for n in range(0, len(whole) - 20, 37)),
+              whole.replace(body, body[:-9]), whole.replace("<key>\r\n", ""), ovpn(pki, drop=["key"]), ovpn(pki, drop=["ca"]), ovpn(pki, ca="nada"),
+              ovpn(pki, key=pki[0]["key"]), ovpn(pki, cert="x" * 30000)]
+    for text in broken:
+        begun = time.time()
+        try:
+            f, _ = vpn.read_ovpn(text)
+            alone(oc=[dict(f, id="monitor")])
+        except ValueError as e:
+            assert not any(x in str(e) for x in secret[1:-2] if len(x) > 8)
+        else:
+            raise AssertionError(f"accepted: {len(text)} characters")
+        assert time.time() - begun < 1
+
+
+def test_import_route(monkeypatch, pki):
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+
+    class ApplyError(Exception):
+        pass
+    monkeypatch.setitem(sys.modules, "argos.auth", SimpleNamespace(require_admin=lambda: None))
+    monkeypatch.setitem(sys.modules, "argos.engine", SimpleNamespace(ApplyError=ApplyError, explain=str))
+    may = [(True, "")]
+    monkeypatch.setitem(sys.modules, "argos.sync", SimpleNamespace(writable=lambda ctx: may[0]))
+    state = dict(cfg=alone(oc=[dict(OC, id="outra", networks=[])]), rev=4, seen=None)
+
+    def apply(cfg, user, comment, base=None):
+        assert base == state["rev"] and user == "gestor"
+        state.update(cfg=cfg, rev=state["rev"] + 1, seen=comment)
+        return state["rev"]
+    engine = SimpleNamespace(current=lambda: (state["rev"], state["cfg"], ""), validate=lambda c: [], apply=apply, pending=lambda: {"expires_at": 9})
+    app = FastAPI()
+    app.include_router(vpn.Vpn().router(engine, None), prefix="/api/vpn")
+
+    async def signed_in(scope, receive, send):
+        await app({**scope, "argos_user": ("gestor", "admin")}, receive, send)
+    http, url = TestClient(signed_in), "/api/vpn/openvpn/import"
+    text = ovpn(pki, "route 10.9.9.0 255.255.255.0", "auth-user-pass")
+    r = http.post(url, json=dict(id="monitor", content=text))
+    assert r.status_code == 200 and state["rev"] == 4 and r.json()["networks"] == [] and r.json()["file_networks"] == ["10.9.9.0/24"]
+    assert not r.json()["replaces"] and r.json()["tls_key"] == "tls-auth" and any("rotas que o servidor" in n for n in r.json()["notes"])
+    assert http.post(url, json=dict(id="monitor", content=text, check=False)).status_code == 422                      # no login yet
+    sent = dict(id="monitor", content=text, check=False, username="u", password="segredo-1", networks=["10.9.9.0/24"], gateway="g1")
+    may[0] = (False, "reserva")
+    assert http.post(url, json=sent).status_code == 409 and state["rev"] == 4
+    may[0] = (True, "")
+    r = http.post(url, json=sent)
+    assert r.status_code == 200 and r.json()["revision"] == 5 and r.json()["confirm_by"] == 9 and r.headers["cache-control"] == "no-store"
+    for private in ("segredo-1", "BEGIN", pki[1]["private_key"].split("\n")[1], STATIC.split("\n")[1]):
+        assert private not in r.text + state["seen"]
+    assert [x.id for x in state["cfg"].vpn.openvpn_links] == ["outra", "monitor"]
+    r = http.post(url, json=dict(id="monitor", content=text, check=False))                                            # renewal
+    link = state["cfg"].vpn.openvpn_links[1]
+    assert r.json()["replaces"] and link.password == "segredo-1" and link.networks == ["10.9.9.0/24"] and link.gateway == "g1"
+    r = http.post(url, json=dict(id="monitor", content=ovpn(pki, "up /bin/sh")))
+    assert r.status_code == 422 and "up" in r.json()["detail"]
+    r = http.post(url, json=dict(id="monitor", content="k" * 100001))
+    assert r.status_code == 422 and state["rev"] == 6
+
+
+@pytest.mark.parametrize("network, words", [("0.0.0.0/0", "internet inteira"), ("128.0.0.0/1", "internet inteira"), ("10.0.0.0/24", "já é local")])
+def test_a_link_never_takes_the_default_route_or_the_lan(network, words):
+    with pytest.raises(ValueError, match=words):
+        files(alone(oc=[dict(OC, networks=[network])]))
+
+
 # ---------- the real tools, in private namespaces ----------
 def isolated(name, *args):
     if not shutil.which("unshare") or subprocess.run(["unshare", "-rn", "true"], capture_output=True).returncode:
@@ -475,7 +582,8 @@ def in_openvpn(tmp):
         # The firewall as a client, of a server that pushes a route.
         running[0].terminate(); running[0].wait()
         start("", root / "ov_pessoas.conf")
-        write(alone(oc=[dict(OC, server="192.0.2.1", port=1194, ca_cert=a["ca_cert"], cert=ana[0], key=ana[1], gateway="g0", tls_crypt=a["tls_crypt"], username="u", password="p")]))
+        fields, _ = vpn.read_ovpn(profile.read_text().replace("192.0.2.9", "192.0.2.1"))       # as an imported file
+        write(alone(oc=[dict(fields, id="monitor", networks=["10.9.9.0/24"], gateway="g0", username="u", password="p")]))
         start(there, root / "oc_monitor.conf")
         assert until(lambda: ",CONNECTED,SUCCESS," in vpn.ask_openvpn("oc_monitor", "state")), Path(root / "oc_monitor.conf.log").read_text()
         assert until(lambda: f"{address}/24" in sh(there + "ip addr show dev oc_monitor"))
