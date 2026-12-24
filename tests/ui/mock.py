@@ -55,13 +55,14 @@ def demo():
                 {"id": "lan_sai", "action": "allow", "interfaces": ["lan"], "description": "Rede interna acessa a internet"},
                 {"id": "ping_lan", "direction": "input", "action": "allow", "interfaces": ["lan"], "protocol": "icmp", "description": "Ping no firewall"}],
             "port_forwards": [
-                {"id": "cam", "interface": "wan1", "external_port": "8443", "target": "192.168.0.30", "target_port": 443, "source": ["198.51.100.0/24"], "description": "Câmeras para a central"}]},
+                {"id": "cam", "interface": "wan1", "external_port": "8443", "target": "192.168.0.30", "target_port": 443, "source": ["198.51.100.0/24"], "description": "Câmeras para a central"}],
+            "one_to_one": [{"id": "srv", "interface": "wan1", "external": "203.0.113.5", "internal": "192.168.0.10", "description": "Servidor de sistemas"}]},
         "dns": {
             "blocklists": [
                 {"id": "ameacas", "name": "Golpes e vírus", "url": "https://listas.example.org/ameacas.txt"},
                 {"id": "anuncios", "name": "Anúncios e rastreadores", "url": "https://listas.example.org/anuncios.txt"}],
             "policies": [
-                {"id": "default", "name": "Todos", "blocklists": ["ameacas", "anuncios"], "blocked_domains": ["apostas.example", "jogos.example.com", "torrent.example.net"], "allowed_domains": ["tj.example.org"], "blocked_services": ["tiktok"], "safe_search": True},
+                {"id": "default", "name": "Todos", "blocklists": ["ameacas", "anuncios"], "blocked_domains": ["apostas.example", "jogos.example.com", "torrent.example.net"], "allowed_domains": ["tj.example.org", "gov.br", "jus.br", "e-notariado.org.br", "censec.org.br"], "blocked_services": ["tiktok"], "safe_search": True},
                 {"id": "diretoria", "name": "Diretoria", "clients": ["192.168.0.20", "192.168.0.21"], "blocklists": ["ameacas"]}],
             "records": [{"id": "srv", "name": "servidor.lan", "value": "192.168.0.10"}, {"id": "arq", "name": "arquivos.lan", "type": "CNAME", "value": "servidor.lan"}]},
         "dhcp": [{"id": "lan", "interface": "lan", "range_start": "192.168.0.100", "range_end": "192.168.0.200", "reservations": [
@@ -416,6 +417,28 @@ def top(kind: str, hours: int = 24, limit: int = 6):
 def counters():
     t = int(time.time())
     return {r.id: {"packets": (n + 1) * 913 + t % 977, "bytes": (n + 1) * 1048576 * 7 + t % 977 * 900} for n, r in enumerate(S["cfg"].firewall.rules)}
+
+
+def sample(gid, name, level, domains, strict=False, note="", **more):
+    return {"id": gid, "name": name, "level": level, "default": level != "depends", "strict_only": strict, "note": note, "domains": {d: "" for d in domains}, **more}
+
+
+PROFILE = {"version": 1, "name": "Cartório", "allow": [
+    sample("governo", "Governo e Justiça", "required", ["gov.br", "jus.br"], note="Inclui Receita, CNJ e tribunais."),
+    sample("notas", "Notas (e-Notariado, CENSEC)", "required", ["e-notariado.org.br", "censec.org.br", "notariado.org.br"]),
+    sample("sp", "Centrais e entidades de São Paulo", "depends", ["arpensp.org.br", "cnbsp.org.br"], states=["SP"]),
+    sample("correios", "Correios", "optional", ["correios.com.br"]),
+    sample("org", "Todo o .org.br", "optional", ["org.br"], strict=True)],
+    "ports": [], "block": {
+        "rules": [{"id": "sem_quic", "action": "drop", "protocol": "udp", "destination": {"ports": ["443"]}, "description": "Bloqueia QUIC, para o filtro não ser contornado"}],
+        "dns": {"force_dns": True, "block_encrypted_dns": True}, "blocklists": ["anuncios", "phishing"],
+        "suggested": {"blocklists": ["adulto", "ameacas"], "service_categories": ["Apostas", "Jogos", "Redes sociais"]}, "keep_services": ["whatsapp"]}}
+
+
+@app.get("/api/dns/profile")
+def profile():
+    real = ROOT / "argos/data/cartorio.json"
+    return json.loads(real.read_text()) if real.exists() else PROFILE
 
 
 @app.get("/api/dns/services")

@@ -7,18 +7,19 @@ import { V, domainOf, isDomain, dateTime, plural, num } from "../format.js";
 
 const lists = (c) => c.dns.blocklists, recs = (c) => c.dns.records, zones = (c) => c.dns.forward_zones, pols = (c) => c.dns.policies;
 const DAYS = ["seg", "ter", "qua", "qui", "sex", "sáb", "dom"];
-const TABS = [["#/sites", "Bloquear e liberar"], ["#/sites/politicas", "Políticas por grupo"], ["#/sites/listas", "Listas de bloqueio"], ["#/sites/nomes", "Nomes locais"], ["#/sites/servidor", "Servidor DNS"]];
+const TABS = [["#/sites", "Bloquear e liberar"], ["#/sites/cartorio", "Perfil de cartório"], ["#/sites/politicas", "Políticas por grupo"], ["#/sites/listas", "Listas de bloqueio"], ["#/sites/nomes", "Nomes locais"], ["#/sites/servidor", "Servidor DNS"]];
 const toDomain = (v) => domainOf(v).replace(/^\*\./, "");
 const setPol = (id, fn) => tryEdit((c) => fn(pols(c).find((p) => p.id === id))).catch(() => {});
 
 export default function (root, ctx) {
   const tab = ctx.params[0] || "", body = h("div.stack"), acts = h("div.row");
   mount(root, head("Sites e DNS", "O ARGOS responde às consultas de nomes da rede e decide quais sites abrem.", acts), tabs(TABS, "#/sites" + (tab && "/" + tab), "Partes desta tela"), body);
-  ({ "": sites, politicas: policies, listas: blocklists, nomes: names, servidor: server }[tab] || sites)(body, ctx, acts);
+  ({ "": sites, cartorio: profile, politicas: policies, listas: blocklists, nomes: names, servidor: server }[tab] || sites)(body, ctx, acts);
 }
 
 // ---------- block and allow ----------
 let policy = "default";
+const pickPolicy = (draw) => h("label.row", "Política", h("select", { "data-k": "pol", style: { width: "auto" }, onchange: (e) => { policy = e.target.value; draw(); } }, pols(S.draft).map((x) => h("option", { value: x.id, selected: x.id === policy }, x.name))));
 function domainPanel(title, key, tone) {
   let q = "", all = false; const list = h("div"), box = h("div.stack.tight");
   const input = h("input.input", { placeholder: "exemplo.com.br", "aria-label": `${title}: domínio`, spellcheck: "false", autocapitalize: "off" }), err = h("p.err.small.bad", { hidden: true, role: "alert" });
@@ -54,7 +55,7 @@ function sites(body, ctx, acts) {
   } }, h("div.inline", h("input.input", { placeholder: "exemplo.com.br", "aria-label": "Domínio para testar" }), h("input.input", { placeholder: "IP (opcional)", "aria-label": "IP do computador, opcional" })), h("div", btn("Testar", () => check.requestSubmit(), { ic: "search" })), result);
   const draw = () => {
     const p = pols(S.draft).find((x) => x.id === policy), ro = !canEdit();
-    mount(acts, h("label.row", "Política", h("select", { "data-k": "pol", style: { width: "auto" }, onchange: (e) => { policy = e.target.value; draw(); } }, pols(S.draft).map((x) => h("option", { value: x.id, selected: x.id === policy }, x.name)))));
+    mount(acts, pickPolicy(draw));
     mount(warn, !S.draft.dns.enabled ? note("warn", "O servidor DNS está desligado, então nada desta tela tem efeito. ", h("a", { href: "#/sites/servidor" }, "Ligar o DNS")) : !p.filtering && note("warn", `O filtro está desligado na política ${p.name}. `, h("a", { href: "#/sites/politicas" }, "Ver políticas")));
     block.draw(); allow.draw();
     if (services) mount(svc, services.length ? Object.entries(Object.groupBy(services, (s) => s.category)).map(([cat, items]) => h("fieldset.field", { style: { marginBottom: "14px" }, disabled: ro }, h("legend", cat), h("div.checks", items.map((s) => h("label", h("input", { type: "checkbox", "data-k": "svc" + s.id, checked: p.blocked_services.includes(s.id), onchange: (e) => setPol(policy, (x) => { x.blocked_services = e.target.checked ? [...x.blocked_services, s.id] : x.blocked_services.filter((y) => y !== s.id); }) }), s.name))))) : empty("Nenhum serviço no catálogo"),
@@ -63,6 +64,41 @@ function sites(body, ctx, acts) {
   mount(body, warn, h("div.cols", h("div.stack", block.el, allow.el), h("div.stack", panel("Bloquear serviços inteiros", svc, { sub: "Marque para bloquear todos os domínios do serviço." }), panel("Testar um site", check, { sub: "Mostra o que acontece hoje, sem as alterações pendentes." }))));
   ctx.draw(draw);
   load(svc, () => api("dns/services"), (r) => { services = r; queueMicrotask(draw); return ""; }, ctx.signal);
+}
+
+// ---------- notary office profile ----------
+// The catalogue comes from the server; what is on lives only in the policy's allowed_domains.
+const LEVEL = { required: ["Obrigatório", "info"], optional: ["Opcional", ""], depends: ["Depende do estado", "warn"] };
+function profile(body, ctx, acts) {
+  if (!pols(S.draft).some((p) => p.id === policy)) policy = "default";
+  let data = null; const box = h("div.stack"), pol = (c = S.draft) => pols(c).find((p) => p.id === policy), names = (g) => Object.keys(g.domains);
+  const put = (p, on, off = []) => { p.allowed_domains = [...new Set([...on, ...p.allowed_domains.filter((d) => !off.includes(d))])]; p.blocked_domains = p.blocked_domains.filter((d) => !on.includes(d)); };
+  const sure = (g, off) => g.level !== "required" || !off.length || ask(`Deixar de liberar ${g.name}`, `Este grupo é obrigatório para o trabalho do cartório. Sem a liberação, uma lista de bloqueio pode impedir o acesso a ${off.slice(0, 3).join(", ")}${off.length > 3 ? ` e mais ${off.length - 3}` : ""}.`, "Deixar de liberar");
+  const editGroup = (g) => { const all = names(g), had = all.filter((d) => pol().allowed_domains.includes(d)); sheet(g.name, [{ k: "on", label: "Domínios liberados", type: "checks", opts: all.map((d) => [d, d]), help: "Cada um vale com todos os subdomínios. Para liberar outro site, use Bloquear e liberar." }], { on: had }, async ({ on }) => {
+    const off = all.filter((d) => !on.includes(d)); if (!(await sure(g, had.filter((d) => off.includes(d))))) throw new Error("O grupo continua como estava."); await edit((c) => put(pol(c), on, off)); }, { intro: g.note && note("", g.note) }); };
+  const blocks = () => {
+    const d = S.draft, b = data.block, lans = d.interfaces.filter((i) => ["lan", "opt"].includes(i.role)).map((i) => i.id), out = [];
+    if ("force_dns" in b.dns) out.push(["Obrigar a rede a usar este DNS", "Vale para todas as políticas.", d.dns.force_dns, (c, on) => { c.dns.force_dns = on; }]);
+    if ("block_encrypted_dns" in b.dns) out.push(["Bloquear DNS criptografado", "Vale para todas as políticas.", d.dns.block_encrypted_dns, (c, on) => { c.dns.block_encrypted_dns = on; }]);
+    for (const r of b.rules) out.push([r.description, "Regra do firewall, vale para toda a rede.", d.firewall.rules.some((x) => x.id === r.id && x.enabled), (c, on) => { const old = c.firewall.rules.find((x) => x.id === r.id); if (old) old.enabled = on; else if (on) c.firewall.rules.unshift({ enabled: true, direction: "forward", interfaces: lans, ...r }); }]);
+    for (const [ids, extra] of [[b.blocklists, false], [b.suggested?.blocklists || [], true]]) for (const id of ids) { const l = lists(d).find((x) => x.id === id); if (l) out.push([`Lista ${l.name}`, l.enabled ? "Nesta política." : "A lista está desligada em Listas de bloqueio.", l.enabled && pol().blocklists.includes(id), (c, on) => { const p = pol(c); p.blocklists = p.blocklists.filter((x) => x !== id); if (on) { p.blocklists.push(id); lists(c).find((x) => x.id === id).enabled = true; } }, extra]); }
+    return out;
+  };
+  const restore = async () => { if (await ask("Restaurar o perfil", "Os grupos e bloqueios que vêm ligados de fábrica voltam a ficar ligados nesta política. Nada do que você acrescentou é apagado.", "Restaurar", { danger: false })) tryEdit((c) => { const on = blocks().filter((x) => !x[4] && !x[2]); put(pol(c), data.allow.filter((g) => g.default && !g.strict_only).flatMap(names)); for (const x of on) x[3](c, true); }).catch(() => {}); };
+  const draw = () => {
+    if (!data) return; const ro = !canEdit(), allowed = new Set(pol().allowed_domains), count = (g) => names(g).filter((d) => allowed.has(d)).length;
+    mount(acts, pickPolicy(draw), !ro && btn("Restaurar perfil", restore, { ic: "undo", k: "restore" }));
+    const flip = (g) => async (on, el) => { const ds = names(g); if (!on && !(await sure(g, ds.filter((d) => allowed.has(d))))) return void (el.checked = true); tryEdit((c) => put(pol(c), on ? ds : [], on ? [] : ds)).catch(() => { el.checked = !on; }); };
+    const shown = (g) => h("span.break", names(g).slice(0, 4).join(", "), names(g).length > 4 && ` e mais ${names(g).length - 4}`);
+    const cols = [{ label: "Grupo", full: true, cell: (g) => [h("strong", g.name), g.note && h("span.sub", g.note)] }, { label: "Domínios", full: true, cell: shown }];
+    const level = { label: "Uso no cartório", cell: (g) => [tag(...(LEVEL[g.level] || [g.level])), g.states?.length > 0 && h("span.sub", g.states.join(", "))] };
+    mount(box, panel("Sites que o cartório precisa", table([{ label: "", cls: "keep", cell: (g) => toggle(`Liberar ${g.name}`, count(g) > 0, flip(g), { disabled: ro, "data-k": "g" + g.id }) }, ...cols, level, { label: "Situação", cell: (g) => { const n = count(g), t = names(g).length; return n === t ? tag("Liberado", "good") : n ? tag(`${n} de ${t} liberados`, "warn") : h("span.muted", "Sem liberação"); } },
+      { label: "", cls: "act", cell: (g) => !ro && iconBtn("edit", `Editar ${g.name}`, () => editGroup(g), { k: "eg" + g.id }) }], data.allow.filter((g) => !g.strict_only), { empty: empty("O perfil não tem grupos") }), { flush: true, sub: "Ligado, o grupo vence qualquer lista de bloqueio nesta política." }),
+    panel("Bloqueios recomendados", blocks().map(([name, sub, on, set, extra]) => h("div.switchline", h("div", h("strong", name), " ", extra && tag("Sugestão"), h("span.help.muted.small", sub)), toggle(name, on, (v, el) => tryEdit((c) => set(c, v)).catch(() => { el.checked = !v; }), { disabled: ro, "data-k": "b" + name }))), { foot: data.block.suggested?.service_categories?.length > 0 && h("span", `Muitos cartórios também bloqueiam ${data.block.suggested.service_categories.join(", ").toLowerCase()}. `, h("a", { href: "#/sites" }, "Escolher serviços")) }),
+    data.allow.some((g) => g.strict_only) && panel("Só para o modo restrito", table([...cols, level], data.allow.filter((g) => g.strict_only)), { flush: true, sub: "Domínios amplos, onde qualquer pessoa hospeda páginas. Liberá-los aqui abriria caminho para golpes, por isso não entram na navegação comum." }));
+  };
+  mount(body, box); ctx.draw(draw);
+  load(box, () => api("dns/profile"), (r) => { data = r; queueMicrotask(draw); return ""; }, ctx.signal);
 }
 
 // ---------- policies ----------

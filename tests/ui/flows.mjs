@@ -41,6 +41,18 @@ await run("flows", Number(process.argv[2] || 8105), async (p, t) => {
   await t.test("F07 why was it blocked, and allow it from there", async () => {
     await t.open("registros/dns"); await p.click("Bloqueado", ".seg"); await t.sleep(500); await p.until(() => document.querySelector("tbody tr") && !document.querySelector(".skel")); await p.click("Pausar"); await p.click("Detalhes"); await p.see("Motivo"); await p.click("Liberar em Todos", "dialog"); await p.see("aguardando"); await p.click("Descartar"); await p.click("Descartar", "dialog"); await p.until(() => !document.querySelector(".changebar"));
   });
+  await t.test("notary profile: a required group asks first, restore only adds", async () => {
+    await t.open("sites/cartorio"); await p.see("Governo e Justiça"); const allowed = async () => (await t.config()).dns.policies[0].allowed_domains, start = await allowed();
+    must(await p.eval(() => ![...document.querySelectorAll("main .switch")].some((x) => /org\.br$/.test(x.getAttribute("aria-label")))), "a strict-only group can be switched on");
+    await p.click("Liberar Governo e Justiça"); await p.see("obrigatório para o trabalho"); await p.click("Cancelar", "dialog"); await p.until(() => !document.querySelector("dialog")); must(await p.eval(() => !document.querySelector(".changebar") && document.querySelector('[aria-label="Liberar Governo e Justiça"]').checked), "cancel changed it");
+    await p.click("Liberar Governo e Justiça"); await p.click("Deixar de liberar", "dialog"); await p.see("aguardando"); await apply(); must(!(await allowed()).includes("gov.br"), "still allowed");
+    await t.open("sites/cartorio"); await p.click("Restaurar perfil"); await p.click("Restaurar", "dialog"); await p.see("aguardando"); await apply();
+    const end = await allowed(), c = await t.config(); must(start.every((d) => end.includes(d)) && end.includes("correios.com.br") && !end.includes("org.br") && !end.includes("arpensp.org.br"), end.join()); must(c.firewall.rules[0].id === "sem_quic" && c.firewall.rules[0].interfaces.join() === "lan" && c.dns.force_dns, "blocks not restored");
+  });
+  await t.test("1:1 NAT: the shortcut allows only the ports given, to the internal address", async () => {
+    await t.open("nat"); await p.click("Liberar entrada"); await p.click("Criar regra", "dialog"); must(await p.eval(() => !!document.querySelector("dialog")), "accepted without ports");
+    await p.fill("Portas", "443"); await p.click("Criar regra", "dialog"); await p.see("Liberada por regra"); await apply(); const r = (await t.config()).firewall.rules[0]; must(r.action === "allow" && r.destination.addresses[0].startsWith("192.168.0.10") && r.destination.ports.join() === "443" && r.interfaces.join() === "wan1", JSON.stringify(r)); await p.see("Liberada por regra");
+  });
   await t.test("an alias in use cannot vanish, and the server's reason is shown", async () => {
     await t.open("grupos"); await p.click("Remover Impressoras"); await p.click("Remover", "dialog"); await p.see("não é válida"); await p.see("impressoras"); must(!(await p.eval(() => !!document.querySelector(".changebar"))), "draft changed");
   });

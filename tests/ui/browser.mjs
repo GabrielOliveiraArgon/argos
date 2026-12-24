@@ -40,7 +40,7 @@ export async function launch() {
     async click(text, scope = "") {
       await page.until((t, s) => {
         const root = s ? [...document.querySelectorAll(s)].at(-1) : document; if (!root) return false;
-        const all = [...root.querySelectorAll("button, a, label, summary")].filter((e) => e.checkVisibility() && !e.disabled), name = (e) => (e.getAttribute("aria-label") || e.textContent).trim();
+        const all = [...root.querySelectorAll("button, a, label, summary, input.switch")].filter((e) => e.checkVisibility() && !e.disabled), name = (e) => (e.getAttribute("aria-label") || e.textContent).trim();
         const el = all.find((e) => name(e) === t) || all.find((e) => name(e).includes(t)); if (!el) return false; el.scrollIntoView({ block: "center" }); el.click(); return true;
       }, text, scope);
     },
