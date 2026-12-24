@@ -243,6 +243,7 @@ fw 'ip link show master br0 | grep -q lan0 && ip link show master bond0 | grep -
 fw 'for i in $(seq 100); do ip a show ppp_wan1 2>/dev/null | grep -q "10.20.0.1/32" && break; sleep .3; done; ip a show ppp_wan1 | grep -q "10.20.0.1/32"'; check "PPPoE session with user and password" $?
 fw 'for i in $(seq 100); do ip route show table 102 | grep -q "dev ppp_wan1" && ip rule | grep -q "^1102:" && exit 0; sleep .3; done; exit 1'; check "PPPoE link up and routed" $?
 fw "nft add rule inet argos nat iifname br0 masquerade; nft add rule inet argos post ct state new oifname ppp_wan1 ct mark set 0x102"
+fw 'for i in $(seq 100); do grep -q 3 /sys/class/net/lan0/brport/state && exit 0; sleep .1; done; exit 1'; check "bridge forwards within 10 s" $?
 w=$(client 'python3 /root/c.py spread'); [ "$w" = 10.10.1.2 ]; check "clients reach the internet through the bridge ($w)" $?
 T0=$(now); lab link "$LAB" fw1 wan0 off; r=$(wait_event 'Link 1 caiu' 20); sleep 1
 w=$(client 'python3 /root/c.py spread'); [[ "$w" == 10.20.0.1* ]]; check "failover from cable to PPPoE ($w)" $?
@@ -263,7 +264,7 @@ sys.path.insert(0, "/opt/argos-test")
 from argos.modules import network, wan
 wan.module.unload(); network.module.unload()
 E2
-fw 'printf "auto sync0\nallow-hotplug sync0\niface sync0 inet static\n  address 172.31.0.1/30\n" > /etc/network/interfaces; rm -f /run/systemd/network/10-netplan-sync0.network; networkctl reload; ip addr flush dev sync0; ifup sync0; ip route replace default via 10.10.1.1 dev wan0 proto static; sleep 1'
+fw 'printf "auto sync0\nallow-hotplug sync0\niface sync0 inet static\n  address 172.31.0.1/30\nauto wan0\niface wan0 inet static\n  address 10.10.1.2/24\n  gateway 10.10.1.1\n" > /etc/network/interfaces; rm -f /run/systemd/network/10-netplan-{sync0,wan0}.network; networkctl reload; ip addr flush dev sync0; ip addr flush dev wan0; ifup sync0 wan0; sleep 1'
 r=$(fw 'python3 /root/drv.py conf ifupdown; python3 /root/drv.py unload'); [ "$r" = ok ]; check "unload gives cards, addresses and default route back" $?; [ "$r" = ok ] || echo "$r"
 fw 'ifquery --state sync0 >/dev/null'; check "ifupdown has its card back" $?
 driver; r=$(apply ifupdown); [ "$r" = ok ]; check "apply again ($r)" $?

@@ -199,6 +199,15 @@ def test_router_advertisement():
     assert len(network.ra_packet([], None, 0)) == 16
 
 
+def test_announcements_repeat_quickly_then_slow_down(monkeypatch):
+    a, sent = network.Announcer(), []
+    monkeypatch.setattr(a, "_solicited", lambda dev: False)
+    monkeypatch.setattr(a, "_send", lambda dev, what, life: sent.append(now))
+    for now in range(100, 300):
+        a.step({"lan": ("prefix", None)}, now)
+    assert sent == [100, 105, 110, 115, 120, 125, 185, 245]
+
+
 def test_warns_when_a_provider_repeats_the_lan(monkeypatch):
     def fake(*args, **kw):
         return json.dumps([{"addr_info": [{"local": "10.0.0.57", "prefixlen": 24}]}]) if args[-1] == "eth0" else "[]"

@@ -52,7 +52,7 @@ def _netdev(iface):
     if iface.vlan_parent:
         return f"[NetDev]\nName={iface.device}\nKind=vlan\n\n[VLAN]\nId={iface.vlan_id}\n"
     if iface.kind == "bridge":               # spanning tree: a wrong cable must not take the office down
-        return f"[NetDev]\nName={iface.device}\nKind=bridge\n\n[Bridge]\nSTP=yes\nForwardDelaySec=4\n"
+        return f"[NetDev]\nName={iface.device}\nKind=bridge\n\n[Bridge]\nSTP=yes\nForwardDelaySec=2\n"
     if iface.kind == "bond":                 # active-backup is the mode that works with any switch
         return f"[NetDev]\nName={iface.device}\nKind=bond\n\n[Bond]\nMode=active-backup\nMIIMonitorSec=100ms\n"
     return None
@@ -115,6 +115,7 @@ def announced(cfg, node):
 class Announcer:
     """Sends Router Advertisements from the node in charge, so clients never pick the standby."""
     EVERY_S, LIFETIME_S = 60, 1800
+    FIRST, FIRST_EVERY_S = 6, 5              # a new bridge drops what is sent in its first seconds
 
     def __init__(self):
         self.socks = {}
@@ -131,10 +132,12 @@ class Announcer:
                 if dev in self.socks:
                     self.socks.pop(dev).close()
                 continue                             # the card may appear later
-            known, last = self.sent.get(dev, (None, 0.0))
-            if known != what or now - last >= self.EVERY_S or (asked and now - last >= 3):
+            known, last, count = self.sent.get(dev, (None, 0.0, 0))
+            count = count if known == what else 0
+            every = self.FIRST_EVERY_S if count < self.FIRST else self.EVERY_S
+            if known != what or now - last >= every or (asked and now - last >= 3):
                 self._send(dev, what, self.LIFETIME_S)
-                self.sent[dev] = (what, now)
+                self.sent[dev] = (what, now, count + 1)
 
     def _solicited(self, dev):
         """Open the socket if needed; true when a client asked for a router."""
