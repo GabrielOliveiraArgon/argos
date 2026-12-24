@@ -1,19 +1,20 @@
 // S01: sign in, and the first-run wizard.
-import { h, mount, eye, btn, form, note, kv, panel, load, tag } from "../ui.js";
+import { h, mount, helm, btn, form, note, kv, panel, load, tag } from "../ui.js";
 import { api } from "../api.js";
 import { S } from "../state.js";
 import { V } from "../format.js";
 
-function hundredEyes() {
-  const eyes = [];
-  for (let r = 0; r < 10; r++) for (let c = 0; c < 10; c++) {
-    const n = r * 10 + c, awake = (n * 37 + r * 11) % 9 < 2;
-    eyes.push(h(`g${awake ? ".w" : ""}${n % 7 === 3 ? ".b" : ""}`, { style: { animationDelay: `${(n * 1.7) % 7}s` } },
-      h("path.lid", { d: `M${c * 40 + 6} ${r * 30 + 15}q14 -16 28 0q-14 16 -28 0z` }), h("circle.iris", { cx: c * 40 + 20, cy: r * 30 + 15, r: 4 })));
-  }
-  return h("svg.field100", { viewBox: "0 0 400 300", "aria-hidden": "true" }, eyes);
+/** A bronze shield: a meander around the rim, the helmet in the middle. */
+function shield() {
+  const at = (deg, r) => { const a = (deg * Math.PI) / 180; return `${(200 + r * Math.cos(a)).toFixed(1)} ${(200 + r * Math.sin(a)).toFixed(1)}`; };
+  const n = 36, key = [[0, 156], [0, 178], [7.2, 178], [7.2, 163], [2.8, 163], [2.8, 171], [4.8, 171]];
+  const ring = (r, cls) => h("circle." + cls, { cx: 200, cy: 200, r });
+  return h("svg.shield", { viewBox: "0 0 400 400", "aria-hidden": "true" }, ring(196, "rim"), ring(186, "line"), ring(156, "line"), ring(148, "thin"), ring(112, "thin"),
+    h("path.line", { d: Array.from({ length: n }, (_, i) => "M" + key.map(([d, r]) => at(i * (360 / n) + d, r)).join("L")).join("") }),
+    h("path.rays", { d: Array.from({ length: 24 }, (_, i) => `M${at(i * 15 - 3, 118)}L${at(i * 15, 143)}L${at(i * 15 + 3, 118)}Z`).join("") }),
+    h("g", { transform: "translate(200 200)" }, h("svg", { x: -58, y: -66, width: 116, height: 132, viewBox: "0 0 56 64" }, [...helm().childNodes])));
 }
-const gate = (root, body, line) => mount(root, h("div.gate", h("div.gate-art", h("div.brand", eye("open"), "ARGOS"), hundredEyes(), h("p", line)), h("main.gate-form", body)));
+const gate = (root, body, line) => mount(root, h("div.gate", h("div.gate-art", h("div.brand", helm(), "ARGOS"), shield(), h("p", line)), h("main.gate-form", body)));
 
 export function loginPage(root, done, notice) {
   if (S.session.setup_needed) return wizard(root, done);
@@ -35,7 +36,7 @@ export function loginPage(root, done, notice) {
       if (err.code === "totp_required" && !totp) { totp = true; f.ctl.totp.wrap.hidden = false; f.el.dispatchEvent(new Event("change")); f.ctl.totp.input.focus(); } else f.fail(err);
     } finally { ok.disabled = false; ok.removeAttribute("aria-busy"); }
   });
-  gate(root, f.el, "Cem olhos sobre a rede: portas, sites, links e o par de firewalls em um só lugar.");
+  gate(root, f.el, "O guardião da rede: portas, sites, links e o par de firewalls em um só lugar.");
   f.ctl.username.input.focus();
 }
 

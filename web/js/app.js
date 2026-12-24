@@ -1,4 +1,4 @@
-import { h, mount, icon, iconBtn, btn, eye, dialog, note, toast, tag, table, skeleton, failed, busy, ask, form } from "./ui.js";
+import { h, mount, icon, iconBtn, btn, helm, dialog, note, toast, tag, table, skeleton, failed, busy, ask, form } from "./ui.js";
 import { api } from "./api.js";
 import { S, on, emit, now, loadConfig, setStatus, discard, apply, confirm, rollback, changes, settled } from "./state.js";
 import { plural } from "./format.js";
@@ -15,7 +15,7 @@ const PAGES = Object.fromEntries(NAV.flatMap(([, items]) => items.map(([id, labe
 const root = document.getElementById("app");
 let page = null, main, bar, session = null;
 
-const brand = () => h("a.brand", { href: "#/painel" }, eye("open"), "ARGOS");
+const brand = () => h("a.brand", { href: "#/painel" }, helm(), "ARGOS");
 const roleTag = { master: ["Principal", "info"], backup: ["Reserva", ""], standalone: ["Sozinho", ""], fault: ["Com falha", "bad"] };
 
 function themeButton() {

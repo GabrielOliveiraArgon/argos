@@ -48,14 +48,13 @@ const ICONS = {
 };
 export const icon = (name) => h("svg.i", { viewBox: "0 0 24 24", "aria-hidden": "true" }, h("path", { d: ICONS[name] }));
 
-const LID = "M2 14C12 4 20 1 30 1s18 3 28 13C48 24 40 27 30 27S12 24 2 14z";
-/** The eye of ARGOS. state: open | half | closed. */
-export function eye(state = "open", tone = "") {
-  return h(`svg.eye${tone && "." + tone}`, { viewBox: "0 0 60 28", "aria-hidden": "true" },
-    state === "closed" ? h("path", { d: "M2 12c10 9 18 12 28 12s18-3 28-12M12 20l-3 5M30 24v5M48 20l3 5", fill: "none", stroke: "currentColor", "stroke-width": 2.6, "stroke-linecap": "round" })
-      : [h("path", { d: state === "half" ? "M2 14c10-3 18-4 28-4s18 1 28 4C48 24 40 27 30 27S12 24 2 14z" : LID, fill: "none", stroke: "currentColor", "stroke-width": 2.6, "stroke-linejoin": "round" }),
-        h("circle", { cx: 30, cy: state === "half" ? 18 : 14, r: state === "half" ? 6.5 : 8.500, fill: "var(--bronze)" }), h("circle", { cx: 30, cy: state === "half" ? 18 : 14, r: 3.4, fill: "#0b2a34" })]);
-}
+const HELM = () => [h("path.crest", { d: "M47 6C34-1 5 2 3 32c0 5 0 9-1 13l6-1c1-4 1-8 1-12C10 17 20 9 33 9c5 0 9 1 12 3z" }), h("path", { d: "M51 28C50 18 43 12 33 12c-13 0-21 8-21 21 0 8-1 14-4 20h15c2-2 4-3 6-3l9 12 9-2c1-7 0-13-3-18l-12-4c3-5 9-6 14-4l2 12 5-1z", fill: "currentColor" })];
+/** The guard of ARGOS: a Corinthian helmet. tone colours it: good | warn | bad. */
+export const helm = (tone = "") => h(`svg.helm${tone && "." + tone}`, { viewBox: "0 0 56 64", "aria-hidden": "true" }, HELM());
+/** The helmet inside a laurel wreath: only when all is well. */
+export const laurel = () => h("svg.helm.wreath", { viewBox: "0 0 120 104", "aria-hidden": "true" }, h("g", { transform: "translate(36 20) scale(.92)" }, HELM()),
+  [1, -1].map((side) => h("g.leaves", { transform: `translate(60 52) scale(${side} 1)` }, h("path", { d: "M4 47A47 47 0 0 0 33-33", fill: "none", stroke: "currentColor", "stroke-width": 1.6 }),
+    Array.from({ length: 8 }, (_, i) => { const a = 78 - i * 17; return [-6, 6].map((r) => h("path", { d: "M0 0q5-5 13 0q-8 5-13 0z", fill: "currentColor", transform: `rotate(${a}) translate(47 0) rotate(${-90 + r * 6})` })); }))));
 
 export const btn = (label, onclick, { kind = "", ic, k, ...rest } = {}) =>
   h(`button.btn${kind && "." + kind.replace(/ /g, ".")}`, { type: "button", onclick, "data-k": k, ...rest }, ic && icon(ic), label);
@@ -68,8 +67,8 @@ export const panel = (title, body, { sub, actions, foot, flush } = {}) =>
 export const kv = (pairs) => h("dl.kv", pairs.filter(Boolean).map(([k, v]) => [h("dt", k), h("dd", v ?? "–")]));
 export const head = (title, sub, ...actions) => h("div.head", h("div", h("h1", title), sub && h("p", sub)), h("div.row", actions));
 export const skeleton = (n = 5) => h("div.skel", { role: "status", "aria-label": "Carregando" }, Array.from({ length: n }, () => h("i")));
-export const empty = (title, text, ...actions) => h("div.empty", eye("closed"), h("h3", title), text && h("p", text), actions.length > 0 && h("div.row", actions));
-export const failed = (err, retry) => h("div.empty", { role: "alert" }, eye("half"), h("h3", "Não foi possível carregar"), h("p", err.message), retry && h("div.row", btn("Tentar de novo", retry, { ic: "refresh" })));
+export const empty = (title, text, ...actions) => h("div.empty", helm(), h("h3", title), text && h("p", text), actions.length > 0 && h("div.row", actions));
+export const failed = (err, retry) => h("div.empty", { role: "alert" }, helm("warn"), h("h3", "Não foi possível carregar"), h("p", err.message), retry && h("div.row", btn("Tentar de novo", retry, { ic: "refresh" })));
 
 /** Skeleton while loading, then content, empty state or an error with a retry. */
 export async function load(el, get, draw, signal) {

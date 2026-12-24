@@ -1,5 +1,5 @@
 // S02
-import { h, mount, eye, icon, tag, panel, bars, load, empty, skeleton, failed, seg, note } from "../ui.js";
+import { h, mount, helm, laurel, icon, tag, panel, bars, load, empty, skeleton, failed, seg, note } from "../ui.js";
 import { api } from "../api.js";
 import { S, on, seesClients, ifName, gwName, now } from "../state.js";
 import { bps, compact, duration, ms, num, pct, plural, stamp } from "../format.js";
@@ -26,7 +26,7 @@ export default function (root, ctx) {
   const top = h("section.panel", { "aria-label": "Situação geral" }, title(), skeleton(3)), links = h("div"), health = h("div"), traffic = h("div"), feed = h("div"), pickBox = h("div");
   const list = (kind, opts, none) => { const el = h("div"); load(el, () => api(`top/${kind}?hours=24&limit=6`), (r) => (r.length ? bars(r, opts) : empty(none)), ctx.signal); return el; };
   mount(root, h("div.stack", top,
-    h("div.cols.wide-l.even", panel("Tráfego na última hora", traffic, { actions: [pickBox] }), panel("Links de internet", links, { sub: "Cada olho é um minuto. Fechado quer dizer sem conexão." })),
+    h("div.cols.wide-l.even", panel("Tráfego na última hora", traffic, { actions: [pickBox] }), panel("Links de internet", links, { sub: "Cada coluna é um minuto. Baixa e vermelha quer dizer sem conexão." })),
     h(seesClients() ? "div.cols.three.even" : "div.cols.even",
       panel("Sites mais bloqueados", list("blocked", { blocked: true, link: (k) => `#/registros/dns/${encodeURIComponent(k)}` }, "Nada bloqueado nas últimas 24 horas"), { sub: "Últimas 24 horas" }),
       seesClients() && panel("Quem mais consulta", list("clients", { link: (k) => `#/registros/dns/${encodeURIComponent(k)}` }, "Nenhuma consulta nas últimas 24 horas"), { sub: "Últimas 24 horas" }),
@@ -38,7 +38,7 @@ export default function (root, ctx) {
     if (!s) { if (S.statusError) { mount(top, title(), failed(S.statusError)); mount(links, failed(S.statusError)); mount(health, failed(S.statusError)); } return; }
     const bad = problems(s), worst = bad.some((p) => p[0] === "bad") ? "bad" : bad.length ? "warn" : "good";
     const role = { master: "Principal", backup: "Reserva", standalone: "Sozinho", fault: "Em falha" }[s.ha_role] || "–", d = s.dns;
-    mount(top, h("div.verdict", eye(worst === "good" ? "open" : "half", worst), h("div", h("h1", worst === "good" ? "Tudo em ordem" : bad.length === 1 ? bad[0][1] : `${bad.length} pontos pedem atenção`),
+    mount(top, h("div.verdict", worst === "good" ? laurel() : helm(worst), h("div", h("h1", worst === "good" ? "Tudo em ordem" : bad.length === 1 ? bad[0][1] : `${bad.length} pontos pedem atenção`),
       bad.length > 1 ? h("ul", bad.map((p) => h("li", p[1]))) : h("p.muted", worst === "good" ? "Links, filtro de sites e serviços funcionando." : "O restante está funcionando.")),
       h("div.row", tag(`${s.name}: ${role.toLowerCase()}`, s.ha_role === "fault" ? "bad" : "info", "shield"), S.live ? tag("Ao vivo", "good", "play") : tag("Reconectando", "warn"))),
     h("dl.facts", [
