@@ -19,9 +19,12 @@ lab push "$N" fw1 "$HERE/argos/" /opt/argos/argos/ || exit 2
 # ---------- a fake internet: DNS over TLS with its own CA, plain DNS, and a list server ----------
 on isp <<'EOF' >/dev/null 2>&1
 mkdir -p /srv/www /srv/ca; cd /srv/ca
+apparmor_parser -R /etc/apparmor.d/usr.sbin.unbound   # only here: this one plays the internet
+[ -f ca.crt ] || {
 openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes -days 30 -keyout ca.key -out ca.crt -subj /CN=lab-ca
 openssl req -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes -keyout s.key -out s.csr -subj /CN=dns.isp.test
 openssl x509 -req -in s.csr -CA ca.crt -CAkey ca.key -CAcreateserial -days 30 -out s.crt -extfile <(echo subjectAltName=DNS:dns.isp.test)
+}
 cp ca.crt /srv/www/; chmod 644 s.key
 cat > /etc/unbound/isp.conf <<X
 server:
@@ -42,13 +45,15 @@ server:
   local-data: ". 60 IN AAAA 2001:db8::80"
   local-zone: "forcesafesearch.google.com." redirect
   local-data: "forcesafesearch.google.com. 60 IN A 203.0.113.99"
+  local-zone: "www.orgao.blocked.test." transparent
+  local-data: "www.orgao.blocked.test. 60 IN CNAME cdn.ads.example.com."
 X
 touch /srv/q.log; chown unbound /srv/q.log
 printf '0.0.0.0 ads.example.com\n0.0.0.0 tracker.example.net\n' > /srv/www/ads.txt
 printf '||casino.example.org^\n' > /srv/www/bad.txt
 python3 -c "
 for i in range(200000): print(f'host{i:06d}.blocked{i%977}.example')" > /srv/www/big.txt
-systemd-run -q --unit=isp-dns unbound -d -c /etc/unbound/isp.conf
+systemctl reset-failed; systemd-run -q --unit=isp-dns unbound -d -c /etc/unbound/isp.conf
 systemd-run -q --unit=isp-web python3 -m http.server 80 --bind 10.10.1.1 -d /srv/www
 EOF
 on client <<'EOF' >/dev/null 2>&1
@@ -66,7 +71,7 @@ mkdir -p /etc/systemd/resolved.conf.d; printf '[Resolve]\nDNSStubListener=no\n' 
 # Debian confines unbound with AppArmor to /etc/unbound; the installer ships this same file.
 printf '/etc/argos/rendered/unbound.conf r,\n/etc/argos/tls.* r,\n/var/lib/argos/lists/ r,\n/var/lib/argos/lists/* r,\n' > /etc/apparmor.d/local/usr.sbin.unbound
 apparmor_parser -r /etc/apparmor.d/usr.sbin.unbound
-systemctl daemon-reload; systemctl reset-failed 2>/dev/null
+systemctl daemon-reload; systemctl stop argos-unbound argos-dnsmasq drv 2>/dev/null; systemctl reset-failed; rm -rf /var/lib/argos/lists
 for i in $(seq 20); do curl -sf http://10.10.1.1/ca.crt -o /usr/local/share/ca-certificates/lab.crt && break; sleep 1; done
 update-ca-certificates >/dev/null 2>&1
 cat > /opt/argos/driver.py <<'X'
@@ -119,16 +124,22 @@ EOF
 put() { lab ssh "$N" fw1 "cat > /tmp/cfg.json"; }
 daemon() { lab ssh "$N" fw1 "systemctl stop drv 2>/dev/null; rm -f /tmp/rows /tmp/status; systemd-run -q --collect --unit=drv python3 /opt/argos/driver.py daemon"; }
 apply() { lab ssh "$N" fw1 "python3 /opt/argos/driver.py apply" 2>&1; }
-wait_for() { lab ssh "$N" fw1 "for i in \$(seq 60); do python3 -c 'import json;s=json.load(open(\"/tmp/status\"));raise SystemExit(not($1))' 2>/dev/null && exit 0; sleep 0.5; done; journalctl -u drv -n 20 --no-pager; exit 1"; }
-ask() { lab ssh "$N" client "dig +time=4 +tries=2 +noall +comments +answer -b $1 @${4:-192.168.50.2} $2 ${3:-A}" |
-        awk '/status:/{sub(/,.*/,"",$6); s=$6} !/^;/&&NF{a=a" "$NF} END{print s a}'; }
+wait_for() { lab ssh "$N" fw1 "for i in \$(seq 100); do python3 -c 'import json;s=json.load(open(\"/tmp/status\"));raise SystemExit(not($1))' 2>/dev/null && exit 0; sleep 0.5; done; journalctl -u drv -n 20 --no-pager; exit 1"; }
+ANSWER='awk "/status:/{sub(/,.*/,\"\",\$6); s=\$6} !/^;/&&NF{a=a\" \"\$NF} END{print s a}"'
+ask() { lab ssh "$N" client "dig +time=4 +tries=2 +noall +comments +answer -b $1 @${4:-192.168.50.2} $2 ${3:-A} | $ANSWER"; }
+# stdin: what | source | name | type | wanted answer. All asked at once, over one ssh connection.
+asks() {
+  local t; t=$(cat); local i=0 got
+  mapfile -t got < <(awk -F' *[|] *' -v a="$ANSWER" 'NF>4{printf "dig +time=4 +tries=2 +noall +comments +answer -b %s @%s %s %s | %s\n",$2,S,$3,$4,a}' S="${1:-192.168.50.2}" <<<"$t" | on client)
+  while IFS='|' read -r what _ _ _ want; do is "$(xargs <<<"$what")" "${got[i++]}" "$(xargs <<<"$want")"; done <<<"$t"
+}
 
 IFACES='"interfaces":[{"id":"lan","device":"lan0","role":"lan","mode":"static","addresses":{"a":["192.168.50.2/24"]}}]'
 LISTS='{"id":"ads","name":"Ads","url":"http://10.10.1.1/ads.txt"},{"id":"bad","name":"Bad","url":"http://10.10.1.1/bad.txt"}'
 base() {  # $1 extra dns keys, $2 extra top-level keys
 cat <<EOF
 {$IFACES,"dns":{"dnssec":false,"upstreams":["10.10.1.1@853#dns.isp.test"],"blocklists":[$LISTS${BIG:-}],
-"policies":[{"id":"default","name":"Todos","blocklists":["ads"${BIGID:-}],"blocked_domains":["blocked.test"],"allowed_domains":["ok.blocked.test"],"blocked_services":["tiktok"]},
+"policies":[{"id":"default","name":"Todos","blocklists":["ads"${BIGID:-}],"blocked_domains":["blocked.test"],"allowed_domains":["ok.blocked.test","orgao.blocked.test"],"blocked_services":["tiktok"]},
  {"id":"balcao","name":"Balcao","clients":["192.168.50.5"],"blocklists":["bad"],"safe_search":true,"blocked_domains":["youtube.com"]},
  {"id":"ti","name":"TI","clients":["192.168.50.9"],"filtering":false}],
 "records":[{"id":"r1","name":"servidor.lan","value":"192.168.50.7"},{"id":"r2","name":"sistema.lan","type":"CNAME","value":"servidor.lan"},
@@ -140,26 +151,29 @@ echo "--- lists, blocking, policies"
 base | put; apply; daemon
 wait_for 's["dns"]["domains_blocked"]==3 and not s["dns"]["updating"]' && ok "lists downloaded and loaded by the daemon" || bad "lists downloaded"
 D=192.168.50.100
-is "plain name resolves over TLS upstream" "$(ask $D www.example.net)" "NOERROR 203.0.113.80"
-is "domain from a list is blocked" "$(ask $D ads.example.com)" "NXDOMAIN"
-is "its subdomain is blocked" "$(ask $D x.y.ads.example.com)" "NXDOMAIN"
-is "its parent is not" "$(ask $D example.com)" "NOERROR 203.0.113.80"
-is "manually blocked domain" "$(ask $D www.blocked.test)" "NXDOMAIN"
-is "blocked for AAAA too" "$(ask $D www.blocked.test AAAA)" "NXDOMAIN"
-is "allowed name under a blocked one" "$(ask $D ok.blocked.test)" "NOERROR 203.0.113.80"
-is "service blocked" "$(ask $D www.tiktok.com)" "NXDOMAIN"
-is "browser DoH canary" "$(ask $D use-application-dns.net)" "NXDOMAIN"
-is "another group is not under those lists" "$(ask 192.168.50.5 ads.example.com)" "NOERROR 203.0.113.80"
-is "that group has its own list" "$(ask 192.168.50.5 casino.example.org)" "NXDOMAIN"
-is "and the default group does not" "$(ask $D casino.example.org)" "NOERROR 203.0.113.80"
-is "unfiltered group" "$(ask 192.168.50.9 ads.example.com)" "NOERROR 203.0.113.80"
-is "safe search answers with the alias" "$(ask 192.168.50.5 www.google.com)" "NOERROR forcesafesearch.google.com. 203.0.113.99"
-is "safe search on a country domain" "$(ask 192.168.50.5 www.google.com.br)" "NOERROR forcesafesearch.google.com. 203.0.113.99"
-is "a block beats safe search" "$(ask 192.168.50.5 www.youtube.com)" "NXDOMAIN"
-is "no safe search for the others" "$(ask $D www.google.com)" "NOERROR 203.0.113.80"
-is "own record" "$(ask $D servidor.lan)" "NOERROR 192.168.50.7"
-is "alias of an own record" "$(ask $D sistema.lan)" "NOERROR 192.168.50.7"
-is "alias to an outside name" "$(ask $D fora.lan)" "NOERROR www.example.net. 203.0.113.80"
+asks <<EOF
+plain name resolves over TLS upstream | $D | www.example.net | A | NOERROR 203.0.113.80
+domain from a list is blocked | $D | ads.example.com | A | NXDOMAIN
+its subdomain is blocked | $D | x.y.ads.example.com | A | NXDOMAIN
+its parent is not | $D | example.com | A | NOERROR 203.0.113.80
+manually blocked domain | $D | www.blocked.test | A | NXDOMAIN
+blocked for AAAA too | $D | www.blocked.test | AAAA | NXDOMAIN
+allowed name under a blocked one | $D | ok.blocked.test | A | NOERROR 203.0.113.80
+allowed name that is an alias to a blocked one | $D | www.orgao.blocked.test | A | NOERROR cdn.ads.example.com. 203.0.113.80
+service blocked | $D | www.tiktok.com | A | NXDOMAIN
+browser DoH canary | $D | use-application-dns.net | A | NXDOMAIN
+another group is not under those lists | 192.168.50.5 | ads.example.com | A | NOERROR 203.0.113.80
+that group has its own list | 192.168.50.5 | casino.example.org | A | NXDOMAIN
+and the default group does not | $D | casino.example.org | A | NOERROR 203.0.113.80
+unfiltered group | 192.168.50.9 | ads.example.com | A | NOERROR 203.0.113.80
+safe search answers with the alias | 192.168.50.5 | www.google.com | A | NOERROR forcesafesearch.google.com. 203.0.113.99
+safe search on a country domain | 192.168.50.5 | www.google.com.br | A | NOERROR forcesafesearch.google.com. 203.0.113.99
+a block beats safe search | 192.168.50.5 | www.youtube.com | A | NXDOMAIN
+no safe search for the others | $D | www.google.com | A | NOERROR 203.0.113.80
+own record | $D | servidor.lan | A | NOERROR 192.168.50.7
+alias of an own record | $D | sistema.lan | A | NOERROR 192.168.50.7
+alias to an outside name | $D | fora.lan | A | NOERROR www.example.net. 203.0.113.80
+EOF
 is "over TCP" "$(lab ssh "$N" client "dig +tcp +short -b $D @192.168.50.2 www.example.net")" "203.0.113.80"
 lab ssh "$N" fw1 "ip addr add 192.168.50.1/24 dev lan0"
 is "a virtual address added later answers" "$(ask $D www.example.net A 192.168.50.1)" "NOERROR 203.0.113.80"
@@ -237,4 +251,5 @@ if lab ssh "$N" fw1 "ip route replace default via 10.0.2.2 dev mgmt0; timeout 5 
 else
   echo "SKIP no internet in the lab"
 fi
+if [ $FAILED = 1 ]; then echo "--- for debugging"; on fw1 <<<'journalctl --namespace=* -u argos-unbound -u argos-dnsmasq -u drv -p warning -n 25 -o cat --no-pager; dmesg | grep DENIED | grep -v dhclient | tail -3'; fi
 exit $FAILED
