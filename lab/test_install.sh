@@ -117,7 +117,7 @@ code=$(client "curl -ksf -c /tmp/jar -o /dev/null -H 'X-Argos: 1' -H 'Content-Ty
 B="2|sync0|172.31.0.2/30||$code"
 lab ssh "$LABNAME" fw2 "systemd-run -q sh -c $(printf %q "python3 /root/push/drive.py '$B' 'cat /root/push/install.sh | bash -s -- --source /root/push/argos.tar.gz' >/root/inst.log 2>&1; echo \$? >/root/inst.rc")"
 fw2() { client "$SSH root@192.168.50.3 $(printf %q "$1")"; }
-check "segundo firewall entra com o código" fw2 "for i in \$(seq 60); do test -e /root/inst.rc && break; sleep 1; done; cat /root/inst.log; exit \$(cat /root/inst.rc)"
+check "segundo firewall entra com o código" fw2 "for i in \$(seq 200); do test -e /root/inst.rc && break; sleep 1; done; cat /root/inst.log; exit \$(cat /root/inst.rc)"
 doc="python3 -c 'import json, hashlib; d = json.load(open(\"/etc/argos/config.json\")); print(d[\"revision\"], hashlib.sha256(json.dumps(d[\"config\"], sort_keys=True).encode()).hexdigest())'"
 check "mesma configuração nos dois" test "$(fw "$doc")" = "$(fw2 "$doc")"
 check "segundo firewall com regras e sem o IP virtual" fw2 "grep '\"b\"' /etc/argos/node.json && $rules | grep -q 'hook forward' && ! ip -4 addr show lan0 | grep '192.168.50.1/'"

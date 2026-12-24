@@ -31,7 +31,7 @@ IFNAME = r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,14}\Z"
 URL = r"^https?://[^\s'\"\\]+\Z"
 DOMAIN = re.compile(r"^(\*\.)?([a-z0-9_]([a-z0-9_-]{0,61}[a-z0-9_])?\.)*[a-z0-9_]([a-z0-9_-]{0,61}[a-z0-9_])?\Z")
 PORTS = re.compile(r"^[0-9]{1,5}(-[0-9]{1,5})?\Z")
-ADDRESS = re.compile(r"^[0-9A-Fa-f.:]+(/[0-9.]+)?\Z")
+ADDRESS = re.compile(r"^([0-9.]+|(?=[^:]*:)[0-9A-Fa-f.:]+)(/[0-9.]+)?\Z")     # "abc.de" is a name
 
 
 def norm_domain(v: str) -> str:

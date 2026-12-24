@@ -296,6 +296,7 @@ def test_functions_of_the_originals_added_last():
     def alias(*values):
         return Config(firewall=dict(aliases=[dict(id="x", kind="host", values=list(values))])).firewall.aliases[0].values
     assert alias("Www.Exemplo.com.br.", "10.0.0.1/8", "exemplo.org") == ["10.0.0.0/8", "exemplo.org", "www.exemplo.com.br"]
+    assert alias("abc.de", "FE80::1") == ["abc.de", "fe80::1"]
     for bad in (["*.exemplo.org"], ["a b"], ["1.2.3.4 }"], [f"h{i}.org" for i in range(501)]):
         with pytest.raises(ValueError):
             alias(*bad)

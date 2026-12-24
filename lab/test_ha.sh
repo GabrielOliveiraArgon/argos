@@ -75,12 +75,14 @@ cat >"$T/lab_node.py" <<'PY'
 """The real engine, sync and ha module, without the other modules: `daemon`, `first`, or `save TEXT`."""
 import asyncio, json, os, sys, types
 import uvicorn
-from fastapi import FastAPI
+from fastapi import BackgroundTasks, FastAPI
 from argos import sync
 from argos.contracts import Context
 from argos.engine import Engine
 from argos.model import Config
 from argos.modules import ha
+from argos.auth import Denied
+from argos.power import Power
 log = lambda *a: print("EVENT", *a, flush=True)
 eng = Engine([ha.module])
 CONFIG = {
@@ -100,6 +102,15 @@ def main():
     app.include_router(sync.router(eng, ctx))
     @app.get("/test/state")
     def state(): return ctx.state
+    power = Power(eng, ctx, lambda: sync.peer)
+    @app.post("/test/power/{action}")
+    def go(action: str, tasks: BackgroundTasks):
+        try:
+            power.prepare()
+        except Denied as e:
+            return {"refused": e.code, "why": str(e)}
+        tasks.add_task(power.go, action)
+        return {"ok": True}
     @app.on_event("startup")
     async def start():
         async def ticks():
@@ -235,6 +246,34 @@ within 15 "fw2 takes over" role fw2 MASTER
 within 10 "fw1 lets the addresses go" vips fw1 no
 sleep 3; gap "LAN cable" 10
 lab link "$L" fw1 lan0 on
+
+echo "== restart and power off from the panel"
+power() { on "$1" "curl -sk -m 40 -XPOST https://127.0.0.1:8443/test/power/$2"; }
+boot() { on "$1" "cat /proc/sys/kernel/random/boot_id" 2>/dev/null; }
+booted() { local now; now=$(boot "$1"); [ -n "$now" ] && [ "$now" != "$2" ]; }
+proven() { on "$1" "test -d /run/argos && echo up >/run/argos/test-gw"; }
+within 60 "fw1 in command before it" role fw1 MASTER; within 15 "in sync" synced fw1; sleep 3; gap "before the restart" 10
+old=$(boot fw1); r=$(power fw1 restart); [ "$r" = '{"ok":true}' ]; ok $? "the master accepts a restart ($r)"
+role fw2 MASTER; ok $? "and by then fw2 is already in command"
+within 120 "fw1 really restarted" booted fw1 "$old"
+sleep 3; gap "restart of the master" 3
+proven fw1; within 90 "fw1 takes the command back" role fw1 MASTER; within 15 "in sync again" synced fw1
+sleep 3; gap "return after the restart" 3
+
+olds="$(boot fw1) $(boot fw2)"
+power fw1 restart >"$T/one" & p1=$!; power fw2 restart >"$T/two" & p2=$!; wait $p1 $p2
+echo "both asked at once: $(cat "$T/one") $(cat "$T/two")"
+[ "$(cat "$T/one" "$T/two" | grep -o '"ok":true' | wc -l)" -le 1 ] && grep -q peer_not_ready "$T/one" "$T/two"; ok $? "asked on both at once: at most one goes"
+sleep 20; ran=0; set -- $olds; booted fw1 "$1" && ran=1; booted fw2 "$2" && ran=$((ran + 1)); [ $ran -le 1 ]; ok $? "$ran restarted"
+gap "asked on both" 3
+within 60 "fw1 answers" proven fw1; within 60 "fw2 answers" proven fw2
+within 90 "fw1 in command" role fw1 MASTER; within 30 "in sync" synced fw1
+
+lab kill "$L" fw2; sleep 2
+r=$(power fw1 poweroff); echo "$r" | grep -q peer_not_ready; ok $? "with the other one off, it refuses ($r)"
+sleep 5; role fw1 MASTER && vips fw1 yes; ok $? "and goes on serving"
+gap "refused" 3
+lab up "$L" fw2; within 60 "fw2 returns" role fw2 BACKUP
 
 echo "== unload"
 on fw2 "cd /opt/argos && for i in 1 2; do python3 -c 'from argos.modules.ha import module; module.unload()' || exit 1; done; ! systemctl is-active -q argos-keepalived && ! systemctl is-active -q argos-conntrackd && [ ! -e /run/argos/ha.state ]"
