@@ -164,7 +164,7 @@ def _raise(message: str):
     raise ValueError(message)
 
 
-def ask_first(devs: List[Dict[str, Any]], site: str) -> Dict[str, Any]:
+def ask_first(devs: List[Dict[str, Any]], site: str, state: str) -> Dict[str, Any]:
     show_ports(devs)
     used: List[str] = []
     internet = next((d["device"] for d in devs if d["gateway"]), None)
@@ -178,7 +178,7 @@ def ask_first(devs: List[Dict[str, Any]], site: str) -> Dict[str, Any]:
         if ports[role]:
             used.append(ports[role])
     by = {d["device"]: d for d in devs}
-    a: Dict[str, Any] = {"site_name": site, "node": "a", "sync": None, "ha": None}
+    a: Dict[str, Any] = {"site_name": site, "state": state, "node": "a", "sync": None, "ha": None}
     a["wans"] = [ask_wan(i, by[ports[r]]) for i, r in enumerate(r for r in ("WAN1", "WAN2") if ports[r])]
 
     print(f"\n--- Rede interna ({ports['LAN']}) ---")
@@ -238,6 +238,7 @@ def summary(c: Config) -> None:
     for d in c.dhcp:
         print(f"  DHCP: {d.range_start} até {d.range_end}")
     print("  Entrada pela internet bloqueada, saída liberada, filtro de sites ligado.")
+    print("  Sites de cartório (gov.br, CRC, e-Notariado, ONR, CENPROT...) sempre liberados.")
     via = os.environ.get("SSH_CONNECTION", "").split()
     if len(via) == 4:
         print(f"  Atenção: você está conectado por SSH em {via[2]}. O ARGOS só aceita SSH pela LAN e pela SYNC.")
@@ -249,22 +250,11 @@ def _admin(username: str, password: str) -> User:
     return User(username=username, password_hash=hash_password(password), role="admin")
 
 
-def _apply(engine, cfg: Config, comment: str, revision: Optional[int] = None) -> None:
-    fresh = not engine.current()[0]
-    try:
-        engine.apply(cfg, "setup", comment, revision=revision, confirm=False)
-    except BaseException:
-        if fresh:                        # rules of an install that failed would lock a remote installer out
-            subprocess.run(["sysctl", "-qw", "net.ipv4.ip_forward=0"], check=False)
-            subprocess.run(["nft", "delete", "table", "inet", "argos"], check=False, capture_output=True)
-        raise
-
-
 def install_first(answers: Dict[str, Any], admin: User, engine) -> None:
     cfg = wizard.build(answers)
     engine.set_node(answers.get("node", "a"))
     cfg.system.users = [admin]
-    _apply(engine, cfg, "Instalação")
+    engine.apply(cfg, "setup", "Instalação", confirm=False)
 
 
 def install_second(answers: Dict[str, Any], engine) -> None:
@@ -283,7 +273,7 @@ def install_second(answers: Dict[str, Any], engine) -> None:
         raise RuntimeError(f"O firewall 1 usa as placas {', '.join(absent)}, que não existem aqui. "
                            "As placas precisam ter os mesmos nomes nos dois firewalls.")
     engine.set_node(node)                # "a" when this machine replaces a dead first firewall
-    _apply(engine, cfg, "Entrada no par", revision)
+    engine.apply(cfg, "setup", "Entrada no par", revision=revision, confirm=False)
 
 
 def _finish(engine) -> None:
@@ -342,10 +332,11 @@ def interactive(engine) -> None:
     if ask("Este é o firewall 1 (novo) ou vai se juntar a outro que já funciona (2)?", "1", lambda v: v in ("1", "2") or _raise("Digite 1 ou 2.")) == "2":
         install_second(ask_second(devs), engine)
         return
-    site = None
+    site, state = None, "SP"
     while True:
         site = ask("Nome do cartório", site)
-        answers = ask_first(devs, site)
+        state = ask("Estado (sigla)", state, lambda v: re.fullmatch("[A-Za-z]{2}", v) or _raise("Digite a sigla, como SP."))
+        answers = ask_first(devs, site, state)
         try:
             summary(wizard.build(answers))
         except wizard.AnswerError as e:

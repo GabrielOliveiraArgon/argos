@@ -74,11 +74,12 @@ PY
 lab push "$LABNAME" fw1 "$TMP/push/" /root/push/
 lab push "$LABNAME" client "$ARGOS_LAB_DIR/id_lab" /root/id_lab
 
+internet="ip route add default via 10.0.2.2 dev mgmt0 2>/dev/null; echo nameserver 10.0.2.3 >/etc/resolv.conf"
 # Two packages missing, so that the apt part runs for real.
-lab ssh "$LABNAME" fw1 "ip route add default via 10.0.2.2 dev mgmt0 2>/dev/null; echo nameserver 10.0.2.3 >/etc/resolv.conf
+lab ssh "$LABNAME" fw1 "$internet
     apt-get purge -yq ulogd2-json ethtool >/dev/null 2>&1; ! dpkg -s ethtool >/dev/null 2>&1" || echo "note: could not remove the packages"
 
-A="|Cartorio de Teste|wan0|wan1|lan0|sync0"                 # firewall 1, name, ports
+A="|Cartorio de Teste||wan0|wan1|lan0|sync0"                 # firewall 1, name, state, ports
 A="$A|Fibra|2|10.10.1.2/24|10.10.1.1||1"                    # WAN1 static, WAN2 DHCP
 A="$A|192.168.50.1/24|s|||172.31.0.1/30||n"                 # LAN, two firewalls, sync
 A="$A||||||$PASSWORD|$PASSWORD"                             # DHCP, confirm, user, password
@@ -105,7 +106,7 @@ check "painel volta" client "for i in \$(seq 40); do $panel && exit 0; sleep 1; 
 check "nenhum serviço do ARGOS com falha" fw "systemctl --failed --no-legend; ! systemctl --failed --no-legend | grep -q argos"
 
 # second firewall: joins with a code made by the first one
-lab up "$LABNAME" fw2 && lab push "$LABNAME" fw2 "$TMP/push/" /root/push/
+lab up "$LABNAME" fw2 && lab push "$LABNAME" fw2 "$TMP/push/" /root/push/ && lab ssh "$LABNAME" fw2 "$internet"
 code=$(client "curl -ksf -c /tmp/jar -o /dev/null -H 'X-Argos: 1' -H 'Content-Type: application/json' -d '{\"username\":\"admin\",\"password\":\"$PASSWORD\"}' https://192.168.50.1:8443/api/login
     curl -ksf -b /tmp/jar https://192.168.50.1:8443/api/ha/token" | python3 -c 'import json, sys; d = json.load(sys.stdin); print(d.get("token") or d["code"])')
 B="2|sync0|172.31.0.2/30||$code"

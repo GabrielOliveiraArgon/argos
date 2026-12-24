@@ -50,7 +50,16 @@ def test_single_node_one_wan():
                "wans": [{"device": "eth0", "mode": "keep", "gateway": "10.9.9.1"}]})
     assert not c.ha.enabled and not c.dhcp and c.firewall.outbound_mode == "automatic"
     assert c.iface("wan1").mode == "unmanaged"
-    assert [r.id for r in c.firewall.rules] == ["lan_out"] and c.firewall.rules[0].out_interfaces == ["wan1"]
+    assert [r.id for r in c.firewall.rules] == ["sem_quic", "lan_out"] and c.firewall.rules[1].out_interfaces == ["wan1"]
+
+
+def test_notary_profile():
+    def policy(state):
+        return build(changed("state", state)).dns.policies[0]
+    p = policy(None)
+    assert {"gov.br", "jus.br", "registrocivil.org.br"} <= set(p.allowed_domains) and p.blocklists == ["anuncios", "phishing"]
+    assert not {"org.br", "amazonaws.com", "arpensp.org.br"} & set(p.allowed_domains)
+    assert "arpensp.org.br" in policy("sp").allowed_domains and "arpensp.org.br" not in policy("MG").allowed_domains
 
 
 def test_pppoe():
@@ -109,7 +118,7 @@ def test_terminal_ha_mostly_enter(monkeypatch):
                  "", "1", "Radio", "2", "203.0.113.2/29", "203.0.113.1",
                  "192.168.0.1/24", "", "", "", "", "", "n",   # LAN, two firewalls, addresses, no WAN virtual address
                  "", "", "")                                  # DHCP
-    a = setup_cli.ask_first(PORTS, "Exemplo")
+    a = setup_cli.ask_first(PORTS, "Exemplo", "SP")
     assert next(left, None) is None
     assert a["lan"] == {"device": "eth2", "address": "192.168.0.2/24"}
     assert (a["dhcp"]["start"], a["dhcp"]["end"]) == ("192.168.0.100", "192.168.0.200")
@@ -121,7 +130,7 @@ def test_terminal_ha_mostly_enter(monkeypatch):
 
 def test_terminal_two_ports_asks_again_on_error(monkeypatch):
     typed(monkeypatch, "", "eth0", "9", "", "", "4", "", "10.0.0.1", "10.0.0.1/24", "n")
-    c = build(setup_cli.ask_first(PORTS[:2], "Exemplo"))
+    c = build(setup_cli.ask_first(PORTS[:2], "Exemplo", "SP"))
     assert [(i.id, i.device) for i in c.interfaces] == [("lan", "eth1"), ("wan1", "eth0")] and not c.dhcp
 
 

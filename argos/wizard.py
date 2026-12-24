@@ -2,6 +2,7 @@
 
 `build` changes nothing on the machine. Its only variable output is ha.secret, which is random.
 The answers format is in docs/ARCHITECTURE.md. A link in mode "pppoe" also has pppoe_user and pppoe_password.
+"state" ("SP") is optional and opens the sites of that state's notary bodies.
 """
 import ipaddress
 import json
@@ -15,7 +16,7 @@ from .model import Config
 
 MONITORS = ["1.1.1.1", "8.8.8.8", "9.9.9.9", "208.67.222.222"]
 VRID_BASE = 51
-CATALOG = pathlib.Path(__file__).parent / "data" / "blocklists.json"
+DATA = pathlib.Path(__file__).parent / "data"
 
 
 class AnswerError(ValueError):
@@ -192,19 +193,28 @@ def build(answers: Dict[str, Any]) -> Config:
         dhcp.append({"id": "lan", "interface": "lan", "range_start": str(start), "range_end": str(end),
                      "netmask": str(lan_ip.network.netmask)})
 
-    lists = [{k: x[k] for k in ("id", "name", "url")} for x in json.loads(CATALOG.read_text()) if x["recommended"]]
+    # The notary profile: what every office needs open, whatever a blocklist says. Its meaning is in docs/CARTORIO.md.
+    profile = json.loads((DATA / "cartorio.json").read_text())
+    lists = [{k: x[k] for k in ("id", "name", "url")} for x in json.loads((DATA / "blocklists.json").read_text())
+             if x["id"] in profile["block"]["blocklists"]]
+    state = str(a.get("state") or "").strip().upper()
+    allowed = [d for g in profile["allow"] if not g["strict_only"] and (g["default"] or state in g.get("states", []))
+               for d in g["domains"]]
     doc = {
         "interfaces": interfaces,
         "gateways": gateways,
         "firewall": {
-            "rules": [{"id": "lan_out", "action": "allow", "interfaces": ["lan"],
+            "rules": [*({**x, "interfaces": ["lan"]} for x in profile["block"]["rules"]),
+                      {"id": "lan_out", "action": "allow", "interfaces": ["lan"],
                        "out_interfaces": [g["interface"] for g in gateways], "description": "Rede interna acessa a internet"}],
             # Leaving by the virtual address keeps sessions alive when the other node takes over.
             **({"outbound_mode": "manual", "outbound": nat} if any(n["to"] for n in nat) else {}),
         },
         "dns": {
+            **profile["block"]["dns"],
             "blocklists": lists,
-            "policies": [{"id": "default", "name": "Todos", "blocklists": [x["id"] for x in lists]}],
+            "policies": [{"id": "default", "name": "Todos", "blocklists": [x["id"] for x in lists],
+                          "allowed_domains": allowed}],
         },
         "dhcp": dhcp,
         "ha": {"enabled": ha_on, "nodes": nodes, "virtual_ips": vips,
