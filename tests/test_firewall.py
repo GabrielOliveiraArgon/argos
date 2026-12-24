@@ -401,6 +401,49 @@ def test_manual_nat_without_the_virtual_address_warns(monkeypatch):
     assert warned() == ["own"] and not warned("automatic") and not warned(ha={})
 
 
+AUTO6 = {"interfaces": [{**i, "ipv6": "auto"} if i["role"] == "wan" else {**i, "ipv6_from": "wan1"} if i["role"] == "lan" else i
+                        for i in BASE["interfaces"]],
+         "gateways": BASE["gateways"] + [{"id": "six1", "interface": "wan1", "address": "ra", "monitor": "2001:db8::1"}]}
+
+
+def test_automatic_ipv6(monkeypatch):
+    c = chains(**AUTO6)
+    assert "set pd6_wan1 { type ipv6_addr; flags interval; }" in c["text"]
+    assert lines(c["input"], "546") == ['iifname { "wan0", "wan1" } ip6 saddr fe80::/10 udp dport 546 accept']
+    assert c["nat_out"][-2:] == ['oifname "wan0" ip6 saddr != fe80::/10 ip6 saddr != @pd6_wan1 masquerade',
+                                 'oifname "wan1" ip6 saddr != fe80::/10 ip6 saddr != @pd6_wan2 masquerade']
+    # Nothing new is accepted on its way inside.
+    assert c["forward"] == chains()["forward"]
+    # Each family has its own routing table, so its own mark.
+    assert [(x.split(" ct state")[0], x[-5:]) for x in lines(c["mark_in"], "ct state new")] == [
+        ('iifname "wan0" meta nfproto ipv4', "0x101"), ('iifname "wan0" meta nfproto ipv6', "0x103"), ('iifname "wan1"', "0x102")]
+    text = chains()["text"]
+    assert "pd6_" not in text and "546" not in text and "masquerade" in text and "nfproto ipv6" not in text
+
+
+def test_reload_keeps_the_ipv6_prefix(monkeypatch):
+    calls = []
+
+    def nft(*a):
+        calls.append(a)
+        return subprocess.CompletedProcess(a, 0, "elements = { 2001:db8::/56 }" if a[-1] == "pd6_wan1" else "", "")
+    monkeypatch.setattr(firewall, "_nft", nft)
+    monkeypatch.setattr(firewall, "FORWARDING", [])
+    firewall.FirewallModule().apply(Config.parse_obj({**BASE, **AUTO6}), "a", [PATH])
+    assert calls[-2:] == [("-f", PATH), ("add", "element", "inet", "argos", "pd6_wan1", "{ 2001:db8::/56 }")]
+
+
+def test_rule_open_to_the_ipv6_internet_warns(monkeypatch):
+    monkeypatch.setattr(firewall, "_nft", lambda *a: subprocess.CompletedProcess(a, 0, "", ""))
+    monkeypatch.setattr(firewall, "FORWARDING", [])
+    m, allow = firewall.FirewallModule(), {"action": "allow"}
+    rules = [rule(id="open", **allow), rule(id="lan", interfaces=["lan"], **allow), rule(id="v4", family="ipv4", **allow),
+             rule(id="out", out_interfaces=["wan1"], **allow), rule(id="one", destination={"addresses": ["192.168.50.9"]}, **allow), rule(id="no")]
+    for top, want in ((AUTO6, ["open"]), ({}, [])):
+        m.apply(Config.parse_obj({**BASE, **top, "firewall": {"rules": rules}}), "a", [])
+        assert [w.split()[2] for w in m.status()["warnings"] if "IPv6" in w] == want
+
+
 def test_service_inputs(monkeypatch):
     def serve(*items):
         monkeypatch.setattr(Config, "service_inputs", lambda self: list(items))

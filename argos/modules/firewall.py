@@ -5,6 +5,7 @@ rules (first match wins), port forwards, default drop.
 """
 import ipaddress
 import json
+import re
 import subprocess
 from datetime import datetime
 from itertools import product
@@ -99,6 +100,7 @@ class _Ruleset:
         # An id missing here belongs to a VPN whose package is not installed.
         self.device = {i.id: i.l3_device for i in cfg.all_interfaces()}
         self.wan = self.by_role("wan")
+        self.auto6 = {i.id: i.l3_device for i in cfg.by_role("wan") if i.ipv6 == "auto"}
         self.inside = self.by_role("lan", "opt")
         # Not the links where ARGOS is the client: nothing enters from them without a rule.
         links = {f"vpn_{t.id}" for t in cfg.vpn.openvpn_links}
@@ -246,6 +248,9 @@ class _Ruleset:
         leased = [i.l3_device for i in cfg.by_role("wan") if i.mode == "dhcp"]
         if leased:
             out.append(f"iifname {_names(leased)} udp sport 67 udp dport 68 accept")
+        if self.auto6:
+            # The request goes to a multicast address, so the answer is not "established".
+            out.append(f"iifname {_names(list(self.auto6.values()))} ip6 saddr fe80::/10 udp dport 546 accept")
         if cfg.dns.enabled and self.near:
             out.append(f"iifname {_names(self.near)} meta l4proto {{ tcp, udp }} th dport 53 accept")
         out += self.services()
@@ -446,18 +451,24 @@ class _Ruleset:
                 source = f"{key} saddr {_set(_nets(n.source, version))} " if n.source else ""
                 out.append(f'oifname "{self.device[n.interface]}" meta nfproto {family} {routed} {source}'
                            + (f"snat {key} to {n.to}" if n.to else "masquerade"))
-        return out
+        # After the user's own rules. An address of another link's prefix would get no answer here.
+        return out + [f'oifname "{d}" ip6 saddr != fe80::/10 ip6 saddr != @pd6_{i} masquerade' for i, d in self.auto6.items()]
 
     # ----- gateway marks -----
     def _link_marks(self) -> List[tuple]:
-        """(device, mark of the first enabled gateway on it)"""
-        found = [(i.l3_device, next((self.marks[g.id] for g in self.cfg.gateways if g.enabled and g.interface == i.id), None))
-                 for i in self.cfg.by_role("wan")]
-        return [(d, m) for d, m in found if m]
+        """(match for the device, mark of its first enabled gateway); by family when it has gateways of both."""
+        out = []
+        for i in self.cfg.by_role("wan"):
+            first: Dict[int, int] = {}
+            for g in self.cfg.gateways:
+                if g.enabled and g.interface == i.id:
+                    first.setdefault(6 if g.address == "ra" or ":" in g.address else 4, self.marks[g.id])
+            out += [(f'"{i.l3_device}"' + (f" meta nfproto {FAMILIES[v][0]}" if len(first) > 1 else ""), m) for v, m in first.items()]
+        return out
 
     # Bits of the connection mark: 0xfff the gateway, 0xf00000 the bandwidth class.
     def mark_in(self) -> List[str]:
-        out = [f'iifname "{d}" ct state new ct mark set ct mark & 0xfffff000 | {m:#x}' for d, m in self._link_marks()]
+        out = [f'iifname {d} ct state new ct mark set ct mark & 0xfffff000 | {m:#x}' for d, m in self._link_marks()]
         if self.wan:
             # Packets coming in from a WAN go to the inside: the gateway tables have no route for that.
             out += [f"iifname {_names(self.wan)} ct mark & 0xf00000 != 0 meta mark set ct mark & 0xf00000",
@@ -466,7 +477,7 @@ class _Ruleset:
 
     def mark_pin(self) -> List[str]:
         """A routed connection stays on the link it left by, even after the default route changes."""
-        return [f'oifname "{d}" ct state new ct mark & 0xfff == 0 fib saddr type != local '
+        return [f'oifname {d} ct state new ct mark & 0xfff == 0 fib saddr type != local '
                 f'ct mark set ct mark & 0xfffff000 | {m:#x}'
                 for d, m in self._link_marks()]
 
@@ -503,7 +514,8 @@ class _Ruleset:
                     out.append(f"set {name} {{ type {type_}; flags interval; auto-merge; }}")
             if a.kind in FED:
                 out.append(f"set ready_{a.id} {{ type nf_proto; }}")
-        return out
+        # Filled live by the network module; apply() carries the content over a reload.
+        return out + [f"set pd6_{i} {{ type ipv6_addr; flags interval; }}" for i in self.auto6]
 
     def text(self) -> str:
         chains = [
@@ -548,6 +560,7 @@ class FirewallModule:
         self.before: Dict[Path, str] = {}               # forwarding switches as found, for unload()
         self.inverted: Dict[str, str] = {}              # fed aliases that rules use inverted: id -> name shown
         self.rejects: List[str] = []                    # rules that may cut connections when the nodes switch
+        self.open6: List[str] = []                      # rules that open the inside to the internet over IPv6
         self.own_address: List[str] = []                # outbound NAT that leaves a virtual address unused
 
     def render(self, cfg: Config, node: str) -> List[File]:
@@ -571,11 +584,22 @@ class FirewallModule:
                             and n.enabled and not n.to and n.interface in wan
                             and {_net(v.address).version for v in cfg.vips_on(n.interface)}
                             & ({_net(s).version for s in n.source} or {4})]
+        # Without NAT, "from anywhere" includes the internet.
+        self.open6 = [r.description or r.id for r in cfg.firewall.rules if any(i.ipv6 == "auto" for i in cfg.by_role("wan"))
+                      and r.enabled and r.action == "allow" and r.direction == "forward" and r.family != "ipv4"
+                      and not any((r.interfaces, r.source.addresses, r.source.address_aliases,
+                                   r.destination.addresses, r.destination.address_aliases))
+                      and (not r.out_interfaces or set(r.out_interfaces) - wan)]
         # Loading again would zero the counters, so skip it when nothing changed.
         if PATH in changed or _nft("list", "table", "inet", "argos").returncode:
+            prefixes = [f"pd6_{i.id}" for i in cfg.by_role("wan") if i.ipv6 == "auto"]
+            kept = {s: re.search(r"elements = (\{[^}]*\})", _nft("list", "set", "inet", "argos", s).stdout) for s in prefixes}
             r = _nft("-f", PATH)
             if r.returncode:
                 raise RuntimeError(f"nftables não carregou as regras: {r.stderr.strip()[:500]}")
+            for s, found in kept.items():
+                if found:
+                    _nft("add", "element", "inet", "argos", s, found[1])
         # Only after the rules are in place: nothing is routed unfiltered.
         for path in FORWARDING:
             if path.exists() and path.read_text().strip() != "1":
@@ -615,6 +639,8 @@ class FirewallModule:
                      "use bloquear, ou escolha só as interfaces internas." for name in self.rejects]
         warnings += [f"O NAT de saída {name} usa o IP próprio de cada firewall: as conexões caem na troca. "
                      "Informe o IP virtual do link como endereço de saída." for name in self.own_address]
+        warnings += [f"A regra {name} libera também o que vem da internet por IPv6 até os computadores: escolha a interface "
+                     "de entrada na regra." for name in self.open6]
         return {"loaded": loaded, "warnings": warnings}
 
 

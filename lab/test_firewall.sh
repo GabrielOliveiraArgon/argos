@@ -255,6 +255,33 @@ gather
 is "an open connection stays on its link" "received 400 of 400*" "$(cat "$TMP/s1")"
 on fw1 "ip route replace default via 10.10.1.1 dev wan0"
 
+echo "# automatic IPv6: fd00:50::/56 plays the prefix that WAN1 received"
+AUTO='{"top":{"interfaces":[{"id":"lan","device":"lan0","role":"lan","ipv6_from":"wan1"},{"id":"wan1","device":"wan0","role":"wan","ipv6":"auto"},
+ {"id":"wan2","device":"wan1","role":"wan","ipv6":"auto"},{"id":"sync","device":"sync0","role":"sync"},{"id":"mgmt","device":"mgmt0","role":"sync"}],
+ "gateways":[{"id":"gw1","interface":"wan1","address":"10.10.1.1","monitor":"10.10.1.1"},{"id":"gw2","interface":"wan2","address":"10.10.2.1","monitor":"10.10.2.1"},
+ {"id":"six1","interface":"wan1","address":"ra","monitor":"fd00:1::1"}]}}'
+on isp "ip -6 addr replace fd00:2::1/64 dev wan1 nodad"; on fw1 "ip -6 addr replace fd00:2::2/64 dev wan1 nodad"
+is "loads" "applied in*" "$(apply "$AUTO")"
+is "no prefix yet: goes out with the link's address" "fd00:1::2 on 80" "$(client fd00:1::1 80)"
+on fw1 "nft 'flush set inet argos pd6_wan1; add element inet argos pd6_wan1 { fd00:50::/56 }'"
+is "with the prefix: the computer's own address" "fd00:50::100 on 80" "$(client fd00:1::1 80)"
+is "a reload" "applied in*" "$(apply "$AUTO")"
+is "does not forget the prefix" "fd00:50::100 on 80" "$(client fd00:1::1 80)"
+is "IPv6 carries the mark of the IPv6 gateway" "0" "$(on fw1 'conntrack -L -f ipv6 -p tcp --dport 80 2>/dev/null | grep -q mark=259; echo $?')"
+ll=$(on fw1 "ip -6 -br addr show dev wan0 scope link | grep -o 'fe80[^/]*'")
+u6() { on isp "python3 -c 'import socket
+s = socket.socket(socket.AF_INET6, socket.SOCK_DGRAM); s.settimeout(1.5); s.connect((\"$1\", $2, 0, socket.if_nametoindex(\"wan0\"))); s.send(b\"x\"); s.recv(9)' 2>&1 | tail -1"; }
+# Nobody listens on fw1: "refused" means the packet got in, a timeout that it was dropped.
+is "DHCPv6 answers get in from the link" "*refused*" "$(u6 "$ll" 546)"
+is "but not from further away" "*timed out*" "$(u6 fd00:1::2 546)"
+is "and no other port" "*timed out*" "$(u6 "$ll" 547)"
+try "scan from outside: a computer inside" "FAILED TimeoutError*" isp fd00:50::100 8080
+try "scan from outside: the panel on the inside address" "FAILED TimeoutError*" isp fd00:50::1 8443
+gather
+on fw1 "ip -6 route replace default via fd00:2::1 dev wan1"
+is "failover: goes out by WAN2 with the address of WAN2" "fd00:2::2 on 80" "$(client fd00:2::1 80)"
+on fw1 "ip -6 route replace default via fd00:1::1 dev wan0"
+
 echo "# 1:1 NAT"
 PAIR='"one_to_one":[{"id":"srv","interface":"wan1","external":"10.10.1.50","internal":"192.168.50.100"}]'
 on fw1 "ip addr replace 10.10.1.50/24 dev wan0"
