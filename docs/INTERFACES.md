@@ -19,7 +19,14 @@ Complements ARCHITECTURE.md and wins where they differ. Only the integrator edit
 - `apply(cfg, node, changed)` is always called, with only the module's changed paths (possibly empty), and must be cheap then.
 - `status()` may include `"warnings": [text in pt-BR]`; the API merges them into /api/status.
 
+- `render()` may raise ValueError with a message in pt-BR; the engine shows it as a validation error.
+- firewall's apply turns on ip_forward and IPv6 forwarding only after the rules are loaded.
+- Renderers emit no free text (`name`, `description`, `site_name`): use ids. A `url` is for fetching, never for a generated file.
+- Fields declared with `secret=True` in model.py (`field.field_info.extra["secret"]`) are the ones the API replaces with
+  "__secret__" and restores on write, matching list items by id. Walk the model; do not keep a list by hand.
+
 ## Marks
+- The outgoing gateway mark is set only on routed (forwarded) connections, not on ARGOS's own traffic.
 - Mask 0xfff belongs to the firewall: a new connection gets 0x100+n for the gateway it leaves by, saved in the ct mark.
 - The wan probe sets SO_MARK 0x10000+n, with its own `ip rule` that stays in place while the gateway is down.
   The firewall must let that mark through untouched and never copy it into the ct mark.

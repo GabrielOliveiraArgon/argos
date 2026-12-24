@@ -17,7 +17,8 @@ NodeId = Literal["a", "b"]
 ID = r"^[a-z0-9][a-z0-9_]{0,30}\Z"
 IFNAME = r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,14}\Z"
 DOMAIN = re.compile(r"^(\*\.)?([a-z0-9_]([a-z0-9_-]{0,61}[a-z0-9_])?\.)*[a-z0-9_]([a-z0-9_-]{0,61}[a-z0-9_])?\Z")
-PORTS = re.compile(r"^\d{1,5}(-\d{1,5})?\Z")
+PORTS = re.compile(r"^[0-9]{1,5}(-[0-9]{1,5})?\Z")
+ADDRESS = re.compile(r"^[0-9A-Fa-f.:]+(/[0-9.]+)?\Z")
 
 
 def norm_domain(v: str) -> str:
@@ -31,9 +32,34 @@ def norm_domain(v: str) -> str:
     return v
 
 
+def _plain(v) -> str:
+    """ipaddress accepts ANY text after "%" (IPv6 scope), newlines included: refuse it here.
+    Every address in this file must pass through ip(), ip4(), ip_if() or norm_net()."""
+    v = str(v).strip()
+    if not ADDRESS.match(v):
+        raise ValueError(f"invalid address: {v[:60]!r}")
+    return v
+
+
+def ip(v) -> str:
+    return str(ipaddress.ip_address(_plain(v)))
+
+
+def ip4(v) -> str:
+    return str(ipaddress.IPv4Address(_plain(v)))
+
+
+def ip6(v) -> str:
+    return str(ipaddress.IPv6Address(_plain(v)))
+
+
+def ip_if(v) -> str:
+    return str(ipaddress.ip_interface(_plain(v)))
+
+
 def norm_net(v: str) -> str:
     """Address or network, v4 or v6, in canonical form."""
-    net = ipaddress.ip_network(v.strip(), strict=False)
+    net = ipaddress.ip_network(_plain(v), strict=False)
     return str(net.network_address) if net.prefixlen == net.max_prefixlen else str(net)
 
 
@@ -54,16 +80,18 @@ class M(BaseModel):
         validate_assignment = True
 
 
+def one_line(v: str) -> str:
+    if any(not c.isprintable() for c in v):
+        raise ValueError("control characters are not allowed")
+    return v
+
+
 class Item(M):
     id: str = Field(..., regex=ID)
     enabled: bool = True
     description: str = Field("", max_length=200)
 
-    @validator("description")
-    def _one_line(cls, v):
-        if any(ord(c) < 32 or ord(c) == 127 for c in v):
-            raise ValueError("control characters are not allowed")
-        return v
+    _desc = validator("description", allow_reuse=True)(one_line)
 
 
 # ---------- network ----------
@@ -80,7 +108,7 @@ class Interface(Item):
 
     @validator("addresses")
     def _addr(cls, v):
-        return {n: [str(ipaddress.ip_interface(a)) for a in lst] for n, lst in v.items()}
+        return {n: [ip_if(a) for a in lst] for n, lst in v.items()}
 
     @root_validator(skip_on_failure=True)
     def _vlan(cls, v):
@@ -101,7 +129,7 @@ class Gateway(Item):
 
     @validator("address", "monitor")
     def _ip(cls, v, field):
-        return v if v == "dhcp" and field.name == "address" else str(ipaddress.ip_address(v))
+        return v if v == "dhcp" and field.name == "address" else ip(v)
 
 
 class StaticRoute(Item):
@@ -111,7 +139,7 @@ class StaticRoute(Item):
 
     @validator("via")
     def _via(cls, v):
-        return str(ipaddress.ip_address(v))
+        return ip(v)
 
 
 # ---------- firewall ----------
@@ -194,7 +222,7 @@ class PortForward(Item):
 
     @validator("external_address", "target")
     def _ip(cls, v):
-        return v if v is None else str(ipaddress.ip_address(v))
+        return v if v is None else ip(v)
 
     @validator("source", each_item=True)
     def _s(cls, v):
@@ -212,7 +240,7 @@ class OutboundNat(Item):
 
     @validator("to")
     def _t(cls, v):
-        return v if v is None else str(ipaddress.ip_address(v))
+        return v if v is None else ip(v)
 
 
 class Firewall(M):
@@ -229,7 +257,8 @@ class Firewall(M):
 # ---------- DNS ----------
 class Blocklist(Item):
     url: str = Field(..., max_length=500, regex=r"^https?://[^\s'\"\\]+\Z")
-    name: str = Field(..., max_length=80)
+    name: str = Field(..., max_length=80)           # free text: never emit
+    _name = validator("name", allow_reuse=True)(one_line)
 
 
 class DnsRecord(Item):
@@ -245,13 +274,14 @@ class DnsRecord(Item):
         if v["type"] == "CNAME":
             v["value"] = norm_domain(v["value"])
         else:
-            v["value"] = str((ipaddress.IPv4Address if v["type"] == "A" else ipaddress.IPv6Address)(v["value"]))
+            v["value"] = (ip4 if v["type"] == "A" else ip6)(v["value"])
         return v
 
 
 class DnsPolicy(Item):
     """Filtering for a group of clients. The policy with id "default" covers everyone else."""
-    name: str = Field(..., max_length=60)
+    name: str = Field(..., max_length=60)           # free text: never emit
+    _name = validator("name", allow_reuse=True)(one_line)
     clients: List[str] = []                          # addresses or networks; most specific wins
     filtering: bool = True
     blocklists: List[str] = []                       # Blocklist ids
@@ -288,7 +318,7 @@ class Dns(M):
         m = re.match(r"^([0-9a-fA-F.:]+)(?:@(\d{1,5}))?(?:#([A-Za-z0-9.-]{1,253}))?\Z", v.strip())
         if not m:
             raise ValueError("use ip, ip@port or ip@port#tls-name")
-        ipaddress.ip_address(m.group(1))
+        ip(m.group(1))
         if m.group(2):
             norm_port(m.group(2))
         return v.strip()
@@ -302,7 +332,7 @@ class DhcpReservation(Item):
 
     @validator("address")
     def _a(cls, v):
-        return str(ipaddress.IPv4Address(v))
+        return ip4(v)
 
 
 class DhcpScope(Item):
@@ -318,11 +348,11 @@ class DhcpScope(Item):
 
     @validator("range_start", "range_end", "netmask", "router")
     def _a(cls, v):
-        return v if v is None else str(ipaddress.IPv4Address(v))
+        return v if v is None else ip4(v)
 
     @validator("dns", each_item=True)
     def _d(cls, v):
-        return str(ipaddress.IPv4Address(v))
+        return ip4(v)
 
     _dom = validator("domain", allow_reuse=True)(norm_domain)
 
@@ -335,7 +365,7 @@ class VirtualIP(Item):
 
     @validator("address")
     def _a(cls, v):
-        return str(ipaddress.ip_interface(v))
+        return ip_if(v)
 
 
 class HaNode(M):
@@ -345,7 +375,7 @@ class HaNode(M):
 
     @validator("sync_address")
     def _s(cls, v):
-        return v if v is None else str(ipaddress.ip_address(v))
+        return v if v is None else ip(v)
 
 
 class Ha(M):
@@ -354,7 +384,7 @@ class Ha(M):
     sync_interface: Optional[str] = Field(None, regex=ID)
     preempt: bool = True
     advert_int_s: float = Field(1.0, ge=0.1, le=10)
-    secret: str = Field("", max_length=128, regex=r"^[A-Za-z0-9_-]*\Z")       # HMAC key for config sync
+    secret: str = Field("", max_length=128, regex=r"^[A-Za-z0-9_-]*\Z", secret=True)       # HMAC key for config sync
     virtual_ips: List[VirtualIP] = []
     sync_states: bool = True
     failover_on_wan_loss: bool = True                # a node with every gateway down gives up MASTER
@@ -363,13 +393,14 @@ class Ha(M):
 # ---------- system ----------
 class User(M):
     username: str = Field(..., regex=r"^[a-z][a-z0-9._-]{0,31}\Z")
-    password_hash: str = Field(..., max_length=300)  # argos.auth format
+    password_hash: str = Field(..., max_length=300, regex=r"^[A-Za-z0-9$./+=,:_-]+\Z", secret=True)  # argos.auth format
     role: Literal["admin", "viewer"] = "viewer"
-    totp_secret: Optional[str] = Field(None, regex=r"^[A-Z2-7]{16,64}\Z")
+    totp_secret: Optional[str] = Field(None, regex=r"^[A-Z2-7]{16,64}\Z", secret=True)
 
 
 class System(M):
     site_name: str = Field("", max_length=80)        # the notary office, shown in the UI; never emitted to files
+    _site = validator("site_name", allow_reuse=True)(one_line)
     timezone: str = Field("America/Sao_Paulo", regex=r"^[A-Za-z0-9_+-]+(/[A-Za-z0-9_+-]+)*\Z")
     web_port: int = Field(8443, ge=1, le=65535)
     web_interfaces: List[str] = []                   # interface ids allowed to open the UI; empty = lan and sync
@@ -384,7 +415,7 @@ class System(M):
         if not v:
             return None
         host, _, port = v.rpartition(":")
-        return f"{ipaddress.IPv4Address(host)}:{norm_port(port)}"
+        return f"{ip4(host)}:{norm_port(port)}"
 
 
 class Config(M):
