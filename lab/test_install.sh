@@ -21,7 +21,7 @@ SSH="ssh -n -i /root/id_lab -o StrictHostKeyChecking=no -o UserKnownHostsFile=/d
 client() { lab ssh "$LABNAME" client "$@"; }
 fw() { client "$SSH root@192.168.50.2 $(printf %q "$1")"; }
 pass() { echo "PASS $1"; }
-fail() { echo "FAIL $1"; sed 's/^/     /' "$TMP/out" | tail -15; FAILS=$((FAILS + 1)); }
+fail() { echo "FAIL $1"; sed 's/^/     /' "$TMP/out" | tail -30; FAILS=$((FAILS + 1)); }
 check() { local text=$1; shift; if "$@" >"$TMP/out" 2>&1; then pass "$text"; else fail "$text"; fi; }
 refuse() { local text=$1; shift; if "$@" >"$TMP/out" 2>&1; then fail "$text"; else pass "$text"; fi; }
 wait_job() { # name seconds: jobs run detached, since the installer may cut the connection that started it
@@ -36,12 +36,14 @@ reboot_fw() {
     local before now
     before=$(fw "cat /proc/sys/kernel/random/boot_id")
     fw "systemd-run -q --on-active=1 systemctl reboot"
-    for _ in $(seq 90); do
+    SECONDS=0
+    while [ $SECONDS -lt 300 ]; do
         now=$(fw "cat /proc/sys/kernel/random/boot_id" 2>/dev/null)
-        if [ -n "$now" ] && [ "$now" != "$before" ]; then return 0; fi
+        if [ -n "$now" ] && [ "$now" != "$before" ]; then break; fi
         sleep 1
     done
-    return 1
+    echo "SSH back after $SECONDS s"
+    [ $SECONDS -lt 90 ] || { fw "systemd-analyze critical-chain ssh.service; systemd-analyze blame | head -8"; return 1; }
 }
 
 lab up "$LABNAME" fw1 client || exit 2

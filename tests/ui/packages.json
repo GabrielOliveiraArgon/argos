@@ -21,7 +21,7 @@
   "id": "ids",
   "name": "Detecção de intrusão",
   "description": "Examina o tráfego em busca de ataques conhecidos e pode bloquear a origem.",
-  "memory_mb": 700,
+  "memory_mb": 900,
   "unavailable": "Indisponível: o Suricata desta versão do Debian não recebe mais correções de segurança."
  },
  {
