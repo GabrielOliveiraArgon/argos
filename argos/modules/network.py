@@ -276,6 +276,11 @@ class Network:
         for name, text in want.items():
             (NETWORKD / name).write_text(text)
             (NETWORKD / name).chmod(0o644)   # networkd does not run as root
+        # KeepConfiguration also keeps our own previous addresses. They go before networkd reloads,
+        # because the next owner of the card may put the same address there.
+        for name, text in old.items():
+            for a in _addresses(text) - _addresses(want.get(name, "")):
+                cmd("ip", "addr", "del", a, "dev", name[len(PREFIX):-len(".network")], check=False)
         fresh = not DROPIN.exists() or DROPIN.read_text() != DROPIN_TEXT
         if fresh:
             DROPIN.parent.mkdir(parents=True, exist_ok=True)
@@ -288,9 +293,6 @@ class Network:
             cmd("systemctl", "restart", "systemd-networkd")
         else:
             cmd("networkctl", "reload")
-        for name, text in old.items():       # KeepConfiguration also keeps our own previous addresses
-            for a in _addresses(text) - _addresses(want.get(name, "")):
-                cmd("ip", "addr", "del", a, "dev", name[len(PREFIX):-len(".network")], check=False)
         for dev in released:
             cmd("ip", "addr", "flush", "dev", dev, "scope", "global", check=False)
             cmd("ifup", dev, check=False)
