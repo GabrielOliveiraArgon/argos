@@ -16,6 +16,7 @@ const place = (e, ifs, any) => {
   return [text || where || any, text && where && h("span.sub", where)];
 };
 const ports = (r) => { const p = [...r.destination.port_aliases.map(aliasName), ...r.destination.ports], s = [...r.source.port_aliases.map(aliasName), ...r.source.ports]; return [r.protocol === "any" ? "Qualquer" : `${PROTO[r.protocol]}${p.length ? " " + p.join(", ") : ""}`, s.length > 0 && h("span.sub", `saindo da porta ${s.join(", ")}`)]; };
+const lasting = () => ({ k: "lasting", type: "note", label: h("p.muted", "Vale para conexões novas; as já abertas continuam até terminar.") });
 export const ruleName = (r) => r.description || `${ACTION[r.action][0]} ${PROTO[r.protocol]}`;
 
 function ruleForm(rule, dir) {
@@ -26,6 +27,7 @@ function ruleForm(rule, dir) {
   sheet(fresh ? "Nova regra" : "Editar regra", [
     { k: "description", label: "Descrição", ph: "Ex.: Impressoras sem internet", len: 200 },
     { k: "action", label: "Ação", type: "seg", opts: [["allow", "Permitir"], ["drop", "Bloquear"], ["reject", "Recusar"]], help: "Bloquear descarta em silêncio. Recusar avisa quem tentou, e o programa desiste na hora." },
+    { ...lasting(), if: (o) => o.action !== "allow" },
     { k: "interfaces", label: "Entra por", type: "checks", opts: ifOpts(), help: "Nenhuma marcada vale para todas." },
     ...(fwd ? [{ k: "out_interfaces", label: "Sai por", type: "checks", opts: ifOpts(), help: "Nenhuma marcada vale para todas." }] : []),
     { k: "protocol", label: "Protocolo", type: "select", opts: Object.entries(PROTO) },
@@ -63,7 +65,7 @@ export function blockPort() {
     { k: "to", label: "Impedir o acesso", type: "seg", opts: [["wan", "à internet"], ["any", "a qualquer destino"]] },
     { k: "who", label: "Para quem", type: "seg", opts: [["all", "Toda a rede"], ["some", "Só alguns IPs"]] },
     { k: "addresses", label: "IPs ou redes", type: "list", rows: 2, req: true, check: V.net, ph: "192.168.0.50", if: (v) => v.who === "some", off: [] },
-    { k: "log", label: "Registrar as tentativas", type: "switch" },
+    { k: "log", label: "Registrar as tentativas", type: "switch" }, lasting(),
   ], { protocol: "tcp_udp", to: "wan", who: "all", log: true }, (v) => edit((c) => c.firewall.rules.unshift({
     id: newId("r"), enabled: true, description: `Porta ${v.ports.join(", ")} bloqueada${v.who === "some" ? " para " + v.addresses.slice(0, 2).join(", ") : ""}`.slice(0, 200), action: "drop", direction: "forward", interfaces: lan, out_interfaces: v.to === "wan" ? wan : [], protocol: v.protocol, source: { addresses: v.addresses }, destination: { ports: v.ports }, log: v.log })),
   { label: "Bloquear", intro: note("", "Conexões vindas da internet já são bloqueadas por padrão. Aqui você impede que computadores da rede usem a porta.") });

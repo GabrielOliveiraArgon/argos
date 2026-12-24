@@ -13,7 +13,9 @@ await run("flows", Number(process.argv[2] || 8105), async (p, t) => {
     await p.fill("Código do aplicativo", "123456"); await p.key("Enter"); await p.see("Tudo em ordem");
   });
   await t.test("F01 block a port, apply and confirm", async () => {
-    await t.open("regras"); await p.click("Bloquear porta"); await p.fill("Portas", "99999"); await p.click("Bloquear", "dialog"); await p.see("não é uma porta");
+    const told = () => p.eval(() => [...document.querySelectorAll("dialog p")].some((e) => e.checkVisibility() && e.textContent.startsWith("Vale para conexões novas")));
+    await t.open("regras"); await p.click("Nova regra"); await p.see("Bloquear descarta"); must(!(await told()), "told on an allow rule"); await p.click("Bloquear", "dialog"); must(await told(), "not told on a block rule"); await p.click("Cancelar", "dialog"); await p.until(() => !document.querySelector("dialog"));
+    await p.click("Bloquear porta"); must(await told(), "not told when blocking a port"); await p.fill("Portas", "99999"); await p.click("Bloquear", "dialog"); await p.see("não é uma porta");
     await p.fill("Portas", "3389, 5000-5100"); await p.click("Bloquear", "dialog"); await p.see("alteração aguardando"); await apply();
     const r = (await t.config()).firewall.rules[0]; must(r.action === "drop" && r.destination.ports.join() === "3389,5000-5100" && r.interfaces.join() === "lan" && r.out_interfaces.join() === "wan1,wan2", JSON.stringify(r));
   });
