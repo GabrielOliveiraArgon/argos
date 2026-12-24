@@ -42,23 +42,40 @@ def test_keepalived_moves_everything_together():
     a, b = (files(config(), n)["keepalived.conf"].content for n in "ab")
     assert "priority 150" in a and "priority 100" in b
     assert a.replace("priority 150", "").replace("argos-a", "") == b.replace("priority 100", "").replace("argos-b", "")
-    # heard on LAN and SYNC only, never towards the provider; the WAN address still moves
-    assert [l.split()[1] for l in a.splitlines() if l.strip().startswith("interface")] == ["lan0", "sync0"]
+    # one instance, on the LAN: never towards the provider, and the sync cable has no say in the roles
+    assert a.count("vrrp_instance") == 1 and "    interface lan0" in a and "sync0" not in a
     assert "10.10.1.4/24 dev wan0" in a and "192.168.50.1/24 dev lan0" in a
-    # an unplugged sync cable is not a fault
-    lan, sync_link = a.split("vrrp_instance ")[1:]
-    assert "dont_track_primary" not in lan and "dont_track_primary" in sync_link
 
 
-def test_every_instance_has_its_own_constant_address():
-    """keepalived 2.2.7 refuses an instance without one. Adding a virtual IP must not change the adverts."""
+def test_other_lans_are_tracked():
+    c = config()
+    d = c.dict()
+    d["interfaces"].append({"id": "lan2", "device": "lan9", "role": "lan"})
+    d["ha"]["virtual_ips"].append({"id": "v3", "interface": "lan2", "address": "10.9.0.1/24", "vrid": 12})
+    assert "track_interface {\n        lan9" in files(Config.parse_obj(d))["keepalived.conf"].content
+    assert "track_interface" not in files(c)["keepalived.conf"].content
+
+
+def test_two_masters_are_reported(monkeypatch):
+    events, m = [], ha.Ha()
+    monkeypatch.setattr(m, "_role", lambda cfg: "master")
+    ctx = SimpleNamespace(state={"peer": {"role": "master", "reachable": True}}, get_config=lambda: Config(),
+                          store=SimpleNamespace(event=lambda *a: events.append(a)))
+    for _ in range(25):
+        m._watch(ctx)
+    m._ctx = ctx
+    assert [e[0] for e in events] == ["critical"] and m.status()["warnings"]
+
+
+def test_the_advertised_address_is_constant():
+    """keepalived 2.2.7 refuses an instance without an address. Adding a virtual IP must not change the adverts."""
     def adverts(cfg):
         text = files(cfg)["keepalived.conf"].content
         return [b.split("virtual_ipaddress {")[1].split("}")[0].strip() for b in text.split("vrrp_instance ")[1:]]
     c = config()
     c.interfaces[0].mode, c.interfaces[0].addresses = "dhcp", {}
     c.ha.virtual_ips = c.ha.virtual_ips[:1]
-    assert adverts(c) == adverts(config()) == ["169.254.97.1/32 dev lo", "169.254.97.2/32 dev lo"]
+    assert adverts(c) == adverts(config()) == ["169.254.97.1/32 dev lo"]
 
 
 def test_disabled_and_optional_parts():

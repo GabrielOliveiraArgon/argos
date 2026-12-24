@@ -1,9 +1,9 @@
 """High availability: virtual IPs (keepalived), mirrored connections (conntrackd), roles.
 
-The two nodes hear each other on the LAN and on the sync link, in one VRRP sync group. The
-backup takes over only when every heartbeat is silent, so cutting the sync cable alone never
-makes two masters. Every virtual IP, WAN ones included, hangs on the first LAN heartbeat:
-they move together, and no VRRP is spoken towards the providers.
+One VRRP instance, spoken on the first LAN, carries every virtual IP, WAN ones included: they
+move together, no VRRP goes to the providers, and cutting the sync cable changes no role.
+A second instance on the sync link would not help: in a keepalived sync group the first
+silent member takes the whole group to MASTER.
 """
 import asyncio
 import os
@@ -21,11 +21,12 @@ KEEPALIVED, CONNTRACKD = RENDERED / "keepalived.conf", RENDERED / "conntrackd.co
 NOTIFY = RENDERED / "ha-notify.sh"
 STATE = RUN / "ha.state"            # written by NOTIFY: MASTER, BACKUP or FAULT
 YIELD = RUN / "ha.yield"            # 1: keepalived gives the addresses up; watched by keepalived
+BOTH = "Os dois firewalls estão no comando ao mesmo tempo. Confira o switch e os cabos da rede local."
 PREEMPT_DELAY = 30                  # a returning node first copies connections and configuration
 
 # Runs without the daemon, so a takeover never depends on it.
 SCRIPT = f"""#!/bin/sh
-# keepalived calls: GROUP <name> <state> <priority>
+# keepalived calls: INSTANCE <name> <state> <priority>
 exec 9>{RUN}/ha.lock
 flock 9
 ct() {{ # at boot conntrackd may still be opening its socket
@@ -44,7 +45,7 @@ if [ "$state" = MASTER ]; then ct -f; ct -R; ct -B; fi
 
 
 def _beats(cfg: Config) -> List[Interface]:
-    """Interfaces, besides the sync link, where the nodes hear each other. Losing one is a fault."""
+    """LANs a serving node must have: losing one is a fault. The nodes hear each other on the first."""
     lans = cfg.by_role("lan")
     return ([i for i in lans if cfg.vips_on(i.id)] or lans
             or [i for i in cfg.interfaces if i.enabled and cfg.vips_on(i.id)])
@@ -53,34 +54,24 @@ def _beats(cfg: Config) -> List[Interface]:
 def _keepalived(cfg: Config, node: str) -> str:
     ha, me = cfg.ha, cfg.ha.nodes[node]
     beats = _beats(cfg)
-    links = [(i, True) for i in beats]
-    if ha.sync_interface and ha.sync_interface not in [i.id for i in beats]:
-        links.append((cfg.iface(ha.sync_interface), False))
-    first_vrid = next((v.vrid for i in beats for v in cfg.vips_on(i.id)), 51)
+    vrid = next((v.vrid for v in cfg.vips_on(beats[0].id)), 51)
     vips = [f"        {v.address} dev {i.device}" for i in cfg.interfaces if i.enabled for v in cfg.vips_on(i.id)]
     out = [
         "global_defs {", f"    router_id {me.name}", "    enable_script_security", "    script_user root",
         "    vrrp_version 3", "    vrrp_garp_master_refresh 60", "}",
         "track_file argos_yield {", f'    file "{YIELD}"', "    weight 0", "    init_file 0", "}",
-        "vrrp_sync_group argos {", "    group {", *[f"        beat_{i.id}" for i, _ in links], "    }",
-        "    track_file {", "        argos_yield", "    }", f'    notify "{NOTIFY}"', "}",
-    ]
-    for n, (i, tracked) in enumerate(links):
-        own = cfg.vips_on(i.id)
-        out += [
-            f"vrrp_instance beat_{i.id} {{", "    state BACKUP", f"    interface {i.device}",
-            f"    virtual_router_id {own[0].vrid if own else first_vrid}", f"    priority {me.priority}",
-            f"    advert_int {ha.advert_int_s:g}",
-            f"    preempt_delay {PREEMPT_DELAY}" if ha.preempt else "    nopreempt",
-        ]
-        if not tracked:
-            out.append("    dont_track_primary")
-        # keepalived requires an address per instance and drops adverts whose list differs from its own.
+        "vrrp_instance argos {", "    state BACKUP", f"    interface {beats[0].device}",
+        f"    virtual_router_id {vrid}", f"    priority {me.priority}", f"    advert_int {ha.advert_int_s:g}",
+        f"    preempt_delay {PREEMPT_DELAY}" if ha.preempt else "    nopreempt",
+        # keepalived requires an address here and drops adverts whose list differs from its own.
         # A constant one on loopback, with the real ones "excluded", keeps nodes one revision apart in agreement.
-        out += ["    virtual_ipaddress {", f"        169.254.97.{n + 1}/32 dev lo", "    }"]
-        if n == 0 and vips:
-            out += ["    virtual_ipaddress_excluded {", *vips, "    }"]
-        out.append("}")
+        "    virtual_ipaddress {", "        169.254.97.1/32 dev lo", "    }",
+    ]
+    if vips:
+        out += ["    virtual_ipaddress_excluded {", *vips, "    }"]
+    if beats[1:]:
+        out += ["    track_interface {", *[f"        {i.device}" for i in beats[1:]], "    }"]
+    out += ["    track_file {", "        argos_yield", "    }", f'    notify "{NOTIFY}"', "}"]
     return "\n".join(out) + "\n"
 
 
@@ -137,6 +128,7 @@ class Ha:
 
     def __init__(self) -> None:
         self._ctx: Any = None
+        self._both = 0                               # half seconds with two masters
 
     def render(self, cfg: Config, node: str) -> List[File]:
         if not cfg.ha.enabled:
@@ -218,6 +210,12 @@ class Ha:
                 ctx.store.event("warn", "ha", "Cedendo os IPs virtuais ao outro firewall." if want
                                 else "Este firewall voltou a disputar os IPs virtuais.")
         st["ha_yielding"] = self._yielding()
+        # shortcut: a LAN split with both cables up is only reported; deciding which half is right needs a third witness.
+        # Ten seconds, so the moment of a normal switchover does not count.
+        both = role == "master" and (st.get("peer") or {}).get("role") == "master"
+        self._both = self._both + 1 if both else 0
+        if self._both == 20:
+            ctx.store.event("critical", "ha", BOTH)
 
     async def _forever(self, ctx: Context, step, pause: float) -> None:
         last = None
@@ -250,7 +248,7 @@ class Ha:
         st = self._ctx.state if self._ctx else {}
         peer = st.get("peer") or {}
         return {"role": st.get("ha_role", "standalone"), "peer": st.get("peer"),
-                "warnings": [peer["error"]] if peer.get("error") else [],
+                "warnings": ([peer["error"]] if peer.get("error") else []) + ([BOTH] if self._both >= 20 else []),
                 "released": RELEASED.exists(), "yielding": st.get("ha_yielding", False)}
 
 

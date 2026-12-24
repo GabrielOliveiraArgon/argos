@@ -183,6 +183,7 @@ gap "sync cable cut" 1
 lab link "$L" fw1 sync0 on
 within 20 "cable back: fw2 catches up" at_revision fw2 3
 within 10 "in sync again" synced fw1
+alive; ok $? "the same download goes on"
 sleep 5                                              # conntrackd resends what it could not deliver
 
 echo "== power loss of the master in the middle of the download"
