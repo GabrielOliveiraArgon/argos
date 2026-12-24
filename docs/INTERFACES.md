@@ -92,7 +92,11 @@ Complements ARCHITECTURE.md and wins where they differ. Only the integrator edit
   `ready_<id>` is filled, so a missing list never matches everything; it starts to work, without a reload, when feeds fills the sets. Until then, a warning.
 - 1:1 NAT only translates; the user's rules let traffic in, with the internal address as destination.
 - The firewall also clamps TCP MSS to the path on vpn and pppoe interfaces, and applies `one_to_one`.
-- nft tables besides `inet argos`: `inet argos_ids` (ids) and `inet argos_portal` (portal), each owned only by its module.
+- nft tables besides `inet argos`: `inet argos_ids` (ids), `inet argos_portal` (portal) and `inet argos_upnp` (extras), each owned only by its module.
+- Bit 0x1000000 of the connection mark means "asked for through UPnP": only extras sets it, and every other writer keeps it.
+- Forward, after the user's rules and before the final drop: with the package upnp and `routing.upnp.interfaces`, from the WANs to those networks
+  `ct status dnat ct mark & 0x1000000 != 0 accept`; with igmp and an upstream, from the upstream to the downstreams
+  `ip daddr 224.0.0.0/4 ip daddr != { 224.0.0.0/24, 239.255.255.250 } meta l4proto udp accept`.
 
 ## Debian 13
 - The only base. Models of the configuration import from `pydantic.v1`; bodies of the API (BaseModel, Body, Query) are pydantic 2.
