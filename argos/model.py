@@ -13,7 +13,8 @@ import json
 import re
 from typing import Dict, List, Literal, NamedTuple, Optional
 
-from pydantic import BaseModel, Extra, Field, root_validator, validator
+# shortcut: pydantic 2 carries version 1 inside it, in Debian 13 too. Move to 2 when a base drops pydantic.v1.
+from pydantic.v1 import BaseModel, Extra, Field, root_validator, validator
 
 NodeId = Literal["a", "b"]
 # Optional parts, installed from the panel (argos/data/packages.json). Everything else is always there.
@@ -139,6 +140,9 @@ class Interface(Item):
     pppoe_user: str = Field("", max_length=128, regex=r"^[A-Za-z0-9@._+-]*\Z")
     pppoe_password: str = Field("", max_length=128, regex=r"^[!#-\[\]-~]*\Z", secret=True)   # printable, no space " or backslash
     ipv6_ra: bool = False                            # announce its IPv6 prefix and the DNS to clients
+    ipv6: Literal["none", "auto"] = "none"           # WAN. auto: address by RA or DHCPv6, and ask for a prefix for the inside
+    ipv6_from: Optional[str] = None                  # LAN or OPT: take a /64 of the prefix this WAN receives
+    ipv6_subnet: int = Field(0, ge=0, le=255)        # which /64 of it
     addresses: Dict[NodeId, List[str]] = {}          # node -> ["192.168.0.2/24"], static only
     vlan_parent: Optional[str] = Field(None, regex=IFNAME)
     vlan_id: Optional[int] = Field(None, ge=1, le=4094)
@@ -172,7 +176,7 @@ class Interface(Item):
 
 class Gateway(Item):
     interface: str = Field(..., regex=ID)
-    address: str                                     # next hop, or "dhcp": from the lease or the PPPoE session
+    address: str                                     # next hop, or "dhcp": from the lease or the PPPoE session, or "ra": IPv6, from the router's announcement
     monitor: str                                     # address to ping through this link
     interval_s: float = Field(1.0, ge=0.5, le=60)
     loss_down_pct: int = Field(40, ge=5, le=100)     # over the last 10 probes
@@ -182,7 +186,13 @@ class Gateway(Item):
 
     @validator("address", "monitor")
     def _ip(cls, v, field):
-        return v if v == "dhcp" and field.name == "address" else ip(v)
+        return v if v in ("dhcp", "ra") and field.name == "address" else ip(v)
+
+    @root_validator(skip_on_failure=True)
+    def _family(cls, v):
+        if v["address"] == "ra" and ":" not in v["monitor"]:
+            raise ValueError("an IPv6 gateway needs an IPv6 address to monitor")
+        return v
 
 
 class StaticRoute(Item):
@@ -570,6 +580,8 @@ class OvpnLink(Item):                                # device oc_<id>: this fire
     username: str = Field("", max_length=128)        # goes to a 0600 file, never to the configuration text
     password: str = Field("", max_length=128, secret=True)
     networks: List[str] = []                         # reached through it. Routes the server pushes are ignored
+    auth: Literal["SHA1", "SHA256", "SHA384", "SHA512"] = "SHA1"     # must match the server: tls-auth and CBC use it
+    fallback_cipher: Optional[Literal["AES-256-CBC", "AES-192-CBC", "AES-128-CBC"]] = None   # for a server that negotiates none
     legacy_lzo: bool = False                         # the server still compresses with LZO
 
     _login = validator("username", "password", allow_reuse=True)(one_line)
@@ -738,7 +750,7 @@ class Devices(M):
 class Ids(M):
     mode: Literal["detect", "block"] = "detect"
     interfaces: List[str] = []                       # empty: every WAN
-    rule_urls: List[str] = ["https://rules.emergingthreats.net/open/suricata-7.0.3/emerging.rules.tar.gz"]
+    rule_urls: List[str] = ["https://rules.emergingthreats.net/open/suricata-8.0.0/emerging.rules.tar.gz"]
     disabled_sids: List[int] = Field([], max_items=5000)
     block_severity: int = Field(1, ge=1, le=3)       # block mode: drop alerts up to this severity
     update_hours: int = Field(24, ge=6, le=720)      # the source asks for once a day
@@ -890,6 +902,7 @@ class Frr(M):
     router_id: Optional[str] = None
     ospf_interfaces: List[str] = []
     ospf_area: str = "0.0.0.0"
+    ospf_password: str = Field("", max_length=16, regex=r"^[A-Za-z0-9_.-]*\Z", secret=True)   # MD5 key; extras refuses OSPF without it
     bgp_as: Optional[int] = Field(None, ge=1, le=4294967295)
     bgp_neighbors: List[BgpNeighbor] = []
     announce: List[str] = []                         # networks; nothing else is ever announced
@@ -915,6 +928,7 @@ class RadiusUser(Item):
 
 
 class Radius(M):
+    interfaces: List[str] = []                       # where it answers; empty: every lan, opt and vpn
     clients: List[RadiusClient] = []
     users: List[RadiusUser] = []
 
@@ -1026,6 +1040,20 @@ class ServiceInput(NamedTuple):
     sources: List[str] = []                          # empty: any
 
 
+class LockedPolicy(NamedTuple):
+    policy: DnsPolicy
+    port: int                                        # its dnsmasq
+    source: str                                      # the address that dnsmasq asks unbound from
+    set4: str                                        # nftables sets of the addresses given out
+    set6: str
+
+
+def locked_policies(dns: Dns) -> List[LockedPolicy]:
+    """Restricted groups that only reach addresses the DNS gave out. Numbered by position, disabled ones included."""
+    return [LockedPolicy(p, 5400 + n, f"127.0.1.{n + 1}", f"ok4_{p.id}", f"ok6_{p.id}") for n, p in enumerate(dns.policies)
+            if dns.enabled and p.enabled and p.filtering and p.default_action == "deny" and p.only_resolved]
+
+
 def _no_clashes(v) -> None:
     """Two listeners on one port, or two tunnels on one network, would only fail at apply time."""
     sysm, vpn, svc = v["system"], v["vpn"], v["services"]
@@ -1034,6 +1062,7 @@ def _no_clashes(v) -> None:
         own.append(5000)
     if svc.acme_domain:
         own.append(80)
+    own += [p.port for p in locked_policies(v["dns"])]
     own += [port for id_, port in (("nrpe", 5666), ("node_exporter", 9100)) if id_ in v["packages"]]
     if len(set(own)) != len(own):
         raise ValueError("the panel or SSH port is already used by another ARGOS service")
@@ -1126,8 +1155,16 @@ class Config(M):
         if len(set(devices)) != len(devices):
             raise ValueError("a device is used twice (interfaces, bridge or bond members, VPNs)")
         _no_clashes(v)
+        auto6 = {i.id for i in v["interfaces"] if i.role == "wan" and i.ipv6 == "auto"}
         for g in v["gateways"]:
             need([g.interface], ifs, f"gateway {g.id}")
+            need([g.interface] if g.address == "ra" else [], auto6, f"gateway {g.id}")
+        parts = [(i.ipv6_from, i.ipv6_subnet) for i in v["interfaces"] if i.ipv6_from]
+        need([p[0] for p in parts], auto6, "ipv6_from")
+        if len(parts) != len(set(parts)):
+            raise ValueError("two networks take the same part of the IPv6 prefix")
+        if any(i.ipv6_from and i.role not in ("lan", "opt") or i.ipv6 == "auto" and i.role != "wan" for i in v["interfaces"]):
+            raise ValueError("automatic IPv6 is for WAN links, and its prefix for LAN and OPT networks")
         for r in fw.rules:
             w = f"rule {r.id}"
             need(r.interfaces + r.out_interfaces, ifs, w)
@@ -1153,6 +1190,7 @@ class Config(M):
         ids(rt.frr.bgp_neighbors, "BGP neighbor"); ids(rt.radius.clients, "RADIUS client"); ids(rt.radius.users, "RADIUS user")
         need(svc.lldp_interfaces + rt.upnp.interfaces + rt.frr.ospf_interfaces + rt.igmp.downstream
              + ([rt.igmp.upstream] if rt.igmp.upstream else []), ifs, "services/routing interfaces")
+        need(rt.radius.interfaces, ifs - wans, "routing.radius.interfaces")
         for d in svc.ddns + vpn.openvpn_links:
             need([d.gateway] if d.gateway else [], gws, d.id)
         for x in fw.port_forwards + fw.outbound + fw.one_to_one + v["dhcp"] + ha.virtual_ips + vpn.ipsec + svc.load_balancers:
@@ -1283,8 +1321,8 @@ class Config(M):
                     add(None, "tcp", 179, [n.address])
         nets = [c.network for c in r.radius.clients if c.enabled]
         if self.has("radius") and nets:
-            add(inside, "udp", 1812, nets)
-            add(inside, "udp", 1813, nets)
+            add(r.radius.interfaces or inside, "udp", 1812, nets)
+            add(r.radius.interfaces or inside, "udp", 1813, nets)
         if self.has("upnp"):
             add(r.upnp.interfaces, "udp", 1900)
             add(r.upnp.interfaces, "udp", 5351)

@@ -186,7 +186,7 @@ def test_outgoing_openvpn_is_an_interface_without_a_door():
     static = "-----BEGIN OpenVPN Static key V1-----\nab12\n-----END OpenVPN Static key V1-----\n"
     full(vpn=dict(openvpn_links=[dict(link, tls_auth=static, username="u", password="p")]), firewall={})
     for bad in (dict(link, server="a b"), dict(link, gateway="nope"), dict(link, networks=["x"]), dict(link, tls_auth=static, tls_crypt=static),
-                dict(link, username="u"), dict(link, username="u", password="a\nb")):
+                dict(link, username="u"), dict(link, auth="MD5"), dict(link, fallback_cipher="BF-CBC"), dict(link, username="u", password="a\nb")):
         with pytest.raises(ValueError):
             full(vpn=dict(openvpn_links=[bad]), firewall={})
 
@@ -233,3 +233,44 @@ def test_backup_passphrase():
     for bad in ("short", "x" * 12 + "\n"):
         with pytest.raises(ValueError):
             Services(auto_backup_passphrase=bad)
+
+
+def test_automatic_ipv6():
+    wan = dict(id="wan1", device="wan0", role="wan", mode="dhcp", ipv6="auto")
+    lan = dict(id="lan", device="lan0", role="lan", ipv6_from="wan1")
+    gw = dict(id="g6", interface="wan1", address="ra", monitor="2606:4700:4700::1111")
+    def make(*ifs, gateways=()):
+        return Config(interfaces=list(ifs), gateways=list(gateways))
+    assert make(wan, lan, gateways=[gw]).interfaces[1].ipv6_subnet == 0
+    plain = dict(wan, ipv6="none")
+    for ifs, gws in (([plain, lan], []), ([plain], [gw]), ([wan], [dict(gw, monitor="1.1.1.1")]), ([wan, dict(lan, role="sync")], []),
+                     ([wan, dict(lan, ipv6="auto", ipv6_from=None)], []), ([wan, lan, dict(lan, id="opt", device="opt0", role="opt")], [])):
+        with pytest.raises(ValueError):
+            make(*ifs, gateways=gws)
+
+
+def test_locked_policies():
+    def make(*ps, port=8443):
+        return Config(dns=dict(policies=[dict(id="default", name="Todos"), *ps]), system=dict(web_port=port))
+    deny = dict(id="balcao", name="Balcão", default_action="deny")
+    got = locked_policies(make(deny).dns)
+    assert [(x.port, x.source, x.set4, x.set6) for x in got] == [(5401, "127.0.1.2", "ok4_balcao", "ok6_balcao")]
+    for off in (dict(enabled=False), dict(filtering=False), dict(only_resolved=False), dict(default_action="allow")):
+        assert not locked_policies(make(dict(deny, **off)).dns)
+    with pytest.raises(ValueError):
+        make(deny, port=5401)
+
+
+def test_radius_interfaces_and_ospf_password():
+    ifs = [dict(id="lan", device="eth1", role="lan"), dict(id="opt1", device="eth2", role="opt"), dict(id="wan1", device="eth0", role="wan")]
+
+    def ports(**radius):
+        c = Config(interfaces=ifs, packages=["radius"], routing=dict(radius=dict(
+            clients=[dict(id="ap", network="10.0.0.0/24", secret="0123456789ab")], **radius)))
+        return [x.interfaces for x in c.service_inputs() if x.port == 1812]
+    assert ports() == [["lan", "opt1"]] and ports(interfaces=["opt1"]) == [["opt1"]]
+    for bad in ("wan1", "nope"):
+        with pytest.raises(ValueError):
+            ports(interfaces=[bad])
+    with pytest.raises(ValueError):
+        Config(routing=dict(frr=dict(ospf_password="x" * 17)))

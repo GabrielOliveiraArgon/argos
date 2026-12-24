@@ -1,0 +1,63 @@
+import time
+
+import pytest
+
+from argos.model import Config
+from argos.modules import dhcp as H
+
+
+def config(vip=True, **scope):
+    ha = {"enabled": True, "secret": "x" * 32, "sync_interface": "lan",
+          "nodes": {"a": {"sync_address": "172.31.0.1"}, "b": {"sync_address": "172.31.0.2"}},
+          "virtual_ips": [{"id": "v", "interface": "lan", "address": "192.168.50.1/24", "vrid": 5}]} if vip else {}
+    return Config(interfaces=[{"id": "lan", "device": "lan0", "role": "lan", "mode": "static",
+                               "addresses": {"a": ["192.168.50.2/24"], "b": ["192.168.50.3/24"]}}], ha=ha,
+                  dhcp=[{"id": "s", "interface": "lan", "range_start": "192.168.50.100", "range_end": "192.168.50.200",
+                         "reservations": [{"id": "r", "mac": "52:54:00:AA:00:01", "address": "192.168.50.20", "hostname": "balcao"}], **scope}])
+
+
+def test_router_is_the_virtual_address():
+    assert "option:router,192.168.50.1\n" in H.module.render(config(), "b")[0].content
+    t = H.module.render(config(vip=False), "b")[0].content
+    assert "option:router,192.168.50.3\n" in t and "option:dns-server,192.168.50.3\n" in t
+    assert "dhcp-host=52:54:00:aa:00:01,192.168.50.20,balcao\n" in t and "port=0\n" in t
+
+
+@pytest.mark.parametrize("scope,text", [
+    ({"range_end": "192.168.51.9"}, "não cabe"), ({"range_start": "192.168.50.201"}, "não cabe"),
+    ({"reservations": [{"id": "r", "mac": "52:54:00:00:00:01", "address": "10.0.0.1"}]}, "fora das redes"),
+    ({"netmask": "255.0.255.0"}, "máscara")])
+def test_check_refuses(tmp_path, scope, text):
+    f = tmp_path / "d"
+    f.write_text(H.module.render(config(**scope), "a")[0].content)
+    assert text in H.module.check({H.CONF: f})[0]
+
+
+def test_leases(tmp_path, monkeypatch):
+    f = tmp_path / "l"
+    monkeypatch.setattr(H, "LEASES", f)
+    m = H.DhcpModule()
+    m.cfg = config()
+    end = int(time.time()) + 60
+    f.write_text(f"{end} 52:54:00:00:00:09 192.168.50.101 pc *\n1 52:54:00:00:00:08 192.168.50.102 old *\nduid 00:01\n")
+    got = m.leases()
+    assert [(x["address"], x["static"]) for x in got] == [("192.168.50.20", True), ("192.168.50.101", False)]
+
+
+def test_only_the_active_node_serves(monkeypatch):
+    calls = []
+
+    class R:
+        returncode, stderr = 0, ""
+    monkeypatch.setattr(H, "run", lambda *a, **k: calls.append(a[1]) or R)
+    m = H.DhcpModule()
+    m.apply(config(), "a", ["x"])
+    assert calls == [] and not m.serving             # role unknown: hands off
+    m.state = {"ha_role": "backup"}
+    m.apply(config(), "a", [])
+    assert calls == ["is-active", "stop"] and not m.serving
+    m.state["ha_role"] = "master"
+    m.apply(config(), "a", ["x"])
+    assert calls[-1] == "restart" and m.serving
+    m.apply(config(), "a", [])
+    assert calls[-1] == "is-active"                  # nothing changed, nothing restarted

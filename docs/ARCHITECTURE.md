@@ -2,14 +2,14 @@
 
 Details settled while building are in INTERFACES.md; where the two differ, INTERFACES.md wins.
 
-A firewall, DNS filter and high-availability gateway for Debian 12, driven by a web
+A firewall, DNS filter and high-availability gateway for Debian 13, driven by a web
 interface on one port (8443 by default). Clean-room: features of pfSense, AdGuard Home
 and Pi-hole, none of their code, text, lists of theirs, icons or look.
 
 ## Stack
 Debian packages only, so security updates come from Debian: nftables, unbound,
-dnsmasq (DHCP only), keepalived (VRRP), conntrackd, Python 3.11 with python3-fastapi 0.92,
-pydantic 1.10, uvicorn 0.17, python3-httpx. No pip, no Node, no build step, no CDN.
+dnsmasq (DHCP only), keepalived (VRRP), conntrackd, Python 3.13 with python3-fastapi 0.115,
+pydantic 2.10 (the model uses its built-in pydantic.v1), uvicorn 0.32, python3-httpx. No pip, no Node, no build step, no CDN.
 Front end: plain ES modules, CSS and SVG served by the daemon. SQLite for logs and metrics.
 
 ## Shape

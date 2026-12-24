@@ -1,0 +1,14 @@
+# Loaded only when the saved ruleset is missing or broken. The console still works.
+table inet argos {}
+delete table inet argos
+table inet argos {
+    chain input {
+        type filter hook input priority filter; policy drop;
+        iif lo accept
+        ct state established,related accept
+        meta l4proto { icmp, ipv6-icmp } accept
+    }
+    chain forward {
+        type filter hook forward priority filter; policy drop;
+    }
+}
