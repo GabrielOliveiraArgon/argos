@@ -1,6 +1,7 @@
 """Firewall renderer. What the kernel does with the result is proven by lab/test_firewall.sh."""
 import datetime as dt
 import re
+import subprocess
 
 import pytest
 
@@ -22,10 +23,29 @@ BASE = {
 }
 
 
+def nft_check(text):
+    """nftables' own verdict, in a network namespace of its own: needs no root and touches no network."""
+    return subprocess.run(["unshare", "-rn", "nft", "-c", "-f", "-"], input=text, capture_output=True, text=True)
+
+
+try:
+    NFT = nft_check("table inet t { }").returncode == 0
+except FileNotFoundError:
+    NFT = False
+
+
+@pytest.mark.skipif(not NFT, reason="needs nft and unprivileged namespaces: no ruleset here was checked by nftables")
+def test_nftables_accepts_every_ruleset_of_this_file():
+    assert nft_check("table inet t { chain c { redirect to :53 } }").returncode      # chains() checks the rest
+
+
 def chains(fw=None, node="a", **top):
     cfg = Config.parse_obj({**BASE, "firewall": fw or {}, **top})
     [f] = module.render(cfg, node)
     assert f.path == PATH
+    if NFT:
+        r = nft_check(f.content)
+        assert not r.returncode, r.stderr
     found = {n: [x.strip() for x in body.splitlines()] for n, body in re.findall(r"chain (\w+) \{\n(.*?)\n\t\}", f.content, re.S)}
     found["text"] = f.content
     return found
@@ -194,7 +214,7 @@ def test_gateway_marks():
 def test_dns_redirect_and_encrypted_dns(monkeypatch):
     monkeypatch.setattr(firewall, "_doh", lambda: ["1.1.1.1", "2620:fe::fe"])
     c = chains()
-    assert lines(c["nat_in"], "th dport 53 fib daddr type != local jump dns_force") and c["dns_force"] == ["redirect to :53"]
+    assert lines(c["nat_in"], "th dport 53 fib daddr type != local jump dns_force") and c["dns_force"] == ["meta l4proto { tcp, udp } redirect to :53"]
     assert lines(c["forward"], "th dport { 443, 853 } jump dns_guard") and c["dns_guard"] == ["goto dns_open"]
     assert [x.split(" counter")[0] for x in c["dns_open"]] == ["th dport 853", "ip daddr { 1.1.1.1/32 }", "ip6 daddr { 2620:fe::fe/128 }"]
     monkeypatch.setattr(firewall, "_nft", Nft())
@@ -215,7 +235,7 @@ def test_dns_groups():
     c = chains(dns={"policies": groups, "force_dns": False, "block_encrypted_dns": False})
     # Most specific first; a restricted group is always forced; the rest follows the switches.
     assert c["dns_force"] == ["ip6 saddr fd00::9/128 return", "ip saddr 192.168.50.9/32 return",
-                              "ip saddr 192.168.50.0/25 redirect to :53", "return"]
+                              "ip saddr 192.168.50.0/25 meta l4proto { tcp, udp } redirect to :53", "return"]
     assert "ip saddr 192.168.50.0/25 goto dns_strict" in c["dns_guard"] and c["dns_guard"][-1] == "return"
     assert lines(c["dns_strict"], "udp dport 443") and not lines(c["dns_open"], "udp dport 443")
     # Outside its schedule a group is left alone.

@@ -321,8 +321,11 @@ class _Ruleset:
             out.append(who + verdict)
         return out if any(not line.endswith("return") for line in out) else []
 
+    # Every chain needs its own protocol match before a port redirect.
+    REDIRECT = "meta l4proto { tcp, udp } redirect to :53"
+
     def dns_force(self) -> List[str]:
-        return self.dns_groups("redirect to :53" if self.cfg.dns.force_dns else "return", "redirect to :53")
+        return self.dns_groups(self.REDIRECT if self.cfg.dns.force_dns else "return", self.REDIRECT)
 
     def dns_guard(self) -> List[str]:
         """Sees only ports 443 and 853."""
