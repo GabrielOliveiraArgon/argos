@@ -33,6 +33,7 @@ SETUP_DEVICES = "/api/system/devices"                # also open to the first-ac
 ADMIN_GET = {"/api/ha/token"}                        # reads that give power away
 MAX_BODY, MAX_PUBLIC_BODY = 16 << 20, 64 << 10
 STATUS_S = 2
+PROFILE = Path(__file__).parent / "data" / "cartorio.json"
 UNITS = ("argos-unbound", "argos-dnsmasq", "argos-keepalived", "argos-conntrackd", "argos-ulogd")
 # No HSTS: with a self-signed certificate it would turn the browser warning into a dead end.
 HEADERS = [(k.encode(), v.encode()) for k, v in {
@@ -605,6 +606,10 @@ def create_app(engine: Engine, ctx: Context, *, metrics, wizard, sync, routers=(
     @app.get("/api/dns/services")
     def dns_services():
         return mods["dns"].services()
+
+    @app.get("/api/dns/profile")
+    def dns_profile():
+        return Response(PROFILE.read_bytes(), media_type="application/json")
 
     @app.get("/api/dns/lists")
     def dns_lists():

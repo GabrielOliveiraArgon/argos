@@ -60,6 +60,8 @@ def s(tmp_path, monkeypatch):
     monkeypatch.setattr(api, "services", lambda: {"argos-unbound": "failed"})
     engine = eng.Engine([Mod(n, []) for n in ("firewall", "dns", "dhcp")], Store(), tmp_path / "root")
     ctx = Context("a", engine.running_config, engine.store)
+    monkeypatch.setattr(api, "PROFILE", tmp_path / "cartorio.json")
+    api.PROFILE.write_text('{"grupos": ["é"]}')
     web = tmp_path / "web"
     web.mkdir()
     (web / "index.html").write_text("<p>argos")
@@ -113,7 +115,7 @@ def test_every_route(ready):
             if path == "/api/logout":
                 s.viewer.post("/api/login", json={"username": "ver", "password": PW})
     assert seen >= {("GET", "/api/" + p) for p in (
-        "session config revisions revisions/1 status stream metrics/ping logs/dns top/dns rules/counters dns/services "
+        "session config revisions revisions/1 status stream metrics/ping logs/dns top/dns rules/counters dns/services dns/profile "
         "dns/lists dns/check dhcp/leases system/devices").split()} | {("POST", "/api/" + p) for p in (
         "setup setup/preview login logout config/validate config/apply config/confirm config/rollback revisions/1/restore "
         "backup backup/restore tools/capture tools/port tools/wol dns/lists/update tools/ping").split()}
@@ -284,6 +286,7 @@ def test_live_data(ready):
     assert ready.viewer.get("/api/dns/check?domain=Exemplo.COM&client=10.0.0.1").json()["reason"] == "exemplo.com"
     assert ready.viewer.get("/api/dns/check?domain=exemplo.com").json()["policy"] == "0.0.0.0"
     assert ready.viewer.get("/api/dns/check?domain=exemplo.com&client=x").status_code == 422
+    assert ready.viewer.get("/api/dns/profile").json() == {"grupos": ["é"]}
     assert ready.viewer.get("/api/dns/check?domain=a b").status_code == 422
 
 
