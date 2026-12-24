@@ -1,5 +1,5 @@
 #!/bin/bash
-# Services on real Debian 12: fw1 runs the module, isp is the internet (DDNS provider, Telegram, time, Nagios and Prometheus
+# Services on real Debian 13: fw1 runs the module, isp is the internet (DDNS provider, Telegram, time, Nagios and Prometheus
 # servers, remote UPS) and client is the office's server.
 #
 #   ARGOS_LAB_DIR=... lab.py turn svc lab/test_services.sh svc [SOURCE]     SOURCE: the integrated tree, default this one
@@ -129,7 +129,7 @@ check "o relógio, uma hora errado, é acertado" within 60 off
 check "a rede interna recebe a hora" within 60 on client "python3 /root/peer.py ntp 192.168.50.2"
 
 check "Nagios: carga, disco, memória e processos respondem" basics
-check "Nagios: link, IP externo e papel" within 40 eval 'says wan_connection_wan0 "no ar" && says wan_ip_wan0 10.10.1.2 && says lan_ip_lan0 192.168.50.2 && says ip_externo 8.8.8.1 && says ha_role standalone\|"sem alta"'
+check "Nagios: link, IP externo e papel" within 40 eval 'says wan_connection_wan0 "no ar" && says wan_ip_wan0 10.10.1.2 && says lan_ip_lan0 192.168.50.2 && says ip_externo 8.8.8.1 && says ha_role "sem alta"'
 check "Nagios: porta sem cabo é apontada" unplugged
 check "Nagios: a mesma pergunta, de outro endereço, é recusada" eval 'says version ARGOS && no on isp "/usr/lib/nagios/plugins/check_nrpe -b 1.1.1.1 -H 10.10.1.2 -c check_version | grep ARGOS"'
 check "Nagios: argumento de fora não é aceito" no on isp "/usr/lib/nagios/plugins/check_nrpe -H 10.10.1.2 -c check_ram -a x | grep '^OK: mem'"

@@ -215,6 +215,7 @@ class Services:
         self.shared_lock = threading.Lock()
         self.dirty, self.bound = set(), {}       # bound: {device: ifindex} the load balancer listens on
         self.units, self.clock, self.pools = {}, {}, {}
+        self.stuck = []                          # units that do not come up
         self.missing = []                        # devices the load balancer waits for
         self._forget()
 
@@ -315,7 +316,10 @@ class Services:
             if {i.l3_device: index(i.l3_device) for _, i in balancers(self.cfg)} != self.bound:
                 self._settle()
             cfg, states = self.cfg, self._states()
-        self.units = {u: states[u] for u in plan(cfg)}
+        # Restart=always never ends in "failed": what is wrong is a service still not up in the next round.
+        old, self.units = self.units, {u: states[u] for u in plan(cfg)}
+        self.stuck = [u for u, st in self.units.items() if st not in ("active", "inactive") and old.get(u, "active") != "active"
+                      and not u.startswith("argos-ups-driver")]              # a UPS that is not there has its own warning
         self.clock = self._clock()
         self.pools = self._pools() if self.units.get("argos-haproxy.service") == "active" else {}
         if "argos-nrpe.service" in self.units:
@@ -627,7 +631,7 @@ class Services:
         names = [{"id": d.id, "hostname": d.hostname, "address": (shared.get(d.id) or {}).get("address"),
                   "updated": (shared.get(d.id) or {}).get("at"), "error": (self.tries.get(d.id) or {}).get("error")}
                  for d in s.ddns if d.enabled]
-        warn = [f"O serviço {u.removesuffix('.service')} falhou" for u, st in self.units.items() if st == "failed"]
+        warn = [f"O serviço {u.removesuffix('.service')} falhou" for u in self.stuck]
         warn += [f"DDNS {n['hostname']}: {n['error']}" for n in names if n["error"]]
         warn += [f"O balanceador aguarda a interface {d}" for d in self.missing]
         warn += [f"Balanceador {b}: nenhum servidor responde" for b, up in self.pools.items() if not any(up.values())]
