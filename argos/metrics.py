@@ -138,8 +138,9 @@ async def run(ctx: Context) -> None:
                 ctx.state["metrics"] = figures(last, now)
             last = now
             if n % STORE_EVERY == 0:
-                system = ctx.get_config().system
-                ctx.store.set_retention(system.log_retention_days, system.metrics_retention_days)
+                cfg = ctx.get_config()
+                ctx.store.set_retention(cfg.system.log_retention_days, cfg.system.metrics_retention_days,
+                                        cfg.devices.sites_days, cfg.system.audit_retention_days)
                 if saved:
                     save(ctx, figures(saved, now))
                 saved = now

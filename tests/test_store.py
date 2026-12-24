@@ -229,3 +229,55 @@ def test_devices(st, monkeypatch):
     monkeypatch.setattr(S, "MAX_DEVICES", 1)
     assert again.saw([n(9)]) == []
     again.close()
+
+
+def clean(st):
+    st._prune_due = st._roll_due = 0
+    st.flush()
+
+
+def test_old_dns_rows_lose_the_client(st):
+    old, day = time.time() - 31 * 86400, 86400
+    st.set_retention(60, 90, 30, 1825)
+    st.add_dns([dns(ts=old), dns(ts=old + 2 * day), dns()])
+    st.flush()
+    hour = int(old // 3600)
+    st._db.executemany("INSERT INTO hourly VALUES(?,?,?,?)", [(hour, k, "192.168.50.100", 5) for k in S.CLIENT_TOPS] +
+                       [(hour, "domains", "exemplo.com.br", 5), (hour + 48, "clients", "192.168.50.100", 7)])
+    clean(st)
+    assert [(r["name"], r["client"]) for r in st.dns()] == [("exemplo.com.br", c) for c in ("192.168.50.100", "192.168.50.100", None)]
+    assert st.top("clients", hours=1500) == [{"key": "192.168.50.100", "count": 10}]
+    assert st.top("clients_blocked", hours=1500) == [] and st.top("domains", hours=1500)[0]["count"] == 8
+
+
+def test_audit_outlives_floods_and_log_retention(st, monkeypatch):
+    now = time.time()
+    monkeypatch.setattr(S.time, "time", lambda: now)
+    st.event("info", "config", "Revisão 2 em vigor", {"user": "ana"})
+    st.event("info", "auth", "ana entrou, vindo de 192.168.50.100")
+    st.event("info", "audit", "ana abriu o relatório")
+    st.event("info", "wan", "Link 1 voltou")
+    st.flush()
+    st._max_rows = 50
+    for i in range(200):
+        st.event("warn", "auth", "Tentativa de acesso recusada, vinda de 203.0.113.9")
+    st.event("info", "config", "Revisão 3 em vigor")
+    clean(st)
+    rows = st.events(limit=1000)
+    assert [r["id"] for r in rows] == sorted((r["id"] for r in rows), reverse=True)    # one list, in order
+    assert [r["message"] for r in rows if r["source"] == "config"] == ["Revisão 3 em vigor", "Revisão 2 em vigor"]
+    assert st.events(status="info", before=rows[-1]["id"] + 3)[1]["data"] is None
+    assert rows[-1]["data"] == {"user": "ana"} and len(rows) == 4 + 49 and not st.events(q="Link 1")
+    now += 1800 * 86400
+    clean(st)
+    assert len(st.events()) == 4                                                       # the ordinary ones are gone
+    st.close()
+    again = Store(st.path)
+    again.set_retention(30, 90, 30, 1825)
+    again.event("info", "wan", "x")
+    again.flush()
+    assert again.events()[0]["id"] == 206
+    now += 26 * 86400
+    clean(again)
+    assert [r["message"] for r in again.events()] == ["x"]
+    again.close()

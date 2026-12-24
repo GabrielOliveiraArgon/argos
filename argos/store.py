@@ -42,8 +42,10 @@ SEARCH = {"events": ("source", "message"), "dns": ("name", "client"), "fw": ("sr
 FILTER = {"events": {"status": "level"},
           "dns": {"status": "status", "client": "client", "rule": "policy"},
           "fw": {"status": "action", "client": "src", "rule": "rule"}}
+CLIENT_TOPS = ("clients", "clients_blocked")
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS events(id INTEGER PRIMARY KEY, ts REAL, level TEXT, source TEXT, message TEXT, data TEXT);
+CREATE TABLE IF NOT EXISTS audit(id INTEGER PRIMARY KEY, ts REAL, level TEXT, source TEXT, message TEXT, data TEXT);
 CREATE TABLE IF NOT EXISTS dns(id INTEGER PRIMARY KEY, ts REAL, client TEXT, name TEXT, qtype TEXT, status TEXT,
     reason TEXT, policy TEXT, ms REAL);
 CREATE TABLE IF NOT EXISTS fw(id INTEGER PRIMARY KEY, ts REAL, rule TEXT, action TEXT, iface_in TEXT, iface_out TEXT,
@@ -53,6 +55,12 @@ CREATE TABLE IF NOT EXISTS metric_5m(name TEXT, label TEXT, ts REAL, value REAL,
 CREATE TABLE IF NOT EXISTS hourly(hour INTEGER, kind TEXT, key TEXT, n INTEGER, PRIMARY KEY(hour, kind, key)) WITHOUT ROWID;
 CREATE TABLE IF NOT EXISTS devices(mac TEXT PRIMARY KEY, address TEXT, interface TEXT, first_seen REAL, last_seen REAL) WITHOUT ROWID;
 """
+
+
+def is_audit(row: tuple) -> bool:
+    """Who changed what, who signed in, who opened a report. Refused sign-ins are not: anyone can cause a flood of them."""
+    level, source = row[2], row[3]
+    return source in ("config", "audit") or source == "auth" and level == "info"
 
 
 class Store:
@@ -74,7 +82,7 @@ class Store:
             self._db = self._open()
         disk = shutil.disk_usage(self.path.parent).total
         self._max_rows = min(MAX_ROWS, disk // 10 // ROW_BYTES)
-        self._log_days, self._metric_days = 30, 90
+        self.set_retention(30, 90, 30, 1825)
 
         self._lock = threading.Lock()                 # everything in memory
         self._wlock = threading.Lock()                # the writing connection
@@ -82,6 +90,8 @@ class Store:
         self._closed = False
         self._buf: Dict[str, List[tuple]] = {t: [] for t in COLS}
         self._ids = {t: self._db.execute(f"SELECT coalesce(max(id), 0) FROM {t}").fetchone()[0] for t in FILTER}
+        # Audit events live in their own table, without a row limit, and share the numbering of events.
+        self._ids["events"] = max(self._ids["events"], self._db.execute("SELECT coalesce(max(id), 0) FROM audit").fetchone()[0])
         self._lost = 0
         self._subs: List[Callable[[str, dict], None]] = []
         self._live: Dict[str, Tuple[int, int]] = {}
@@ -102,6 +112,7 @@ class Store:
         db = sqlite3.connect(self.path, timeout=10, isolation_level=None, check_same_thread=False)
         db.execute("PRAGMA journal_mode=WAL")
         db.execute("PRAGMA synchronous=FULL")         # NORMAL could lose minutes in a power cut
+        db.execute("PRAGMA secure_delete=FAST")       # an erased client address must not linger in the file
         db.executescript(SCHEMA)
         return db
 
@@ -161,8 +172,9 @@ class Store:
                     self._subs.remove(callback)
         return stop
 
-    def set_retention(self, log_days: int, metric_days: int) -> None:
-        self._log_days, self._metric_days = log_days, metric_days
+    def set_retention(self, log_days: int, metric_days: int, client_days: int, audit_days: int) -> None:
+        """client_days: after it, DNS rows and rankings no longer say which client asked."""
+        self._log_days, self._metric_days, self._client_days, self._audit_days = log_days, metric_days, client_days, audit_days
 
     def _push(self, table, rows):
         room = MAX_QUEUE - len(self._buf[table])
@@ -258,8 +270,10 @@ class Store:
                                           f"{lost} registros descartados: o disco não acompanhou", None))
             try:
                 self._db.execute("BEGIN IMMEDIATE")
-                for table, rows in buf.items():
-                    n = len(COLS[table]) + (table != "metric")
+                for table, rows in (*buf.items(), ("audit", [r for r in buf["events"] if is_audit(r)])):
+                    if table == "events":
+                        rows = [r for r in rows if not is_audit(r)]
+                    n = len(COLS.get(table, COLS["events"])) + (table != "metric")
                     self._db.executemany(f"INSERT OR REPLACE INTO {table} VALUES({','.join('?' * n)})", rows)
                 for hour, kinds in hourly:
                     self._db.executemany("INSERT OR REPLACE INTO hourly VALUES(?,?,?,?)",
@@ -305,6 +319,11 @@ class Store:
         gone = now - self._metric_days * 86400
         with self._lock:
             self._devices = {m: d for m, d in self._devices.items() if d[4] >= gone}
+        clients = now - self._client_days * 86400
+        first, last = self._db.execute("SELECT coalesce(min(id), 0), coalesce(max(id), 0) FROM dns").fetchone()
+        for lo in range(first, last + 1, 20 * CHUNK):  # small transactions: the first run may touch millions of rows
+            self._db.execute("UPDATE dns SET client = NULL WHERE id BETWEEN ? AND ? AND ts < ? AND client IS NOT NULL",
+                             (lo, lo + 20 * CHUNK - 1, clients))
         cut = (now - RAW_S) // ROLL_S * ROLL_S
         self._db.execute("BEGIN IMMEDIATE")
         try:
@@ -313,7 +332,9 @@ class Store:
             self._db.execute("DELETE FROM metric WHERE ts < ?", (cut,))
             self._db.execute("DELETE FROM metric_5m WHERE ts < ?", (gone,))
             self._db.execute("DELETE FROM devices WHERE last_seen < ?", (gone,))
-            self._db.execute("DELETE FROM hourly WHERE hour < ?", (logs // 3600,))
+            self._db.execute("DELETE FROM audit WHERE ts < ?", (now - self._audit_days * 86400,))
+            self._db.execute("DELETE FROM hourly WHERE hour < ? OR hour < ? AND kind IN (?, ?)",
+                             (logs // 3600, clients // 3600, *CLIENT_TOPS))
             self._db.execute("COMMIT")
         except sqlite3.Error:
             if self._db.in_transaction:
@@ -347,7 +368,8 @@ class Store:
         if before:
             where.append("id < ?")
             args.append(int(before))
-        rows = self._read(f"SELECT id, {', '.join(COLS[table])} FROM {table} "
+        source = "(SELECT * FROM events UNION ALL SELECT * FROM audit)" if table == "events" else table
+        rows = self._read(f"SELECT id, {', '.join(COLS[table])} FROM {source} "
                           f"{'WHERE ' + ' AND '.join(where) if where else ''} ORDER BY id DESC LIMIT ?",
                           (*args, max(1, min(int(limit), 1000))))
         return [dict(zip(("id",) + COLS[table], r)) for r in rows]
