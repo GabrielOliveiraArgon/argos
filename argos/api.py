@@ -617,8 +617,8 @@ def create_app(engine: Engine, ctx: Context, *, metrics, wizard, sync, routers=(
 
     @app.get("/api/dns/check")
     def dns_check(domain: str, client: str = ""):
-        try:
-            return mods["dns"].check_domain(_host(domain), client and str(ipaddress.ip_address(client)))
+        try:                                         # 0.0.0.0 is nobody's address: the default policy answers
+            return mods["dns"].check_domain(_host(domain), str(ipaddress.ip_address(client or "0.0.0.0")))
         except ValueError:
             raise HTTPException(422, "domínio ou endereço inválido")
 

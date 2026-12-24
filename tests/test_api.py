@@ -282,6 +282,8 @@ def test_live_data(ready):
     assert ready.viewer.get("/api/logs/fw?rule=r1&limit=99999").json() == [{"limit": 1000, "rule": "r1"}]
     assert ready.viewer.get("/api/logs/outro").status_code == 422
     assert ready.viewer.get("/api/dns/check?domain=Exemplo.COM&client=10.0.0.1").json()["reason"] == "exemplo.com"
+    assert ready.viewer.get("/api/dns/check?domain=exemplo.com").json()["policy"] == "0.0.0.0"
+    assert ready.viewer.get("/api/dns/check?domain=exemplo.com&client=x").status_code == 422
     assert ready.viewer.get("/api/dns/check?domain=a b").status_code == 422
 
 
