@@ -66,6 +66,15 @@ await run("flows", Number(process.argv[2] || 8105), async (p, t) => {
   await t.test("downloaded lists: a failure says the good copy stays, and updating follows to the end", async () => {
     await t.open("grupos"); await p.see("8.421 faixas"); await p.see("Continua valendo a última cópia boa"); await p.click("Atualizar Endereços de abuso agora"); await p.see("atualizando agora"); await p.until(() => !document.body.innerText.includes("atualizando agora") && !document.body.innerText.includes("falhou"));
   });
+  await t.test("outbound NAT: in automatic mode the list is for interfaces that are not WAN", async () => {
+    const { config, revision } = await (await fetch(t.base + "/api/config")).json(), before = structuredClone(config);
+    config.packages = ["wireguard"]; config.vpn.wireguard = [{ id: "matriz", description: "VPN da matriz", private_key: "A".repeat(43) + "=", address: "10.99.0.1/24" }]; config.firewall.outbound = [{ id: "velha", interface: "wan1", description: "Regra do modo manual" }];
+    await t.post("/api/config/apply", { base_revision: revision, config }); await t.post("/api/config/confirm");
+    await t.open("nat"); await p.see("valem só as regras de VPN"); await p.see("sem efeito no modo automático"); await p.eval(() => [...document.querySelectorAll("section.panel")].find((x) => x.querySelector("h2")?.textContent === "NAT de saída").querySelector("header button").click()); await p.see("Novo NAT de saída");
+    const opts = await p.eval(() => [...document.querySelector("dialog select").options].map((o) => o.text)); must(opts[0] === "VPN da matriz" && !opts.includes("Fibra principal") && opts.includes("Rede do cartório"), opts.join());
+    await p.fill("Sair com o IP", "10.99.0.1"); await p.click("Salvar", "dialog"); await p.see("aguardando"); await apply(); const r = (await t.config()).firewall.outbound; must(r.some((x) => x.interface === "vpn_matriz" && x.to === "10.99.0.1"), JSON.stringify(r));
+    await t.post("/api/config/apply", { base_revision: (await (await fetch(t.base + "/api/config")).json()).revision, config: before }); await t.post("/api/config/confirm");
+  });
   await t.test("an alias in use cannot vanish, and the server's reason is shown", async () => {
     await t.open("grupos"); await p.click("Remover Impressoras"); await p.click("Remover", "dialog"); await p.see("não é válida"); await p.see("impressoras"); must(!(await p.eval(() => !!document.querySelector(".changebar"))), "draft changed");
   });
