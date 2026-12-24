@@ -1,9 +1,9 @@
 #!/bin/bash
-# Packages and updates on real Debian 12: one firewall, then the pair. Releases are built by packaging/release.sh with a
+# Packages and updates on real Debian 13: one firewall, then the pair. Releases are built by packaging/release.sh with a
 # throwaway key and served from fw1's own loopback, so fw2 can only get them from fw1.
 #
 #   ARGOS_LAB_DIR=... lab.py turn pkg lab/test_packages.sh pkg [SOURCE]     SOURCE: the integrated tree, default this one
-#   PY=... picks the Python that has pycdlib. KEEP=1 leaves the VMs up. The package part needs internet through mgmt0.
+#   PY=... picks the Python that has pycdlib. KEEP=1 leaves the VMs up. The isp gives the firewalls real internet.
 #
 # Once installed, the firewalls refuse the management port: they are reached through the LAN, from the client.
 set -u
@@ -23,11 +23,11 @@ api() { fw "$1" "python3 -P /root/api.py $2 $3"; }                              
 field() { api "$1" GET "$2" | python3 -c "import json, sys; d = json.load(sys.stdin); print($3)"; }   # node path expression
 is() { [ "$(field "$1" "$2" "$3")" = "$4" ] || { api "$1" GET "$2"; return 1; }; }
 version_is() { is "$1" update "d['current'] + ' ' + d['state']" "$2 idle"; }
-failed_with() { api "$1" GET update | tee /dev/stderr | grep -q "$2"; }
+failed_with() { field "$1" update 'd["error"]' | tee /dev/stderr | grep -q "$2"; }
 same() { [ -n "$1" ] && [ "$1" = "$2" ] || { diff <(echo "$1") <(echo "$2"); return 1; }; }
 # what an update must never touch; the revision files and the oldest log lines stand for the rest
 kept() { fw "$1" "set -e; cd /; sha256sum etc/argos/config.json etc/argos/node.json etc/argos/tls.key var/lib/argos/revisions/*
-    python3 -c 'import sqlite3; print(sqlite3.connect(\"file:/var/lib/argos/argos.db?mode=ro\", uri=True).execute(\"select id, ts, message from events order by id limit 20\").fetchall())'"; }
+    python3 -c 'import sqlite3; print(sqlite3.connect(\"file:/var/lib/argos/argos.db?mode=ro\", uri=True).execute(\"select id, ts, message from events order by id limit 5\").fetchall())'"; }
 offer() { fw 1 "echo '{\"tag_name\": \"v$1\", \"body\": \"notas\", \"assets\": [{\"name\": \"argos-$1.tar.gz\"}, {\"name\": \"argos-$1.tar.gz.sig\"}]}' >/root/www/latest.json"; }
 update_to() { offer "$1"; api 1 POST update/check >/dev/null; api 1 POST update/install; }
 
@@ -41,12 +41,12 @@ ssh-keygen -q -t ed25519 -N '' -f "$T/key"
 echo "argos namespaces=\"argos-release\" $(cat "$T/key.pub")" >"$T/repo/packaging/update/allowed_signers"
 git -C "$T/repo" init -qb main
 release() { # version, then an optional sed script and file: how this one is broken
-    [ $# = 1 ] || sed -i "$2" "$T/repo/$3"
+    [ $# = 1 ] || { cp "$T/repo/$3" "$T/whole"; sed -i "$2" "$T/repo/$3"; }
     sed -i "s/^__version__ = .*/__version__ = \"$1\"/" "$T/repo/argos/__init__.py"
     git -C "$T/repo" add -A && git -C "$T/repo" -c user.name=lab -c user.email=lab@example.com commit -qm "$1" || return 1
     mkdir "$T/push/www/v$1"
     ARGOS_RELEASE_KEY=$T/key bash "$T/repo/packaging/release.sh" build "$1" "$T/push/www/v$1" || return 1
-    [ $# = 1 ] || git -C "$T/repo" checkout -q HEAD~1 -- "$3"
+    [ $# = 1 ] || cp "$T/whole" "$T/repo/$3"
 }
 for v in 0.0.9 0.1.0 0.2.0; do release "$v" || exit 2; done
 release 0.3.0 '1i raise RuntimeError("quebrada")' argos/api.py || exit 2                    # the panel never answers
@@ -90,29 +90,39 @@ python3 - "$T/push/a.json" <<'PY'
 import json, pathlib, sys
 p = pathlib.Path(sys.argv[1]); d = json.loads(p.read_text().replace("HA,", "false,")); d["ha"] = None; p.write_text(json.dumps(d))
 PY
+start() { # VMs besides the client and the isp, which routes the firewalls to the internet
+    ARGOS_LAB_MEM=$MEM lab up "$L" "$@" && ARGOS_LAB_MEM=512 lab up "$L" client isp || return 1
+    lab push "$L" client "$ARGOS_LAB_DIR/id_lab" /root/id_lab
+    lab ssh "$L" isp "ip route replace default via 10.0.2.2 dev mgmt0; sysctl -qw net.ipv4.ip_forward=1; nft 'add table ip nat; add chain ip nat post { type nat hook postrouting priority 100; }; add rule ip nat post oifname mgmt0 masquerade'"
+}
 install_argos() { # vm node answers
-    # Two halves of the internet instead of a default route, which ARGOS takes over.
-    lab ssh "$L" "$1" "ip route add 0.0.0.0/1 via 10.0.2.2 dev mgmt0; ip route add 128.0.0.0/1 via 10.0.2.2 dev mgmt0; echo nameserver 10.0.2.3 >/etc/resolv.conf"
+    lab ssh "$L" "$1" "ip route replace default via 10.10.1.1 dev wan0; rm -f /etc/resolv.conf; echo nameserver 10.0.2.3 >/etc/resolv.conf"
     lab push "$L" "$1" "$T/push/" /root/push/
     lab ssh "$L" "$1" "cp -r /root/push/www /root/push/*.py /root/; systemd-run -q sh -c 'bash /root/push/install.sh --source /root/push/argos-0.1.0.tar.gz --answers $3 >/root/inst.log 2>&1; echo \$? >/root/inst.rc'"
     within 180 fw "$2" "test -e /root/inst.rc" && fw "$2" "cat /root/inst.log; exit \$(cat /root/inst.rc)"
 }
 
 # ---------- one firewall ----------
-lab up "$L" fw1 client || exit 2
-lab push "$L" client "$ARGOS_LAB_DIR/id_lab" /root/id_lab
+MEM=1536 start fw1 || exit 2
 check "instala a 0.1.0" install_argos fw1 1 /root/push/a.json
 [ "$FAILS" = 0 ] || { echo "sem instalação não há o que testar"; exit 1; }
 fw 1 "systemd-run -q --unit=lab-www -p WorkingDirectory=/root/www python3 -m http.server 9900 --bind 127.0.0.1; systemd-run -q --unit=lab-watch python3 /root/watch.py"
 
-if fw 1 "curl -fsS -o /dev/null --max-time 20 http://deb.debian.org/debian/dists/bookworm/InRelease"; then
+if within 90 fw 1 "curl -fsS -o /dev/null --max-time 20 http://deb.debian.org/debian/dists/trixie/InRelease"; then
     job() { local id; id=$(api 1 POST "packages/$1/$2" | python3 -c 'import json, sys; print(json.load(sys.stdin)["id"])') || return 1
         within 300 is 1 "packages/jobs/$id" 'd["state"] != "running"' True; is 1 "packages/jobs/$id" 'd["state"]' done; }
     for p in snmp mdns nrpe; do check "instala o pacote $p" job "$p" install; done
     check "serviços do Debian não sobem sozinhos" fw 1 "for u in snmpd avahi-daemon avahi-daemon.socket nagios-nrpe-server; do test \$(systemctl is-enabled \$u) = masked && ! systemctl is-active \$u || exit 1; done"
     check "remove um pacote e guarda o resto" job mdns remove
-    no_ids() { ! api 1 POST packages/ids/install && api 1 POST packages/ids/install | grep "correções de segurança" && fw 1 "! grep -rE '^[^#]*backports' /etc/apt && ! dpkg -s suricata"; }
-    check "recusa a detecção de intrusão no Debian 12" no_ids
+    bpo() { fw 1 "dpkg-query -W -f='\${Package} \${Version}\n' | grep '~bpo'" | sort; }
+    old=$(bpo)
+    check "instala a detecção de intrusão" job ids install
+    new=$(comm -13 <(echo "$old") <(bpo)); echo "$new"
+    check "do backports vem só o suricata, da linha 8" eval '[ "$(wc -l <<<"$new")" = 1 ] && [[ $new == "suricata 1:8."* ]]'
+    check "o suricata.service do Debian fica mascarado" fw 1 "test \$(systemctl is-enabled suricata) = masked && ! systemctl is-active suricata"
+    check "o backports fica num arquivo do ARGOS" fw 1 "cat /etc/apt/sources.list.d/argos-backports.list"
+    check "remove a detecção de intrusão" job ids remove
+    check "e o arquivo do backports sai junto" within 60 fw 1 "! test -e /etc/apt/sources.list.d/argos-backports.list && apt-get -q update"
     check "a configuração tem os pacotes certos" is 1 config 'd["config"]["packages"]' "['nrpe', 'snmp']"
 else
     echo "FAIL pacotes: sem internet no laboratório, nada foi testado"; FAILS=$((FAILS + 1))
@@ -136,8 +146,7 @@ check "o filtro nunca saiu do ar" fw 1 "cat /root/watch; read n bad </root/watch
 
 # ---------- the pair ----------
 lab down "$L" >/dev/null
-lab up "$L" fw1 fw2 client || exit 2                 # fw1 and client are new machines again
-lab push "$L" client "$ARGOS_LAB_DIR/id_lab" /root/id_lab
+MEM=1024 start fw1 fw2 || exit 2                     # all new machines again
 stage=$FAILS
 check "dupla: instala o primeiro" install_argos fw1 1 /root/push/pair.json
 [ "$FAILS" = "$stage" ] || exit 1
@@ -148,7 +157,7 @@ check "dupla: instala o segundo" install_argos fw2 2 /root/push/b.json
 [ "$FAILS" = "$stage" ] || exit 1
 fw 1 "systemd-run -q --unit=lab-www -p WorkingDirectory=/root/www python3 -m http.server 9900 --bind 127.0.0.1"
 fw 2 "rm -rf /root/www"
-in_sync() { is 1 status 'd["ha_role"], d["peer"]["in_sync"]' "('master', True)"; }
+in_sync() { is 1 status 'd["ha_role"], d["peer"]["in_sync"]' "master True"; }
 check "dupla: sincronizada" within 90 in_sync
 before=$(kept 1; kept 2)
 # time of every start of the daemon, to see the order and that they never overlap

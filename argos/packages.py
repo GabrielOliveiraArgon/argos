@@ -3,7 +3,7 @@
 The document says which ones are wanted (cfg.packages); this file makes this machine have them, so the
 second firewall, a restored backup or a new version with other needs all catch up the same way.
 `units` in the catalog are Debian's own: masked before apt runs, because ARGOS starts those programs itself.
-`backports` names what Debian 13 only has in its backports, dependencies included. Each one is asked for by name and
+`backports` names what has to come from there, its dependencies included when stable is too old for them. Each one is asked for by name and
 release: `apt-get -t` would also move other libraries of the system to that origin.
 `unavailable` says why a package may not be installed on this Debian. One that is already here counts as missing.
 """
@@ -81,7 +81,7 @@ def apt_install(id_: str) -> None:
                        stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, errors="replace")
     if r.returncode or not ready(id_):
         log.error("apt %s: %s", id_, r.stdout)
-        tail = " ".join(l.strip() for l in r.stdout.splitlines() if re.match(r"\s*(E:|dpkg: error|Err:)", l))[-400:]
+        tail = " ".join(l.strip() for l in r.stdout.splitlines() if re.match(r"\s*(E:|Error:|dpkg: error|Err:)", l))[-400:]
         raise RuntimeError("não foi possível instalar pelo Debian, confira a internet deste firewall" + (f": {tail}" if tail else ""))
 
 

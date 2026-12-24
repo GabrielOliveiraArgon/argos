@@ -176,7 +176,7 @@ def unpack(tar: Path, to: Path, version: str) -> Path:
                     raise UpdateError("o pacote da versão nova tem conteúdo inesperado")
             if sum(m.size for m in members) > MAX_UNPACKED:
                 raise UpdateError("o pacote da versão nova é grande demais")
-            t.extractall(to, members)
+            t.extractall(to, members, filter="data")
         inside = re.search(r'^__version__ = "([^"]+)"$', (to / root / "argos" / "__init__.py").read_text(), re.M)
     except (tarfile.TarError, OSError, EOFError, UnicodeError) as e:
         raise UpdateError(f"o pacote da versão nova não abre: {e}")
@@ -294,7 +294,7 @@ def install(version: str) -> None:
             if tried:
                 reject(version)
             undo(previous)
-            last = (r.stdout.strip().splitlines() or [""])[-1][-300:]
+            last = (re.sub(r"\x1b\[[0-9;]*m", "", r.stdout).strip().splitlines() or [""])[-1][-300:]
             raise UpdateError(f"a versão {version} não foi instalada e a anterior continua no ar: {last}")
         job = note_job(phase="trial")
     if not healthy(version, before):
@@ -415,8 +415,8 @@ def healthy(version: str, before: Dict[str, Any]) -> bool:
 
 # ---------- the daemon's side ----------
 class Updater:
-    """state.json: latest, notes, checked_at, error; want: the version being pursued; launched: the version the helper
-    was started for; asked: the peer was told to install; handed: when this node gave the role away;
+    """state.json: latest, notes, checked_at, error; unchecked: that error came from looking for versions;
+    want: the version being pursued; launched: the version the helper was started for; asked: the peer was told to install; handed: when this node gave the role away;
     undo: the peer has to come back to this node's version."""
 
     def __init__(self, engine: Any, ctx: Any):
@@ -447,11 +447,13 @@ class Updater:
             got = latest()
         except UpdateError as e:
             self.next_check = time.monotonic() + RETRY_S
-            self.put(error=str(e))
+            self.put(error=str(e), unchecked=True)
             raise
         self.next_check = time.monotonic() + CHECK_S
         old = self.s.get("latest")
-        self.put(latest=got and got[0], notes=got and got[1], checked_at=time.time(), error=None)
+        # why the last attempt at this same version failed stays on the screen; the daemon checks minutes after it
+        same = got and got[0] == old and newer(old) and not self.s.get("unchecked")
+        self.put(latest=got and got[0], notes=got and got[1], checked_at=time.time(), unchecked=None, error=self.s.get("error") if same else None)
         if got and got[0] != old and newer(got[0]):
             self.event("info", f"A versão {got[0]} do ARGOS foi publicada")
 
@@ -502,7 +504,7 @@ class Updater:
             reason = self.blocked()
             if reason:
                 raise UpdateError(reason)
-            self.put(want=version, error=None, waiting=None)
+            self.put(want=version, error=None, unchecked=None, waiting=None)
         if by:
             self.ctx.store.event("info", "audit", f"Atualização para a versão {version} pedida {by}")
 
