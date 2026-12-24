@@ -6,6 +6,7 @@ Scenarios for tests: POST /mock {"key": value} merges into MODE, POST /mock/rese
 All data is invented; addresses come from the documentation ranges.
 """
 import asyncio
+import base64
 import json
 import math
 import random
@@ -20,7 +21,7 @@ import uvicorn
 from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse, Response, StreamingResponse
 from fastapi.staticfiles import StaticFiles
-from pydantic import ValidationError
+from pydantic import BaseModel, ValidationError
 
 from argos.model import Config
 
@@ -98,35 +99,45 @@ def err(status, message, code="error", errors=None):
     return JSONResponse({"error": {"code": code, "message": message, "errors": errors or []}}, status)
 
 
+def secrets(model, doc, old=None):
+    """Walk the model: mask the secret fields of `doc`, or put back the ones of `old` it carries masked."""
+    for name, field in model.__fields__.items():
+        if name not in doc:
+            continue
+        sub = field.type_ if isinstance(field.type_, type) and issubclass(field.type_, BaseModel) else None
+        prev = getattr(old, name, None)
+        if field.field_info.extra.get("secret"):
+            if old is None:
+                doc[name] = SECRET if doc[name] else doc[name]
+            elif doc[name] == SECRET:
+                doc[name] = prev
+        elif sub and isinstance(doc[name], list):
+            key = "id" if "id" in sub.__fields__ else "username"
+            for x in doc[name]:
+                was = next((p for p in prev or [] if getattr(p, key, 0) == x.get(key)), None)
+                secrets(sub, x, None if old is None else was or object())
+        elif sub and isinstance(doc[name], dict) and sub.__name__ != "HaNode":
+            secrets(sub, doc[name], prev)
+
+
 def masked(cfg):
     d = json.loads(cfg.json())
-    for u in d["system"]["users"]:
-        u["password_hash"] = SECRET
-        u["totp_secret"] = SECRET if u["totp_secret"] else None
-    d["ha"]["secret"] = SECRET if d["ha"]["secret"] else ""
+    secrets(Config, d)
     return d
 
 
 def parse(d):
     """-> (Config, errors), with secrets and passwords resolved the way the daemon does it."""
-    d = json.loads(json.dumps(d))
-    old = {u.username: u for u in S["cfg"].system.users}
-    errors = []
-    for i, u in enumerate(d.get("system", {}).get("users", [])):
-        prev = old.get(u.get("username"))
+    d, errors = json.loads(json.dumps(d)), []
+    for i, u in enumerate(d["system"]["users"]):
+        code = u.pop("totp_code", None)
+        if u.get("totp_secret") not in (None, SECRET) and code != "123456":
+            errors.append({"path": f"system.users.{i}.totp_code", "message": "O código de seis números não confere."})
         if u.pop("password", None):
             u["password_hash"] = "new"
-        elif u.get("password_hash") in (SECRET, None, ""):
-            u["password_hash"] = prev.password_hash if prev else None
-        if u.get("totp_secret") == SECRET:
-            u["totp_secret"] = prev.totp_secret if prev else None
-        elif u.get("totp_secret") and u.get("totp_code") != "123456":
-            errors.append({"path": f"system.users.{i}.totp_code", "message": "O código de seis números não confere."})
-        u.pop("totp_code", None)
-    if d.get("ha", {}).get("secret") == SECRET:
-        d["ha"]["secret"] = S["cfg"].ha.secret
-    if d.get("ha", {}).get("enabled") and not d["ha"].get("secret"):
+    if d["ha"]["enabled"] and not d["ha"]["secret"]:
         d["ha"]["secret"] = "n" * 40
+    secrets(Config, d, S["cfg"])
     try:
         return Config.parse_obj(d), errors
     except ValidationError as e:
@@ -273,16 +284,43 @@ def revision(n: int):
     return {"config": c}
 
 
-@app.post("/api/revisions/{n}/restore")
-@app.post("/api/backup/restore")
-def restore(n: int = 0):
+def replace_config():
     S.update(prev=S["cfg"], rev=S["rev"] + 1, pending={"revision": S["rev"] + 1, "expires_at": time.time() + MODE["confirm_s"]}, comment="Restauração")
     return {"revision": S["rev"], "confirm_by": S["pending"]["expires_at"]}
 
 
-@app.get("/api/backup")
-def backup():
-    return Response(S["cfg"].json(indent=1), media_type="application/json", headers={"Content-Disposition": "attachment; filename=argos.json"})
+@app.post("/api/revisions/{n}/restore")
+def restore(n: int):
+    return replace_config()
+
+
+@app.post("/api/backup")
+async def backup(request: Request):
+    return Response(b"ARGOS1" + (await request.json())["passphrase"].encode()[::-1], media_type="application/octet-stream")
+
+
+@app.post("/api/backup/restore")
+async def backup_restore(request: Request):
+    b = await request.json()
+    if base64.b64decode(b["file"]) != b"ARGOS1" + b["passphrase"].encode()[::-1]:
+        return err(422, "A senha não abre este arquivo, ou ele está danificado.")
+    return replace_config()
+
+
+@app.get("/api/update")
+def update():
+    return {"current": "0.1.0", "latest": MODE.get("latest", "0.1.0"), "checked_at": time.time() - 5000, "notes": "Correções e melhorias.", "state": "idle", "error": MODE.get("update_error")}
+
+
+@app.post("/api/update/check")
+def update_check():
+    MODE["latest"] = "0.2.0"
+    return update()
+
+
+@app.post("/api/update/install")
+def update_install():
+    return {}
 
 
 def wave(name, t):

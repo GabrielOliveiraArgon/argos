@@ -42,19 +42,26 @@ export const newId = (p) => p + "_" + [...crypto.getRandomValues(new Uint8Array(
 export const saveItem = (list, item) => { const i = list.findIndex((x) => x.id === item.id); i < 0 ? list.push(item) : (list[i] = item); };
 export const dropItem = (list, id) => { const i = list.findIndex((x) => x.id === id); if (i >= 0) list.splice(i, 1); };
 
-const ROLE = { lan: "Rede interna", wan: "Internet", sync: "Sincronização", opt: "Rede extra" };
+const ROLE = { lan: "Rede interna", wan: "Internet", sync: "Sincronização", opt: "Rede extra", vpn: "VPN" };
 export const roleName = (r) => ROLE[r];
-export const ifName = (id, c = S.draft) => { const i = c.interfaces.find((x) => x.id === id); return i ? i.description || i.id.toUpperCase() : id; };
+/** The declared interfaces plus one per VPN whose package is installed, as Config.all_interfaces() does. */
+export const allIfs = (c = S.draft) => [...c.interfaces, ...[["wireguard", c.vpn?.wireguard], ["openvpn", c.vpn?.openvpn], ["ipsec", c.vpn?.ipsec]]
+  .flatMap(([pkg, list]) => (c.packages?.includes(pkg) ? list : []).map((t) => ({ id: `vpn_${t.id}`, role: "vpn", enabled: t.enabled, description: t.description || `VPN ${t.id}`, addresses: {} })))];
+export const ifName = (id, c = S.draft) => { const i = allIfs(c).find((x) => x.id === id); return i ? i.description || i.id.toUpperCase() : id; };
 export const gwName = (id, c = S.draft) => { const g = c.gateways.find((x) => x.id === id); return g ? g.description || g.id : id; };
-export const ifOpts = (roles) => S.draft.interfaces.filter((i) => !roles || roles.includes(i.role)).map((i) => [i.id, ifName(i.id)]);
+export const ifOpts = (roles) => allIfs().filter((i) => !roles || roles.includes(i.role)).map((i) => [i.id, ifName(i.id)]);
 
 const LISTS = [
   ["interfaces", "Interface", (x) => x.description || x.id], ["gateways", "Link", (x) => x.description || x.id], ["static_routes", "Rota", (x) => x.network],
   ["firewall.aliases", "Grupo", (x) => x.description || x.id], ["firewall.rules", "Regra", (x) => x.description || x.id], ["firewall.port_forwards", "Redirecionamento", (x) => x.description || `porta ${x.external_port}`],
   ["firewall.outbound", "NAT de saída", (x) => x.description || x.id], ["dns.blocklists", "Lista de bloqueio", (x) => x.name], ["dns.policies", "Política de sites", (x) => x.name],
   ["dns.records", "Nome local", (x) => x.name], ["dhcp", "Faixa DHCP", (x) => `${x.range_start} a ${x.range_end}`], ["ha.virtual_ips", "IP virtual", (x) => x.address], ["system.users", "Usuário", (x) => x.username],
+  ["firewall.one_to_one", "NAT um para um", (x) => x.description || x.external], ["dns.forward_zones", "Domínio encaminhado", (x) => x.domain],
+  ["vpn.wireguard", "VPN WireGuard", (x) => x.description || x.id], ["vpn.openvpn", "VPN OpenVPN", (x) => x.description || x.id], ["vpn.ipsec", "VPN IPsec", (x) => x.description || x.id],
+  ["qos.classes", "Classe de banda", (x) => x.description || x.id], ["qos.limits", "Limite de banda", (x) => x.description || x.clients.join(", ")],
+  ["services.ddns", "DNS dinâmico", (x) => x.hostname], ["services.load_balancers", "Balanceador", (x) => x.description || x.id],
 ];
-const SECTIONS = { firewall: "Opções do firewall", dns: "Opções do DNS", ha: "Alta disponibilidade", system: "Opções do sistema" };
+const SECTIONS = { packages: "Pacotes", firewall: "Opções do firewall", dns: "Opções do DNS", vpn: "VPN", qos: "Controle de banda", ids: "Detecção de intrusão", portal: "Portal de visitantes", services: "Serviços", routing: "Roteamento e acesso", ha: "Alta disponibilidade", system: "Opções do sistema" };
 const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
 const dig = (o, p) => p.split(".").reduce((x, k) => x[k], o);
 const key = (x) => x.id ?? x.username;
@@ -77,7 +84,7 @@ export function changes(a = S.base, b = S.draft) {
     if (!same(keep, B.filter((x) => old.has(key(x))).map(key))) out.push({ verb: "Reordenar", what, name: "nova ordem de avaliação" });
   }
   for (const [s, label] of Object.entries(SECTIONS)) {
-    const strip = (c) => Object.fromEntries(Object.entries(c[s]).filter(([k]) => !LISTS.some(([p]) => p === `${s}.${k}`)));
+    const strip = (c) => Array.isArray(c[s]) ? c[s] : Object.fromEntries(Object.entries(c[s]).filter(([k]) => !LISTS.some(([p]) => p === `${s}.${k}`)));
     if (!same(strip(a), strip(b))) out.push({ verb: "Alterar", what: label, name: "" });
   }
   return out;
