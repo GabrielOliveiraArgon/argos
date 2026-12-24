@@ -16,7 +16,7 @@ LAN or another VM. mgmt0 (VirtualBox NAT) is for SSH only. Needs pycdlib (pip).
 
 ARGOS_LAB_DIR (required) holds the images; keep it outside the repository.
 """
-import hashlib, json, os, pathlib, shutil, subprocess, sys, time
+import fcntl, hashlib, json, os, pathlib, shutil, subprocess, sys, time
 
 LAB = pathlib.Path(os.environ.get("ARGOS_LAB_DIR") or sys.exit("set ARGOS_LAB_DIR"))
 CLOUD = LAB / "debian-12-genericcloud-amd64.qcow2"
@@ -175,7 +175,17 @@ def base():
     print("base ready", BASE)
 
 
+def free_mb():
+    return next(int(l.split()[1]) for l in open("/proc/meminfo") if l.startswith("MemAvailable")) // 1024
+
+
 def up(name, *vms):
+    lab_index(name)
+    lock = open(LAB / "up.lock", "w")
+    fcntl.flock(lock, fcntl.LOCK_EX)                 # one lab starts at a time
+    need = 1200 + 350 * sum(not running(vmname(name, v)) for v in vms)
+    if free_mb() < need:
+        sys.exit(f"only {free_mb()} MB of memory available, {need} needed: wait for another lab to go down")
     for vm in vms:
         n, d = vmname(name, vm), LAB / name / vm
         if running(n):

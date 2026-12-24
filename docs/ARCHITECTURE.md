@@ -30,7 +30,8 @@ loads the last ruleset before the network comes up, without waiting for the daem
 | network + wan | argos/modules/network.py, wan.py, tests/test_wan.py, lab/test_wan.sh |
 | dns + dhcp | argos/modules/dns.py, dhcp.py, argos/lists.py, argos/data/*, tests/test_dns.py, tests/test_dhcp.py, lab/test_dns.sh |
 | ha | argos/modules/ha.py, argos/sync.py, tests/test_ha.py, lab/test_ha.sh |
-| core + api | argos/__main__.py, engine.py, store.py, auth.py, api.py, metrics.py, logs.py, tests/test_core.py, tests/test_api.py |
+| core | argos/__main__.py, engine.py, auth.py, api.py, tests/test_core.py, tests/test_api.py, lab/test_core.sh |
+| logs + metrics | argos/store.py, metrics.py, logs.py, tests/test_store.py, tests/test_logs.py, lab/test_logs.sh |
 | ui | web/**, tests/ui/** |
 | installer | argos/wizard.py, argos/setup_cli.py, tests/test_wizard.py, install.sh, packaging/**, README.md, lab/test_install.sh |
 | integrator | model.py, contracts.py, docs/ARCHITECTURE.md, lab/lab.py |
@@ -73,6 +74,10 @@ Each module file exposes `module = <instance>` implementing `contracts.Module`.
     argos/sync.py: `def router(engine, ctx) -> fastapi.APIRouter` with /ha/* and /api/ha/* (the api
         module mounts it; admin check through argos.auth.require_admin dependency)
 CLI: `argos daemon | setup | status | apply FILE | rollback | render --out DIR | passwd USER`.
+
+argos/metrics.py: `async def run(ctx)` sampler and `snapshot(ctx) -> dict` (the live figures of /api/status).
+argos/logs.py: `async def run(ctx)` reads the firewall log. DNS log tailing belongs to modules/dns.py, which calls store.add_dns.
+store.subscribe(callback(kind, item)) feeds /api/stream with "event", "dns" and "fw" items.
 
 ## Store (argos/store.py, SQLite WAL, thread-safe, batched)
     event(level, source, message, data=None)        level: info|warn|error|critical; message in pt-BR
