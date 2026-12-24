@@ -54,6 +54,9 @@ SETS = """
 	map restrict_mac { type ether_addr : verdict; flags timeout; }
 	map restrict_4 { type ipv4_addr : verdict; flags timeout; }
 	map restrict_6 { type ipv6_addr : verdict; flags timeout; }
+	map class_mac { type ether_addr : classid; }
+	map class_4 { type ipv4_addr : classid; }
+	map class_6 { type ipv6_addr : classid; }
 	set known_mac { type ether_addr; }
 	set known_4 { type ipv4_addr; }
 	set known_6 { type ipv6_addr; }
@@ -120,6 +123,15 @@ def _loaded(table: Dict[str, list], now: float) -> Restrictions:
     return out
 
 
+def _classify(want: Dict[str, str]) -> List[str]:
+    """Commands that replace the three maps of speed classes by `want`."""
+    items: Dict[str, List[str]] = {"mac": [], "4": [], "6": []}
+    for key, class_ in sorted(want.items()):
+        items[_suffix(key)].append(f"{key} : {class_}")
+    return [f"flush map inet argos_devices class_{s}" for s in items] + [
+        f"add element inet argos_devices class_{s} {_set(v)}" for s, v in items.items() if v]
+
+
 def _same(a: Restrictions, b: Restrictions) -> bool:
     return a.keys() == b.keys() and all(
         a[k][0] == b[k][0] and (a[k][1] is None) == (b[k][1] is None) and abs((a[k][1] or 0) - (b[k][1] or 0)) < 5 for k in a)
@@ -167,6 +179,11 @@ def ruleset(cfg: Config, node: str) -> str:
     if inside:
         # A packet that already crossed a router lost one from the usual 64 or 128. Only here: forward sees it after our own.
         rules["observe"] = [f"iifname {_names(inside)} ct state new ip ttl {{ 63, 127 }} update @routers {{ ether saddr }}"]
+    if near and wan and cfg.has("qos"):
+        # The qos module owns the classes. Forward, because routing overwrites the priority. The last match wins: the address.
+        up, down = (f"iifname {_names(a)} oifname {_names(b)} meta priority set" for a, b in ((near, wan), (wan, near)))
+        rules["account"] = [f"{up} ether saddr map @class_mac"]
+        rules["account"] += [f"{way} {f} {side} map @class_{v}" for f, v in families for way, side in ((up, "saddr"), (down, "daddr"))]
     # shortcut: someone who forges thousands of addresses fills these sets, and new ones go uncounted for 15 minutes;
     # upgrade to one set per interface if it is ever seen.
     for f, v in families if wan else ():
@@ -187,13 +204,21 @@ def ruleset(cfg: Config, node: str) -> str:
     out += [f"add rule inet argos_devices {c} {r}" for c, rs in rules.items() for r in rs]
     out += [f"flush set inet argos_devices known_{s}" for s in known]
     out += [f"add element inet argos_devices known_{s} {_set(sorted(v))}" for s, v in known.items() if v]
-    return "\n".join(out + _restrict(blocked, 0) + [""])
+    return "\n".join(out + _restrict(blocked, 0) + _classify(_classes(cfg, {})) + [""])
 
 
 # ---------- what the configuration means ----------
 def _index(cfg: Config) -> Dict[str, Device]:
     """MAC or address -> device"""
     return {key: d for d in cfg.devices.known if d.enabled for key in d.macs + d.addresses}
+
+
+def _classes(cfg: Config, bound: Dict[str, List[Any]]) -> Dict[str, str]:
+    """MAC or address -> speed class. bound: who has each address now, for the way down, where no packet shows a MAC of ours."""
+    if not cfg.has("qos"):
+        return {}
+    own = {key: f"1:{0x1000 + n:x}" for n, d in enumerate(cfg.devices.known, 1) if d.enabled for key in d.macs + d.addresses}
+    return {**{a: own[b[0]] for a, b in bound.items() if b[0] in own}, **own}
 
 
 def group_of(cfg: Config, address: str) -> str:
@@ -579,9 +604,14 @@ class DevicesModule:
         """Make the kernel hold what should be restricted now. text: the ruleset, when it has to be loaded too."""
         now = time.time()
         want, have = self._wanted(cfg, now), _loaded(table or {}, now)
-        if not text and _same(want, have):
+        classes = _classes(cfg, self.bound)
+        lines = _restrict(want, now) if text or not _same(want, have) else []
+        # In the same transaction as the rules: removing a device changes the number of those after it.
+        if text or classes != {k: c for s in ("mac", "4", "6") for k, c in (table or {}).get(f"class_{s}", [])}:
+            lines += _classify(classes)
+        if not lines:
             return
-        r = _nft("-f", "-", text=text + "\n".join(_restrict(want, now)) + "\n")
+        r = _nft("-f", "-", text=text + "\n".join(lines) + "\n")
         if r.returncode:
             raise RuntimeError(f"nftables não carregou as regras de aparelhos: {r.stderr.strip()[:500]}")
         for key in want:
