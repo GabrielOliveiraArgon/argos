@@ -143,7 +143,8 @@ Based on the design in the project files (`controle-dispositivos/projeto.md`); t
   updates, with the address of the gateway in use, again after a failover.
 - `vpn.openvpn_links` (vpn, device oc_<id>, interface vpn_<id>): ARGOS as client of a remote server. Runs on the active node, ignores pushed
   routes (`networks` says what goes through), reconnects after a WAN failover. Nothing enters from it without a rule or service_inputs.
-  A pfSense link with allow_compression "yes" or "asym" becomes `legacy_lzo: true` with a note: ARGOS reads compressed packets, never sends them.
+  From pfSense, decide by the client's `compression` field, not by allow_compression: LZO (any comp-lzo variant) is `legacy_lzo: true`; empty or
+  "none" is false; lz4 or anything else is false with a note that the link may not work. The wrong value connects and passes nothing.
 
 ## pfSense import (own module, last)
 - `argos/pfsense.py`: `convert(xml: bytes) -> (document, notes)`, pure. Refuses DOCTYPE. Covers interfaces, gateways and tiers, aliases, rules,
