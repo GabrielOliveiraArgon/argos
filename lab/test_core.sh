@@ -32,7 +32,7 @@ class Fake:
     async def run(self, ctx): pass
     def status(self): return {}
 EOF
-for m in network feeds firewall wan qos dns dhcp vpn ids portal services extras ha; do echo "from .fake import Fake; module = Fake('$m')" > "$tmp/argos/modules/$m.py"; done
+for m in network feeds firewall devices wan qos dns dhcp vpn ids portal services extras ha; do echo "from .fake import Fake; module = Fake('$m')" > "$tmp/argos/modules/$m.py"; done
 echo "from .modules.fake import Fake; module = Fake('logs')" > "$tmp/argos/logs.py"
 echo "async def run(ctx): pass
 def snapshot(ctx): return {}" > "$tmp/argos/metrics.py"
@@ -72,7 +72,7 @@ crash) U=https://127.0.0.1:9443/api; doc "{'web_port':9600}" | $A $U/config/appl
 tools) U=https://127.0.0.1:9443/api; $A $U/login -d '{"username":"chefe","password":"senha-de-teste-1"}' >/dev/null
   for t in ping traceroute connections; do $A $U/tools/$t -d '{"target":"127.0.0.1"}' | grep -o '"ok":[a-z]*'; done; $A $U/system/devices | grep -o '"device":"lan0"';;
 backup) U=https://127.0.0.1:9443/api; P='"passphrase":"frase bem longa"'
-  $A $U/backup -d "{$P}" >/root/b; grep -c scrypt /root/b; python3 -c "import json; print(json.dumps({'file':open('/root/b').read(),'passphrase':'frase bem longa'}))" >/root/r
+  $A $U/backup -d "{$P}" >/root/b; grep -c '"nonce"' /root/b; grep -c 'password_hash\|chefe' /root/b; python3 -c "import json; print(json.dumps({'file':open('/root/b').read(),'passphrase':'frase bem longa'}))" >/root/r
   sed 's/bem longa/bem errada/' /root/r | $A $U/backup/restore -d @- | grep -o '"code":"[a-z]*"' | head -1
   $A $U/backup/restore -d @/root/r | grep -o '"revision":[0-9]*'; $A -X POST $U/config/rollback | grep -o '"revision":[0-9]*';;
 capture) U=https://127.0.0.1:9443/api; doc "{}); d['config']['interfaces']=[{'id':'lan','device':'lan0','role':'lan'}]; (0" | $A $U/config/apply -d @- >/dev/null; $A -X POST $U/config/confirm >/dev/null
@@ -89,7 +89,7 @@ t() { vm "bash /opt/argos/t.sh $1" | xargs; }
 echo '{"system":{"site_name":"um"}}' > "$tmp/c.json"; $PY lab/lab.py push $LAB fw1 "$tmp/c.json" /root/c.json
 vm 'ip route add default via 10.0.2.2 dev mgmt0; export DEBIAN_FRONTEND=noninteractive
   printf "slapd slapd/%s\n" "password1 password labpass" "password2 password labpass" "domain string lab" "internal/adminpw password labpass" | debconf-set-selections
-  apt-get update -q && apt-get install -yq --no-install-recommends slapd ldap-utils python3-ldap3 python3-cryptography' >"$tmp/apt.log" 2>&1 & apt=$!
+  for i in 1 2 3 4; do apt-get update -q && apt-get install -yq --no-install-recommends slapd ldap-utils python3-ldap3 python3-cryptography && exit; sleep 8; done; exit 1' >"$tmp/apt.log" 2>&1 & apt=$!
 vm 'cd /opt/argos; sed s/um/quebra/ /root/c.json >/root/q.json; python3 -m argos apply /root/q.json; [ $? = 1 ] && ! nft list tables | grep -q coretest && [ -z "$(ls /etc/argos/rendered)" ]' 2>/dev/null
 is "failed first install leaves nothing loaded" $? 0
 vm 'cd /opt/argos; python3 -m argos apply /root/c.json && echo senha-de-teste-1 | python3 -m argos passwd chefe'
@@ -99,7 +99,7 @@ is "no session, no configuration" "$(t anon)" 401
 is "plain HTTP is not served" "$(t http)" 000
 is "TLS 1.1 refused" "$(t tls11)" refused
 is "key and configuration readable by root only" "$(t key)" "600 600"
-is "login" "$(t login)" '{setup_needed:false,user:chefe,role:admin,version:$(sed -n 's/^__version__ = "\(.*\)"/\1/p' argos/__init__.py)}'
+is "login" "$(t login)" '{setup_needed:false,user:chefe,role:admin,version:'"$(sed -n 's/^__version__ = "\(.*\)"/\1/p' argos/__init__.py)}"
 is "failure in the last module puts every table back" "$(t broken)" "code:failed 8443 8443 8443"
 is "new port served beside the old one until confirmed" "$(t apply)" "revision:3 9443 200200"
 is "confirm" "$(t confirm)" '{revision:3}'
@@ -114,7 +114,7 @@ wait $wait_60
 is "not confirmed: back after 60 s" "$(t expired)" "9443 9443 200000pending:null"
 is "daemon killed while waiting: rules stay, restart rolls back" "$(t crash)" "9600 9600 9443"
 is "tools and devices" "$(t tools)" "ok:true ok:true ok:true device:lan0"
-is "encrypted backup, wrong passphrase refused" "$(t backup)" "1 code:invalid revision:4 revision:3"
+is "encrypted backup, wrong passphrase refused" "$(t backup)" "1 0 code:invalid revision:4 revision:3"
 is "Wake-on-LAN seen by the packet capture, port test" "$(t capture)" "ok:true 1 ok:true ok:false"
 vm 'python3 /opt/argos/core_ldap.py' || bad=1
 is "CLI rollback, noticed by the daemon" "$(t rollback)" "9443 3"

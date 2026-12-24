@@ -133,6 +133,10 @@ _MODEL = [(re.compile(a), b) for a, b in (
     (r"a device needs a MAC or an address", "o dispositivo precisa de um MAC ou de um endereço"),
     (r"a MAC or address belongs to two devices", "o mesmo MAC ou endereço está em dois dispositivos"),
     (r"a group has two sets of limits", "o mesmo grupo tem limites repetidos"),
+    (r"two VPN clients have the same address", "dois clientes da VPN usam o mesmo endereço"),
+    (r"a VPN client's address must be a free one inside the server's network", "o endereço do cliente da VPN precisa estar livre e dentro da rede do servidor"),
+    (r"choose tls_auth or tls_crypt, not both", "escolha tls_auth ou tls_crypt, não os dois"),
+    (r"a VPN login needs both user and password", "o login da VPN precisa de usuário e senha"),
     (r"duplicate username", "nome de usuário repetido"),
 )]
 
