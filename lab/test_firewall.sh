@@ -367,10 +367,9 @@ big=$(on fw1 'python3 /root/t/apply.py @/root/big.json' 2>&1)
 is "alias with 20000 addresses (${big:0:60})" "applied in*" "$big"
 
 is "unload removes the rules and stops routing" "0 none" "$(on fw1 "cd /opt/argos && python3 -c '
-from argos.model import Firewall
-from types import SimpleNamespace
+from argos.model import Config
 from argos.modules import firewall as f
-f.module.apply(SimpleNamespace(firewall=Firewall()), \"a\", [])
+f.module.apply(Config(), \"a\", [])
 f.module.before = {p: \"0\" for p in f.FORWARDING}
 f.module.unload()'; echo \$(cat /proc/sys/net/ipv4/ip_forward) \$(nft list table inet argos 2>/dev/null || echo none)")"
 

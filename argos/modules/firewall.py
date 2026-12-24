@@ -547,6 +547,7 @@ class FirewallModule:
     def __init__(self):
         self.before: Dict[Path, str] = {}               # forwarding switches as found, for unload()
         self.inverted: Dict[str, str] = {}              # fed aliases that rules use inverted: id -> name shown
+        self.rejects: List[str] = []                    # rules that may cut connections when the nodes switch
 
     def render(self, cfg: Config, node: str) -> List[File]:
         return [File(PATH, _Ruleset(cfg, node).text())]
@@ -560,6 +561,11 @@ class FirewallModule:
     def apply(self, cfg: Config, node: str, changed: List[str]) -> None:
         used = {a for r in cfg.firewall.rules if r.enabled for e in (r.source, r.destination) if e.invert for a in e.address_aliases}
         self.inverted = {a.id: a.description or a.id for a in cfg.firewall.aliases if a.enabled and a.kind in FED and a.id in used}
+        # After a node switch, packets of open connections arrive before the other node's state is in use. A drop is
+        # sent again by the far side; a reject ends the connection.
+        wan = {i.id for i in cfg.by_role("wan")}
+        self.rejects = [r.description or r.id for r in cfg.firewall.rules if cfg.ha.enabled and r.enabled
+                        and r.action == "reject" and (not r.interfaces or wan & set(r.interfaces))]
         # Loading again would zero the counters, so skip it when nothing changed.
         if PATH in changed or _nft("list", "table", "inet", "argos").returncode:
             r = _nft("-f", PATH)
@@ -600,6 +606,8 @@ class FirewallModule:
         for i, name in list(self.inverted.items()) if loaded else []:
             if "elements" not in _nft("list", "set", "inet", "argos", f"ready_{i}").stdout:
                 warnings.append(f"As regras do tipo \"todos menos {name}\" ainda não valem: a lista não foi baixada.")
+        warnings += [f"A regra {name} rejeita o que chega pela internet e pode derrubar conexões na troca de firewall: "
+                     "use bloquear, ou escolha só as interfaces internas." for name in self.rejects]
         return {"loaded": loaded, "warnings": warnings}
 
 

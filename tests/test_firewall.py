@@ -375,6 +375,19 @@ def test_inverted_fed_alias_waits_for_its_list(monkeypatch, tmp_path):
     assert not [w for w in m.status()["warnings"] if "todos menos" in w]
 
 
+def test_reject_from_a_wan_warns_only_with_a_pair(monkeypatch):
+    monkeypatch.setattr(firewall, "_nft", lambda *a: subprocess.CompletedProcess(a, 0, "", ""))
+    monkeypatch.setattr(firewall, "FORWARDING", [])
+    rules = [rule(id="any", action="reject"), rule(id="wan", action="reject", interfaces=["lan", "wan1"]),
+             rule(id="lan", action="reject", interfaces=["lan"]), rule(id="drop"), rule(id="off", action="reject", enabled=False)]
+    m = firewall.FirewallModule()
+    warned = lambda: [w.split()[2] for w in m.status()["warnings"] if "troca de firewall" in w]
+    m.apply(Config.parse_obj({**BASE, "firewall": {"rules": rules}, "ha": HA}), "a", [])
+    assert warned() == ["any", "wan"]
+    m.apply(Config.parse_obj({**BASE, "firewall": {"rules": rules}}), "a", [])
+    assert not warned()
+
+
 def test_service_inputs(monkeypatch):
     def serve(*items):
         monkeypatch.setattr(Config, "service_inputs", lambda self: list(items))
