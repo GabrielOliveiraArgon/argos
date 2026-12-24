@@ -5,7 +5,9 @@ are counted. Both modes use this one path: detecting only alerts, blocking turns
 period of detection also shows whether the machine keeps up, and changing the mode needs no restart.
 
 Traffic comes first. No Suricata, or one still loading: the queue is bypassed. Too slow: the kernel lets packets
-through (fail-open). Out of memory: Suricata is the first to go (OOMScoreAdjust in the unit). status() says so each time.
+through (fail-open), but only once the queue is full, which takes minutes in a quiet office. So one that holds packets and
+takes none is killed here after a few seconds. Out of memory: Suricata is the first to go
+(OOMScoreAdjust in the unit). status() says so each time.
 
   /etc/argos/rendered/ids/      suricata.yaml and ids.nft, from render()
   /var/lib/argos/ids/<x>.txt    last good copy of each source: "sid severity may_drop rest of the rule"
@@ -51,6 +53,7 @@ MB = 1024 * 1024
 MAX_DOWNLOAD, MAX_UNPACKED, MAX_RULES = 64 * MB, 400 * MB, 200_000
 RETRY_S, FIRST_RETRY_S = 1800, 300               # after a failure, with and without a copy. The source blocks for 30 min who insists
 OLD_S = 7 * 86400
+FROZEN_S = 3                                     # holding packets this long without taking any is not slowness
 START_S = 300                                    # loading tens of thousands of rules takes a while
 REPEAT_S = 600                                   # the same rule and source go to the log once in this time
 MAX_SEEN = 10_000
@@ -342,13 +345,14 @@ def build(cfg: Config) -> Tuple[List[str], int]:
     return out, blocking
 
 
-def waiting_packets() -> Dict[int, int]:
-    """Our queues that have a program listening -> packets waiting. The only proof that traffic is being examined."""
+def queues() -> Dict[int, Tuple[int, int]]:
+    """Our queues that have a program listening -> (packets waiting, packets taken so far). The only proof that traffic is
+    being examined. Columns: queue, listener, waiting, copy mode, copy size, dropped, dropped, last packet's number, 1."""
     try:
         rows = [l.split() for l in QUEUES.read_text().splitlines()]
     except OSError:                                  # not there while the kernel part is not loaded
         return {}
-    return {int(r[0]): int(r[2]) for r in rows if int(r[0]) in QUEUE}
+    return {int(r[0]): (int(r[2]), int(r[7]) - int(r[2])) for r in rows if int(r[0]) in QUEUE}
 
 
 class IdsModule:
@@ -364,6 +368,7 @@ class IdsModule:
         self.started = float("-inf")                 # monotonic: when Suricata was told to start, until it is seen working
         self.state = "off"                           # off | waiting | starting | on | overloaded | down
         self.asked = False
+        self.taken: Dict[int, Tuple[int, int]] = {}  # queue -> (packets taken, seconds without taking any)
         self.alerts: Dict[int, Dict[str, Any]] = {}  # sid -> last alert and count, since the daemon started
         self.seen: Dict[Tuple[int, str], float] = {}
 
@@ -497,11 +502,23 @@ class IdsModule:
             return "off"
         if not self.rules:
             return "waiting"
-        queues = waiting_packets()
-        if set(queues) == set(QUEUE):
+        now = queues()
+        if set(now) == set(QUEUE):
             self.started = float("-inf")             # from now on, an empty queue is a fall and not a start
-            return "overloaded" if max(queues.values()) >= 2 * PACKETS else "on"
+            return "overloaded" if max(w for w, _ in now.values()) >= 2 * PACKETS else "on"
         return "starting" if time.monotonic() - self.started < START_S else "down"
+
+    def _unfreeze(self) -> bool:
+        """Once a second. Killing it lets the traffic pass at once, and systemd starts it again."""
+        if not self.on:
+            return False
+        self.taken = {q: (n, self.taken[q][1] + 1 if waiting and self.taken.get(q, (None,))[0] == n else 0)
+                      for q, (waiting, n) in queues().items()}
+        if max((s for _, s in self.taken.values()), default=0) < FROZEN_S:
+            return False
+        self.taken = {}
+        run("systemctl", "kill", "--signal=KILL", UNIT)
+        return True
 
     def _pass(self) -> List[Tuple[str, str]]:
         news = []
@@ -547,7 +564,10 @@ class IdsModule:
                         if said != str(e):
                             said = str(e)
                             ctx.store.event("error", "ids", f"Falha na detecção de invasões: {e}")
-                    await asyncio.sleep(5)
+                    for _ in range(5):
+                        await asyncio.sleep(1)
+                        if await asyncio.to_thread(self._unfreeze):
+                            ctx.store.event("error", "ids", "A detecção de invasões travou e foi reiniciada.")
             finally:
                 self.stop.set()                      # ends a download still running in its thread
                 loop.remove_reader(s)
@@ -591,6 +611,8 @@ class IdsModule:
         from fastapi import APIRouter, HTTPException, Request
         r = APIRouter()
 
+        r.get("/status")(self.status)
+
         @r.get("/alerts")
         def alerts():
             """Per rule, latest first. To stop a false alarm the panel adds the sid to ids.disabled_sids and applies."""
@@ -612,7 +634,7 @@ class IdsModule:
         """state: off, waiting (first download), starting, on, overloaded or down. Only "on" examines everything."""
         cfg, warnings = self.cfg, []
         if not cfg.has("ids"):
-            return {"state": "off", "warnings": []}
+            return {"state": "off", "mode": cfg.ids.mode, "rules": 0, "blocking_rules": 0, "updated": None, "error": None, "warnings": []}
         state = load_state()
         used = [state.get(s, {}) for s in sources(cfg)]
         updated = min((s.get("updated") or 0 for s in used), default=0) or None

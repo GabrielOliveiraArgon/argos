@@ -214,7 +214,7 @@ def test_life(lab):
     m._pass()
     assert lab.table
     m.apply(config(packages=()), "a", [ids.YAML, ids.NFT])
-    assert not lab.active and not lab.table and m.status() == {"state": "off", "warnings": []}
+    assert not lab.active and not lab.table and m.status()["state"] == "off" and not m.status()["warnings"]
     m.unload()
 
 
@@ -246,6 +246,22 @@ def test_says_when_protection_falls_and_returns(lab):
     m.apply(config(), "a", [ids.YAML])                            # a restart we asked for is not a fall
     lab.queues()
     assert m._pass() == [] and m.state == "starting"
+
+
+def test_a_frozen_one_is_killed_and_a_slow_one_is_not(lab):
+    m = lab.module
+    m.apply(config(), "a", [])
+
+    def seconds(*rows):                                           # (waiting, number of the last packet)
+        out = []
+        for waiting, last in rows:
+            ids.QUEUES.write_text(f"   40 99 {waiting} 2 65535 0 0 {last}  1\n")
+            out.append(m._unfreeze())
+        return out
+    assert not any(seconds(*[(0, 7)] * 9))                        # nothing to do
+    assert not any(seconds(*[(900, 1000 + n) for n in range(9)]))  # busy, one packet at a time
+    assert seconds((1, 2000), (5, 2004), (9, 2008), (9, 2008), (9, 2008)) == [False, False, False, True, False]
+    assert ("systemctl", "kill", "--signal=KILL", ids.UNIT) in lab.calls
 
 
 def test_never_started(lab):
@@ -324,10 +340,13 @@ def test_routes(lab):
         return await call_next(request)
     app.include_router(lab.module.router(None, lab.ctx), prefix="/api/ids")
     c = TestClient(app)
-    assert c.post("/api/ids/update").status_code == 409            # off
+    off = c.get("/api/ids/status").json()
+    assert off["state"] == "off" and c.post("/api/ids/update").status_code == 409
     lab.module.apply(config(), "a", [])
     assert c.post("/api/ids/update").status_code == 200 and lab.store.rows[-1][1] == "audit"
     lab.module._pass()
     assert lab.fetched == 1 and c.post("/api/ids/update").status_code == 409     # just fetched
     lab.module.heard(alert(3), lab.store)
     assert [a["sid"] for a in c.get("/api/ids/alerts").json()] == [3]
+    now = c.get("/api/ids/status").json()
+    assert now == lab.module.status() and now.keys() == off.keys() and now["mode"] == "detect"
