@@ -158,7 +158,7 @@ E
 cat >"$TMP/client.sh" <<'E'
 set -e
 # Only one IPv6 way out, and let frames for the second host's MAC in.
-sysctl -qw net.ipv6.conf.mgmt0.accept_ra=0; ip -6 route flush default; ip link set lan0 promisc on
+sysctl -qw net.ipv6.conf.mgmt0.accept_ra=0; while ip -6 route del default 2>/dev/null; do :; done; ip link set lan0 promisc on
 ip -6 addr replace fd00:50::100/64 dev lan0 nodad; ip -6 route add default via fd00:50::1
 ip netns del srv 2>/dev/null || true
 ip netns add srv; ip link add srv0 link lan0 type macvlan mode private; ip link set srv0 netns srv
