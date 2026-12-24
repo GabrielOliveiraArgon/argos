@@ -1,6 +1,6 @@
 # VPN: situação em 24/12/2026
 
-O código está completo, mas **nunca rodou em máquina virtual nem em Debian 13**. Não use em produção antes do teste descrito abaixo.
+O código está completo e passou no teste em máquinas virtuais com Debian 13, menos a leitura do QR code. Ainda não foi ligado a um servidor de monitoramento real.
 
 ## O que está pronto
 
@@ -25,16 +25,19 @@ Os campos da configuração estão em `argos/model.py` (classe `Vpn`).
 - Interfaces, rotas e regras criadas e removidas num kernel de verdade, em rede isolada.
 - OpenVPN 2.6.19 de verdade: conexão, ping, pessoa revogada recusada, certificado trocado recusado, cliente importado de um arquivo `.ovpn`, com `tls-crypt` e login.
 
+## O que já foi testado em máquinas virtuais (Debian 13, commit d3b9294)
+
+- WireGuard com celular e filial, OpenVPN para pessoas, três servidores OpenVPN remotos (sem compressão, LZO e LZ4 enviado pelo servidor) e IPsec, todos com tráfego.
+- Troca planejada e queda de energia: tudo volta no outro firewall. WireGuard em cerca de 16 segundos, OpenVPN das pessoas em cerca de 40, o resto em menos de 1 depois disso.
+- Troca de link de internet, pessoa revogada, túnel derrubado que se refaz, nenhuma chave nos registros, AppArmor sem recusas.
+
 ## O que falta testar
 
-- WireGuard com tráfego.
-- IPsec inteiro.
-- Os serviços sob o systemd e o AppArmor do Debian 13.
-- Troca entre os dois firewalls, planejada e por queda de energia.
-- Leitura do QR code.
+- Leitura do QR code: falhou no teste, em investigação.
+- Um arquivo `.ovpn` real, exportado para um cartório.
+- Troca mais rápida para as pessoas no OpenVPN: o tempo de espera caiu de 60 para 30 segundos depois do teste.
 - O aviso de cliente sem tráfego com a espera real de um minuto (só tem teste unitário).
 
-O `lab/test_vpn.sh` cobre todos, menos o último. O próprio roteiro também nunca rodou: uma falha pode ser dele, e não do módulo.
 
 ## Como rodar
 

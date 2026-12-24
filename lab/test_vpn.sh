@@ -110,7 +110,7 @@ echo "== planned switch to fw2"
 demote fw1; promote fw2; all_pass fw2 45; nothing_left fw1
 
 echo "== fw2 loses power"
-lab kill "$L" fw2; promote fw1; all_pass fw1 90          # a person's OpenVPN notices after 60 s of silence
+lab kill "$L" fw2; promote fw1; all_pass fw1 90          # a person's OpenVPN notices after 30 s of silence
 
 echo "== nothing secret in the logs"
 on fw1 '! { journalctl --no-pager; cat /run/events.log /run/status.json 2>/dev/null; } | grep -F -f /root/lab/secrets.txt | grep -q .'; ok $? "no key in the logs"
