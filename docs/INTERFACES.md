@@ -111,10 +111,13 @@ Based on the design in the project files (`controle-dispositivos/projeto.md`); t
   the inside interfaces and upload on the WANs, with its effective limits; devices sets `meta priority` from that number. n fits: 5000 at most.
 - Usage: counters per MAC and address, added by difference; hour, day and month in the store, with the node in the key. Each node keeps its
   own detail and shares only the totals per device and period (`shared/usage-<node>.json`), so quotas survive a failover.
-- Sites per device come from the DNS query log, connections from conntrack. With `site_reports` off nothing is stored per person. Opening a
+- Sites per device come from the DNS query log, open connections from conntrack, live
+  only, no history. With `site_reports` off nothing is stored per person. Opening a
   report needs `User.site_reports` and a reason, and is written to the audit log. Policies in `unrecorded_policies` are never stored, neither in
   the query log. For a viewer without `site_reports` the API leaves client addresses out of the query log.
 - `argos.modules.devices.name_of(address) -> device id | None` for the other screens.
+- logs: DNS rows older than `sites_days` lose the client address, reports on or off. Audit events (configuration changes, sign-ins, reports
+  opened) follow `system.audit_retention_days`, not `log_retention_days`, and a flood of other rows never pushes them out.
 - Notices: device.new, device.mac_conflict, device.behind_router, device.quota_80, device.quota_reached, device.upload_anomaly.
 - Lessons already tested: `nft reset set` fails on 1.0.6; the TTL test only works in prerouting; reloading the table zeroes the counters, so
   read them first. Not tested yet: IPv6 traffic, failover, the input chain, kernel 6.1.
@@ -140,7 +143,8 @@ Based on the design in the project files (`controle-dispositivos/projeto.md`); t
   updates, with the address of the gateway in use, again after a failover.
 - `vpn.openvpn_links` (vpn, device oc_<id>, interface vpn_<id>): ARGOS as client of a remote server. Runs on the active node, ignores pushed
   routes (`networks` says what goes through), reconnects after a WAN failover. Nothing enters from it without a rule or service_inputs.
-  A pfSense link with allow_compression "yes" or "asym" becomes `legacy_lzo: true` with a note: ARGOS reads compressed packets, never sends them.
+  From pfSense, decide by the client's `compression` field, not by allow_compression: LZO (any comp-lzo variant) is `legacy_lzo: true`; empty or
+  "none" is false; lz4 or anything else is false with a note that the link may not work. The wrong value connects and passes nothing.
 
 ## pfSense import (own module, last)
 - `argos/pfsense.py`: `convert(xml: bytes) -> (document, notes)`, pure. Refuses DOCTYPE. Covers interfaces, gateways and tiers, aliases, rules,

@@ -726,8 +726,7 @@ class Devices(M):
     quarantine_allow: List[str] = []                 # networks an unapproved device may reach
     site_reports: bool = False                       # sites per device and person: only after the office confirms it told its staff
     unrecorded_policies: List[str] = []              # groups whose sites are never recorded, such as visitors
-    sites_days: int = Field(30, ge=1, le=90)
-    flows_days: int = Field(7, ge=1, le=90)
+    sites_days: int = Field(30, ge=1, le=90)         # after it, the DNS log keeps the names without the client
     usage_months: int = Field(12, ge=1, le=60)
 
     @validator("quarantine_allow", each_item=True)
@@ -1001,6 +1000,7 @@ class System(M):
     web_interfaces: List[str] = []                   # interface ids allowed to open the UI; empty = lan and sync
     ssh_port: int = Field(22, ge=1, le=65535)
     log_retention_days: int = Field(30, ge=1, le=3650)
+    audit_retention_days: int = Field(1825, ge=30, le=3650)   # who changed what, and who opened reports
     metrics_retention_days: int = Field(90, ge=1, le=3650)
     syslog_remote: Optional[str] = None              # "ip:port", UDP
     users: List[User] = []
