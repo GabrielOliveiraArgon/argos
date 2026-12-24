@@ -38,6 +38,28 @@ Complements ARCHITECTURE.md and wins where they differ. Only the integrator edit
   `GET /ha/pair` with an HMAC of the code. argos-conntrackd starts before argos-keepalived; /run/argos survives restarts.
 - core: `argos.auth.hash_password(password) -> str`; at least 10 characters.
 
+## Known limits (the panel or the README says them)
+- A new block only counts for new connections; pausing or blocking a device also cuts the open ones.
+- Counters and per-source limits go back to zero when the rules are reloaded.
+- No FTP helper. Passive FTP from inside works like any other connection; active FTP and an FTP server behind a port forward need their own rules.
+
+## Automatic IPv6 (network and wan; after the current commit is approved)
+- `interface.ipv6 == "auto"` on a WAN: networkd takes the address by RA or DHCPv6 and asks for a prefix (IA_PD). `ipv6_from`/`ipv6_subnet` on a LAN
+  or OPT: it gets <prefix>:<subnet>::1/64 and announces it (`ipv6_ra` not needed). Everywhere else IPv6AcceptRA stays "no". Default: off.
+- A gateway with address "ra" is the IPv6 next hop of that WAN. Its default route lives in table 100+n and the main one, both owned by wan, never
+  installed by networkd in the main table. Monitoring and failover are the same as in IPv4.
+- In a pair only the active node asks for the prefix and holds the inside addresses. Both use the same DUID and IAID, derived from the document, so
+  the provider gives the same prefix to whichever asks. The last prefix is in `shared/ipv6.json`. The node that leaves the role announces
+  lifetime 0 from its own link-local address and drops the inside address; the one that takes over announces at once.
+- When the prefix changes or is lost, the old one is announced with preferred lifetime 0 for up to 2 hours (RFC 9096), together with the new one.
+  A smaller prefix than the subnets asked for is a warning; the subnets that fit still work.
+- The firewall declares `pd6_<wan id>` (ipv6_addr, flags interval) for each auto WAN, and masquerades IPv6 that leaves by it from any other source.
+  network fills the set. So a computer with the address of WAN1 still goes out by WAN2 in a failover. It also accepts DHCPv6 replies
+  (UDP 546, from fe80::/10) and the ICMPv6 a link needs on those WANs. Nothing else enters: a delegated address is not an open door.
+- Filter groups go by address, and an automatic IPv6 address is unknown: it falls in "default". So these networks do not announce a DNS server
+  by IPv6, clients keep asking over IPv4, and an exempt computer is not exempt over IPv6. The panel says it next to the switch.
+- To prove in VMs: address and prefix from a simulated provider, prefix change, loss of the WAN, failover, and a scan from outside.
+
 ## Marks
 - The outgoing gateway mark is set only on routed (forwarded) connections, not on ARGOS's own traffic.
 - Mask 0xfff belongs to the firewall: a new connection gets 0x100+n for the gateway it leaves by, saved in the ct mark.
