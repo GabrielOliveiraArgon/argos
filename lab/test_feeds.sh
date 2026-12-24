@@ -14,7 +14,9 @@ finish() { [ -n "${KEEP:-}" ] || lab down "$LAB"; rm -rf "$TMP"; }
 trap finish EXIT
 is() { if [[ "$3" == $2 ]]; then echo "PASS  $1${4:+ ($4)}"; else echo "FAIL  $1 -- got: ${3:0:300}"; FAILED=1; fi; }     # name, glob, actual
 
-lab up "$LAB" fw1 client isp || exit 2
+# 100 000 ranges take about 150 MB of nft for a moment, besides the old and the new set in the kernel: 512 MB is not enough.
+lab down "$LAB"                                      # a VM left by an interrupted run would keep its old memory
+ARGOS_LAB_MEM=1024 lab up "$LAB" fw1 && lab up "$LAB" client isp || exit 2
 
 cat >"$TMP/lists.py" <<'E'
 """a.txt and b.txt: 100 000 networks each, nothing in common but 198.51.100.66, which both block."""
@@ -56,7 +58,9 @@ state = feeds.load_state()                           # due now, whatever the int
 for s in state.values(): s["tried"] = 0
 if state: feeds.write(feeds.DIR / "state.json", [feeds.json.dumps(state)])
 t0 = time.time(); feeds.module.refresh(cfg)
-t1 = time.time(); feeds.module.apply(cfg, "a", [])
+t1 = time.time()
+try: feeds.module.apply(cfg, "a", [])
+except RuntimeError as e: sys.exit(f"apply: {e}")
 st = feeds.module.status()["lists"][0]
 print("entries", st["entries"], "error", st["error"], "| fetch %.1f s, build and swap %.1f s, peak %d MB" % (
     t1 - t0, time.time() - t1, resource.getrusage(resource.RUSAGE_SELF).ru_maxrss // 1024))
@@ -97,6 +101,8 @@ A=http://10.10.1.1:8000/a.txt B=http://10.10.1.1:8000/b.txt
 rules() { on fw1 "python3 /root/t/rules.py $1" 2>&1; }
 reach() { on client "ping -c3 -i0.2 -W1 198.51.100.$1 >/dev/null 2>&1 && echo open || echo blocked"; }
 
+is "fw1 has the memory asked for" yes "$(on fw1 "free -m | awk '/^Mem/{print (\$2 > 900 ? \"yes\" : \$2)}'")"
+
 # ---------- "all but this list" before and after the first download ----------
 is "the rules load without a list" loaded "$(rules allbut)"
 is "all but the list: cuts nothing while there is no list" "open open" "$(reach 1) $(reach 66)"
@@ -125,6 +131,11 @@ s=$(cat "$TMP/stream.out")
 is "an open connection went through every swap" "unbroken*" "$s" "$s"
 is "never a moment without the block" "*, 0 received,*" "$(cat "$TMP/ping.out")"
 
+# ---------- without memory ----------
+r=$(on fw1 "systemd-run -q --pipe --wait -p MemoryMax=130M -p MemorySwapMax=0 -p OOMPolicy=continue python3 /root/t/drive.py url $B" 2>&1)
+is "too little memory: only nft dies, and the reason is said" "apply: lista x: @(faltou|o nftables demorou)*" "$r" "$r"
+is "the list in use stays whole" "100001 yes no" "$(count) $(has 1.0.0.1) $(has 5.0.0.1)"
+
 # ---------- without internet ----------
 sum() { on fw1 'sha256sum /etc/argos/rendered/feeds/x.nft'; }
 before=$(sum)
@@ -147,5 +158,6 @@ r=$(drive country US)
 is "another country without internet" "entries [1-9][0-9][0-9][0-9]* error falha*" "$r" "$r"
 is "8.8.8.8 is in it, registro.br is not" "yes no" "$(has 8.8.8.8) $(has 200.160.2.3)"
 
+echo "INFO  $(on fw1 'uname -r; nft --version; free -m | sed -n 2p; dmesg | grep -c "Out of memory"' | tr '\n' ' ')"
 [ $FAILED = 0 ] && echo "ALL PASS" || echo "SOME FAILED"
 exit $FAILED

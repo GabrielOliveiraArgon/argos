@@ -72,13 +72,13 @@ def m(tmp_path, monkeypatch, web):
     monkeypatch.setattr(feeds, "OUT", tmp_path / "out")
     monkeypatch.setattr(feeds, "COUNTRY_URL", web.url)
     mod = feeds.FeedsModule()
-    mod.live, mod.calls, mod.refuse = False, [], ""
+    mod.live, mod.calls, mod.refuse, mod.code = False, [], "", 0
 
     def nft(*args, text=""):
         if args[0] == "-t":
             return subprocess.CompletedProcess(args, 0 if mod.live else 1, "", "")
         mod.calls.append((args, text))
-        return subprocess.CompletedProcess(args, 1 if mod.refuse else 0, "", mod.refuse)
+        return subprocess.CompletedProcess(args, mod.code or (1 if mod.refuse else 0), "", mod.refuse)
     monkeypatch.setattr(feeds, "nft", nft)
     return mod
 
@@ -240,6 +240,15 @@ def test_refused_by_nft_keeps_the_file_and_fails_the_apply(m, web):
     m.refuse = ""
     m.apply(c, "a", [])
     assert m.status()["warnings"] == []
+
+
+def test_out_of_memory_says_so_and_keeps_the_file(m, web):
+    c = cfg(url(web.url))
+    m.refresh(c)
+    m.code = -9
+    with pytest.raises(RuntimeError, match="faltou memória"):
+        m.apply(c, "a", [])
+    assert out("lista") is None
 
 
 def test_removed_disabled_and_unloaded(m, web, monkeypatch):
