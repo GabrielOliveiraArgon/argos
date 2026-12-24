@@ -388,6 +388,19 @@ def test_reject_from_a_wan_warns_only_with_a_pair(monkeypatch):
     assert not warned()
 
 
+def test_manual_nat_without_the_virtual_address_warns(monkeypatch):
+    monkeypatch.setattr(firewall, "_nft", lambda *a: subprocess.CompletedProcess(a, 0, "", ""))
+    monkeypatch.setattr(firewall, "FORWARDING", [])
+    m = firewall.FirewallModule()
+
+    def warned(mode="manual", ha=HA):
+        out = [{"id": "own", "interface": "wan1"}, {"id": "vip", "interface": "wan1", "to": "10.10.1.10"}, {"id": "novip", "interface": "wan2"},
+               {"id": "off", "interface": "wan1", "enabled": False}, {"id": "six", "interface": "wan1", "source": ["fd00::/64"]}]
+        m.apply(Config.parse_obj({**BASE, "firewall": {"outbound_mode": mode, "outbound": out}, "ha": ha}), "a", [])
+        return [w.split()[4] for w in m.status()["warnings"] if "caem na troca" in w]
+    assert warned() == ["own"] and not warned("automatic") and not warned(ha={})
+
+
 def test_service_inputs(monkeypatch):
     def serve(*items):
         monkeypatch.setattr(Config, "service_inputs", lambda self: list(items))

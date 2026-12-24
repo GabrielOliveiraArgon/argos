@@ -548,6 +548,7 @@ class FirewallModule:
         self.before: Dict[Path, str] = {}               # forwarding switches as found, for unload()
         self.inverted: Dict[str, str] = {}              # fed aliases that rules use inverted: id -> name shown
         self.rejects: List[str] = []                    # rules that may cut connections when the nodes switch
+        self.own_address: List[str] = []                # outbound NAT that leaves a virtual address unused
 
     def render(self, cfg: Config, node: str) -> List[File]:
         return [File(PATH, _Ruleset(cfg, node).text())]
@@ -566,6 +567,10 @@ class FirewallModule:
         wan = {i.id for i in cfg.by_role("wan")}
         self.rejects = [r.description or r.id for r in cfg.firewall.rules if cfg.ha.enabled and r.enabled
                         and r.action == "reject" and (not r.interfaces or wan & set(r.interfaces))]
+        self.own_address = [n.description or n.id for n in cfg.firewall.outbound if cfg.firewall.outbound_mode == "manual"
+                            and n.enabled and not n.to and n.interface in wan
+                            and {_net(v.address).version for v in cfg.vips_on(n.interface)}
+                            & ({_net(s).version for s in n.source} or {4})]
         # Loading again would zero the counters, so skip it when nothing changed.
         if PATH in changed or _nft("list", "table", "inet", "argos").returncode:
             r = _nft("-f", PATH)
@@ -608,6 +613,8 @@ class FirewallModule:
                 warnings.append(f"As regras do tipo \"todos menos {name}\" ainda não valem: a lista não foi baixada.")
         warnings += [f"A regra {name} rejeita o que chega pela internet e pode derrubar conexões na troca de firewall: "
                      "use bloquear, ou escolha só as interfaces internas." for name in self.rejects]
+        warnings += [f"O NAT de saída {name} usa o IP próprio de cada firewall: as conexões caem na troca. "
+                     "Informe o IP virtual do link como endereço de saída." for name in self.own_address]
         return {"loaded": loaded, "warnings": warnings}
 
 
