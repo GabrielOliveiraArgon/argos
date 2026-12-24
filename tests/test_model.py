@@ -186,7 +186,7 @@ def test_outgoing_openvpn_is_an_interface_without_a_door():
     static = "-----BEGIN OpenVPN Static key V1-----\nab12\n-----END OpenVPN Static key V1-----\n"
     full(vpn=dict(openvpn_links=[dict(link, tls_auth=static, username="u", password="p")]), firewall={})
     for bad in (dict(link, server="a b"), dict(link, gateway="nope"), dict(link, networks=["x"]), dict(link, tls_auth=static, tls_crypt=static),
-                dict(link, username="u"), dict(link, username="u", password="a\nb")):
+                dict(link, username="u"), dict(link, auth="MD5"), dict(link, fallback_cipher="BF-CBC"), dict(link, username="u", password="a\nb")):
         with pytest.raises(ValueError):
             full(vpn=dict(openvpn_links=[bad]), firewall={})
 

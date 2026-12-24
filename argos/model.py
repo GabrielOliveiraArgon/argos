@@ -579,6 +579,8 @@ class OvpnLink(Item):                                # device oc_<id>: this fire
     username: str = Field("", max_length=128)        # goes to a 0600 file, never to the configuration text
     password: str = Field("", max_length=128, secret=True)
     networks: List[str] = []                         # reached through it. Routes the server pushes are ignored
+    auth: Literal["SHA1", "SHA256", "SHA384", "SHA512"] = "SHA1"     # must match the server: tls-auth and CBC use it
+    fallback_cipher: Optional[Literal["AES-256-CBC", "AES-192-CBC", "AES-128-CBC"]] = None   # for a server that negotiates none
     legacy_lzo: bool = False                         # the server still compresses with LZO
 
     _login = validator("username", "password", allow_reuse=True)(one_line)
