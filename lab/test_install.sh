@@ -75,9 +75,9 @@ lab push "$LABNAME" fw1 "$TMP/push/" /root/push/
 lab push "$LABNAME" client "$ARGOS_LAB_DIR/id_lab" /root/id_lab
 
 internet="ip route add default via 10.0.2.2 dev mgmt0 2>/dev/null; echo nameserver 10.0.2.3 >/etc/resolv.conf"
-# Two packages missing, so that the apt part runs for real.
+# Packages missing, so that the apt part runs for real.
 lab ssh "$LABNAME" fw1 "$internet
-    apt-get purge -yq ulogd2-json ethtool >/dev/null 2>&1; ! dpkg -s ethtool >/dev/null 2>&1" || echo "note: could not remove the packages"
+    apt-get purge -yq traceroute ethtool >/dev/null 2>&1; ! dpkg -s ethtool >/dev/null 2>&1" || echo "note: could not remove the packages"
 
 A="|Cartorio de Teste|||wan0|wan1|lan0|sync0"                 # firewall 1, name, state, class, ports
 A="$A|Fibra|2|10.10.1.2/24|10.10.1.1||1"                    # WAN1 static, WAN2 DHCP
@@ -89,7 +89,7 @@ lab ssh "$LABNAME" fw1 true >/dev/null 2>&1 && echo "note: the management port s
 
 rules='nft list table inet argos'
 check "regras carregadas" fw "$rules | grep -q 'hook forward'"
-check "pacotes que faltavam foram instalados" fw "dpkg -s ulogd2-json ethtool"
+check "pacotes que faltavam foram instalados" fw "dpkg -s traceroute ethtool"
 check "serviços do Debian não sobem sozinhos" fw "for u in nftables unbound keepalived conntrackd; do test \$(systemctl is-enabled \$u) = masked || exit 1; done"
 check "IP próprio e IP virtual na LAN" fw "for i in \$(seq 40); do ip -4 addr show lan0 | grep -q '192.168.50.1/' && break; sleep 1; done; ip -4 addr show lan0; ip -4 addr show lan0 | grep -q '192.168.50.1/' && ip -4 addr show lan0 | grep -q '192.168.50.2/24'"
 check "segredos fechados" fw "cd /etc/argos; ls -l; for f in config.json tls.key; do test \$(stat -c %a:%U \$f) = 600:root || exit 1; done"
