@@ -633,6 +633,77 @@ class Qos(M):
         return v
 
 
+# ---------- devices on the network ----------
+class Quota(M):
+    megabytes: int = Field(..., ge=1, le=100_000_000)            # both directions, internet only
+    period: Literal["day", "week", "month"] = "day"
+    action: Literal["notify", "block"] = "notify"
+
+
+class Limits(M):
+    download_kbit: Optional[int] = Field(None, ge=64, le=100_000_000)
+    upload_kbit: Optional[int] = Field(None, ge=64, le=100_000_000)
+    allowed_times: List[Schedule] = Field([], max_items=10)      # internet only in these periods; empty: always
+    quota: Optional[Quota] = None
+
+
+class Person(Item):
+    name: str = Field(..., max_length=80)            # free text: never emit
+    department: str = Field("", max_length=60)       # free text: never emit
+    _names = validator("name", "department", allow_reuse=True)(one_line)
+
+
+class Device(Item):
+    """A known device. Its filter group is the DNS policy whose clients cover its address."""
+    name: str = Field(..., max_length=64)            # free text: never emit
+    kind: Literal["computer", "phone", "printer", "server", "camera", "network", "other"] = "other"
+    macs: List[str] = Field([], max_items=20)
+    addresses: List[str] = Field([], max_items=20)   # only for what has no MAC here: VPN clients, networks behind a router
+    person: Optional[str] = None
+    blocked: bool = False
+    limits: Optional[Limits] = None                  # replaces the group's as a whole
+    _name = validator("name", allow_reuse=True)(one_line)
+
+    @validator("macs", each_item=True)
+    def _m(cls, v):
+        if not re.fullmatch(r"([0-9a-fA-F]{2}:){5}[0-9a-fA-F]{2}", v) or int(v[:2], 16) & 1:
+            raise ValueError("not the MAC of a device")
+        return v.lower()
+
+    @validator("addresses", each_item=True)
+    def _a(cls, v):
+        return ip(v)
+
+    @root_validator(skip_on_failure=True)
+    def _identity(cls, v):
+        if not v["macs"] and not v["addresses"]:
+            raise ValueError("a device needs a MAC or an address")
+        return v
+
+
+class GroupLimits(M):
+    policy: str                                      # DnsPolicy id
+    limits: Limits
+
+
+class Devices(M):
+    known: List[Device] = Field([], max_items=5000)
+    people: List[Person] = Field([], max_items=2000)
+    group_limits: List[GroupLimits] = []
+    approval: Literal["off", "learn", "enforce"] = "learn"       # learn: only report new ones. enforce: unknown ones wait
+    approval_interfaces: List[str] = []              # where "enforce" holds; empty: nowhere
+    quarantine_allow: List[str] = []                 # networks an unapproved device may reach
+    site_reports: bool = False                       # sites per device and person: only after the office confirms it told its staff
+    unrecorded_policies: List[str] = []              # groups whose sites are never recorded, such as visitors
+    sites_days: int = Field(30, ge=1, le=90)
+    flows_days: int = Field(7, ge=1, le=90)
+    usage_months: int = Field(12, ge=1, le=60)
+
+    @validator("quarantine_allow", each_item=True)
+    def _q(cls, v):
+        return norm_net(v)
+
+
 # ---------- intrusion detection ----------
 class Ids(M):
     mode: Literal["detect", "block"] = "detect"
@@ -857,6 +928,7 @@ class User(M):
     username: str = Field(..., regex=r"^[a-z][a-z0-9._-]{0,31}\Z")
     password_hash: str = Field(..., max_length=300, regex=r"^[A-Za-z0-9$./+=,:_-]+\Z", secret=True)  # argos.auth format
     role: Literal["admin", "viewer"] = "viewer"
+    site_reports: bool = False                       # may open the reports of sites per person; being admin is not enough
     totp_secret: Optional[str] = Field(None, regex=r"^[A-Z2-7]{16,64}\Z", secret=True)
 
 
@@ -892,6 +964,7 @@ class System(M):
     ldap: Ldap = Ldap()
     site_name: str = Field("", max_length=80)        # the notary office, shown in the UI; never emitted to files
     _site = validator("site_name", allow_reuse=True)(one_line)
+    office_class: Optional[Literal[1, 2, 3]] = None  # class of the notary office in the CNJ rules; only changes advice
     timezone: str = Field("America/Sao_Paulo", regex=r"^[A-Za-z0-9_+-]+(/[A-Za-z0-9_+-]+)*\Z")
     web_port: int = Field(8443, ge=1, le=65535)
     web_interfaces: List[str] = []                   # interface ids allowed to open the UI; empty = lan and sync
@@ -972,6 +1045,7 @@ class Config(M):
     packages: List[PackageId] = []                   # a section without its package is kept but does nothing
     vpn: Vpn = Vpn()
     qos: Qos = Qos()
+    devices: Devices = Devices()
     ids: Ids = Ids()
     portal: Portal = Portal()
     services: Services = Services()
@@ -1048,6 +1122,18 @@ class Config(M):
             need([x.interface], ifs, x.id)
         for p in dns.policies:
             need(p.blocklists, lists, f"DNS policy {p.id}")
+        dev = v["devices"]
+        people = ids(dev.people, "person"); ids(dev.known, "device")
+        for d in dev.known:
+            need([d.person] if d.person else [], people, f"device {d.id}")
+        owned = [x for d in dev.known for x in d.macs + d.addresses]
+        if len(owned) != len(set(owned)):
+            raise ValueError("a MAC or address belongs to two devices")
+        groups = [g.policy for g in dev.group_limits]
+        if len(groups) != len(set(groups)):
+            raise ValueError("a group has two sets of limits")
+        need(groups + dev.unrecorded_policies, pols, "devices")
+        need(dev.approval_interfaces, {i.id for i in v["interfaces"] if i.role in ("lan", "opt")}, "devices.approval_interfaces")
         if "default" not in pols:
             raise ValueError('a DNS policy with id "default" is required')
         if ha.enabled:
