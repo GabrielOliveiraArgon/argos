@@ -29,7 +29,10 @@ Complements ARCHITECTURE.md and wins where they differ. Only the integrator edit
 - The model refuses two fixed interfaces on overlapping networks. A WAN by DHCP or PPPoE learns its network only when it connects:
   network puts a text in `status()["warnings"]` when what it received overlaps a LAN, opt or VPN network.
 - dhcp's run() starts and stops argos-dnsmasq from `ctx.state["ha_role"]`, which ha always writes ("standalone" included). Missing: do not start.
-- A WAN with an IPv4 virtual address uses SNAT to it, not masquerade. VRRP packets travel only on LAN and SYNC.
+- A WAN with an IPv4 virtual address uses SNAT to it, not masquerade. There is one VRRP instance, on the first LAN with a
+  virtual address, and its vrid is the one that counts; nothing on SYNC or the WANs. For connections to survive a failover, traffic arriving
+  from a WAN without a rule is dropped, never rejected.
+- `/run/argos` exists before argos-keepalived and survives a restart of the daemon.
 - ha: `argos.sync.join(address, code, port=8443) -> (revision, Config, node)`; the caller runs `engine.set_node(node)` before
   apply. Error `SyncError` (codes include "version"); `argos.sync.writable(ctx) -> (bool, reason)`;
   `GET /ha/pair` with an HMAC of the code. argos-conntrackd starts before argos-keepalived; /run/argos survives restarts.
