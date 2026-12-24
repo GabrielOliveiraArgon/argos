@@ -40,22 +40,24 @@ export function loginPage(root, done) {
 }
 
 // ---------- wizard ----------
+const UF = "AC AL AM AP BA CE DF ES GO MA MG MS MT PA PB PE PI PR RJ RN RO RR RS SC SE SP TO".split(" ");
 const split = (cidr) => { const [ip, p] = cidr.split("/"); return [ip.split(".").map(Number), p]; };
 /** The address `n` places after `cidr`, same prefix. */
 const next = (cidr, n) => { const [o, p] = split(cidr); return `${o[0]}.${o[1]}.${o[2]}.${(o[3] + n) % 256}/${p}`; };
 const host = (cidr, n) => { const [o] = split(cidr); return `${o[0]}.${o[1]}.${o[2]}.${n}`; };
 
 function wizard(root, done) {
-  const a = { token: "", username: "", password: "", site_name: "", second: false, ha: true, lan_ip: "192.168.0.1/24", dhcp: false, wans: 2 };
+  const a = { token: "", username: "", password: "", site_name: "", second: false, state: "", filter: "deny", exempt: [], ha: true, lan_ip: "192.168.0.1/24", dhcp: false, wans: 2 };
   let devices = [], step = 0;
   const devOpts = () => devices.map((d) => [d.device, `${d.device} (${d.mac}) ${d.up ? "com cabo" : "sem cabo"}${d.addresses.length ? `, ${d.addresses[0]}` : ""}`]);
   const distinct = (keys) => (v, out) => { const others = keys.map((k) => out[k]).filter(Boolean); return others.includes(v) ? "Esta porta já foi escolhida para outra função." : null; };
   const wan = (n) => [
     { k: `w${n}_dev`, label: `Porta do link ${n}`, type: "select", opts: devOpts(), req: true, check: distinct(["lan_dev", "sync_dev", ...(n > 1 ? ["w1_dev"] : [])]) },
     { k: `w${n}_name`, label: "Nome do link", ph: "Ex.: Fibra da operadora", len: 60 },
-    { k: `w${n}_mode`, label: "Como recebe o IP", type: "seg", opts: [["dhcp", "Automático"], ["static", "IP fixo"], ["keep", "Manter o atual"]] },
+    { k: `w${n}_mode`, label: "Como recebe o IP", type: "seg", opts: [["dhcp", "Automático"], ["static", "IP fixo"], ["pppoe", "PPPoE"], ["keep", "Manter o atual"]] },
     { k: `w${n}_addr`, label: "IP fixo deste firewall", ph: "203.0.113.2/29", req: true, check: V.cidr, if: (v) => v[`w${n}_mode`] === "static" },
-    { k: `w${n}_gw`, label: "Gateway da operadora", ph: "203.0.113.1", req: true, check: V.ip, if: (v) => v[`w${n}_mode`] !== "dhcp" },
+    { k: `w${n}_gw`, label: "Gateway da operadora", ph: "203.0.113.1", req: true, check: V.ip, if: (v) => ["static", "keep"].includes(v[`w${n}_mode`]) },
+    { k: `w${n}_user`, label: "Usuário PPPoE", req: true, auto: "off", if: (v) => v[`w${n}_mode`] === "pppoe" }, { k: `w${n}_pass`, label: "Senha PPPoE", type: "password", req: true, auto: "off", if: (v) => v[`w${n}_mode`] === "pppoe" },
     { k: `w${n}_mon`, label: "IP usado para testar o link", req: true, check: V.ip, help: "O ARGOS envia um ping por este link para saber se ele está funcionando." },
   ];
   const STEPS = [
@@ -68,6 +70,7 @@ function wizard(root, done) {
       async leave() { devices = await api("system/devices", undefined, { headers: { "X-Argos-Token": a.token } }); devices.forEach((d, i) => { a[["w1_dev", "w2_dev", "lan_dev", "sync_dev"][i]] ??= d.device; }); } },
     { title: "O cartório e a rede interna", text: "Estes dados mudam de um cartório para outro.", skip: () => a.second, fields: () => [
       { k: "site_name", label: "Nome do cartório", req: true, len: 80, ph: "Ex.: 1º Ofício de Notas" },
+      { k: "state", label: "Estado", type: "select", opts: [["", "Escolha"], ...UF.map((u) => [u, u])], req: true, help: "Libera os sites das centrais do estado." },
       { k: "lan_dev", label: "Porta da rede interna (LAN)", type: "select", opts: devOpts(), req: true },
       { k: "lan_ip", label: "IP que os computadores usam como gateway", req: true, check: V.cidr, help: "Com o prefixo da rede. Ex.: 192.168.0.1/24." },
       { k: "dhcp", label: "Distribuir IPs automaticamente (DHCP)", type: "switch", help: "Deixe desligado se outro equipamento já faz isso." },
@@ -76,6 +79,9 @@ function wizard(root, done) {
     { title: "Links de internet", text: "O link 1 é o principal. O link 2 assume quando ele cai.", skip: () => a.second, fields: () => [
       { k: "wans", label: "Quantos links", type: "seg", opts: [[1, "Um"], [2, "Dois"]] },
       ...wan(1), ...wan(2).map((f) => ({ ...f, if: (v) => v.wans === 2 && (!f.if || f.if(v)) }))], init: () => { a.w1_mode ??= "dhcp"; a.w2_mode ??= "dhcp"; a.w1_mon ??= "1.1.1.1"; a.w2_mon ??= "9.9.9.9"; } },
+    { title: "Sites", text: "O perfil de cartório já libera governo, Justiça, centrais dos cartórios e certificado digital.", skip: () => a.second, fields: () => [
+      { k: "filter", label: "Navegação dos computadores", type: "seg", opts: [["deny", "Bloquear tudo, menos o liberado"], ["allow", "Liberar tudo, menos o bloqueado"]], help: "O primeiro modo é o mais seguro. Dá para liberar outros sites depois, no painel." },
+      { k: "exempt", label: "Computadores sem filtro (opcional)", type: "list", rows: 2, check: V.ip4, ph: "192.168.0.10", help: "Por exemplo, o servidor. Um IP por linha." }] },
     { title: "Dois firewalls", text: "Com dois firewalls, um assume o lugar do outro sem trocar o gateway dos computadores.", skip: () => a.second, fields: () => [
       { k: "ha", label: "Usar alta disponibilidade", type: "switch" },
       { k: "sync_dev", label: "Porta de sincronização (SYNC)", type: "select", opts: devOpts(), req: true, if: (v) => v.ha, help: "Ligue um cabo direto entre os dois firewalls.", check: (v) => ([a.lan_dev, a.w1_dev, a.wans === 2 && a.w2_dev].includes(v) ? "Esta porta já foi escolhida para outra função." : null) },
@@ -92,9 +98,9 @@ function wizard(root, done) {
   ];
   const answers = () => {
     if (a.second) return { node: "b", lan: { device: a.lan_dev }, sync: { device: a.sync_dev }, pair: { address: a.peer, token: a.code } };
-    const w = (n) => ({ device: a[`w${n}_dev`], mode: a[`w${n}_mode`], name: a[`w${n}_name`] || `Link ${n}`, monitor: a[`w${n}_mon`], ...(a[`w${n}_mode`] === "static" ? { address: a[`w${n}_addr`] } : {}), ...(a[`w${n}_mode`] !== "dhcp" ? { gateway: a[`w${n}_gw`] } : {}) });
+    const w = (n) => ({ device: a[`w${n}_dev`], mode: a[`w${n}_mode`], name: a[`w${n}_name`] || `Link ${n}`, monitor: a[`w${n}_mon`], ...(a[`w${n}_mode`] === "static" ? { address: a[`w${n}_addr`] } : {}), ...(["static", "keep"].includes(a[`w${n}_mode`]) ? { gateway: a[`w${n}_gw`] } : {}), ...(a[`w${n}_mode`] === "pppoe" ? { pppoe_user: a[`w${n}_user`], pppoe_password: a[`w${n}_pass`] } : {}) });
     const wans = a.wans === 2 ? [w(1), w(2)] : [w(1)];
-    return { site_name: a.site_name, node: "a", lan: { device: a.lan_dev, address: a.ha ? a.node_a : a.lan_ip }, wans,
+    return { site_name: a.site_name, node: "a", state: a.state, filter: { mode: a.filter, exempt: a.exempt }, lan: { device: a.lan_dev, address: a.ha ? a.node_a : a.lan_ip }, wans,
       sync: a.ha ? { device: a.sync_dev, address: "172.31.255.1/30" } : null,
       dhcp: { enabled: a.dhcp, start: a.dhcp_start || host(a.lan_ip, 100), end: a.dhcp_end || host(a.lan_ip, 200) },
       ha: a.ha ? { enabled: true, lan_vip: a.lan_ip, peer_lan: a.node_b, peer_sync: "172.31.255.2/30", wans: wans.map((_, i) => ({ vip: a[`vip${i + 1}`] || null, peer_address: a[`peer${i + 1}`] || null })) } : null };
@@ -103,8 +109,8 @@ function wizard(root, done) {
   const summary = () => {
     if (a.second) return [["Função", "Segundo firewall do par"], ["LAN", a.lan_dev], ["SYNC", a.sync_dev], ["Primeiro firewall", a.peer]];
     const x = answers();
-    return [["Cartório", x.site_name], ["Gateway da rede", a.lan_ip], ["Este firewall", `${x.lan.address} em ${x.lan.device}`], a.ha && ["Segundo firewall", x.ha.peer_lan], a.ha && ["Sincronização", x.sync.device],
-      ...x.wans.map((w, i) => [`Link ${i + 1}`, `${w.name}, ${w.device}, ${w.mode === "dhcp" ? "IP automático" : w.mode === "keep" ? "IP atual mantido" : w.address}`]), ["DHCP", x.dhcp.enabled ? `${x.dhcp.start} a ${x.dhcp.end}` : "desligado"], ["Administrador", a.username]];
+    return [["Cartório", `${x.site_name}, ${x.state}`], ["Gateway da rede", a.lan_ip], ["Este firewall", `${x.lan.address} em ${x.lan.device}`], a.ha && ["Segundo firewall", x.ha.peer_lan], a.ha && ["Sincronização", x.sync.device],
+      ...x.wans.map((w, i) => [`Link ${i + 1}`, `${w.name}, ${w.device}, ${w.mode === "dhcp" ? "IP automático" : w.mode === "pppoe" ? "PPPoE" : w.mode === "keep" ? "IP atual mantido" : w.address}`]), ["Sites", (a.filter === "deny" ? "só o que está liberado" : "tudo, menos o bloqueado") + (a.exempt.length ? `, sem filtro em ${a.exempt.join(", ")}` : "")], ["DHCP", x.dhcp.enabled ? `${x.dhcp.start} a ${x.dhcp.end}` : "desligado"], ["Administrador", a.username]];
   };
   const box = h("div.wiz");
   const draw = () => {

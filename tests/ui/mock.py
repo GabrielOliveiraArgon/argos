@@ -59,10 +59,13 @@ def demo():
             "one_to_one": [{"id": "srv", "interface": "wan1", "external": "203.0.113.5", "internal": "192.168.0.10", "description": "Servidor de sistemas"}]},
         "dns": {
             "blocklists": [
-                {"id": "ameacas", "name": "Golpes e vírus", "url": "https://listas.example.org/ameacas.txt"},
+                {"id": "ameacas", "name": "Golpes e vírus", "beats_allowed": True, "url": "https://listas.example.org/ameacas.txt"},
                 {"id": "anuncios", "name": "Anúncios e rastreadores", "url": "https://listas.example.org/anuncios.txt"}],
+            "danger_domains": ["golpe.example.net"],
             "policies": [
                 {"id": "default", "name": "Todos", "blocklists": ["ameacas", "anuncios"], "blocked_domains": ["apostas.example", "jogos.example.com", "torrent.example.net"], "allowed_domains": ["tj.example.org", "gov.br", "jus.br", "e-notariado.org.br", "censec.org.br"], "blocked_services": ["tiktok"], "safe_search": True},
+                {"id": "servidores", "name": "Servidores", "clients": ["192.168.0.10"], "filtering": False},
+                {"id": "recepcao", "name": "Recepção", "clients": ["192.168.0.64/27"], "default_action": "deny", "blocklists": ["ameacas"], "allowed_domains": ["gov.br", "jus.br", "org.br"]},
                 {"id": "diretoria", "name": "Diretoria", "clients": ["192.168.0.20", "192.168.0.21"], "blocklists": ["ameacas"]}],
             "records": [{"id": "srv", "name": "servidor.lan", "value": "192.168.0.10"}, {"id": "arq", "name": "arquivos.lan", "type": "CNAME", "value": "servidor.lan"}]},
         "dhcp": [{"id": "lan", "interface": "lan", "range_start": "192.168.0.100", "range_end": "192.168.0.200", "reservations": [

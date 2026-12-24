@@ -15,7 +15,7 @@ export async function loadConfig() {
 }
 export function setStatus(s) { S.status = s; S.statusError = null; if (s.time) S.skew = s.time - Date.now() / 1000; emit("status", s); }
 
-/** A new rule may name only what it matches; the screens read every list the model has. */
+/** A new item may name only what it sets; the screens read every list the model has. */
 const complete = (r) => { r.interfaces ??= []; r.out_interfaces ??= []; for (const k of ["source", "destination"]) r[k] = { addresses: [], address_aliases: [], ports: [], port_aliases: [], invert: false, ...r[k] }; };
 /** Change the draft. Throws ApiError with the server's reasons and keeps the old draft when invalid. */
 let queue = Promise.resolve();
@@ -23,7 +23,7 @@ export function edit(change) {
   const run = queue.then(async () => {
     if (!canEdit()) throw new ApiError(S.pending ? "Confirme ou desfaça a alteração em teste antes de editar." : S.reason || "Seu usuário só pode consultar.");
     const next = structuredClone(S.draft);
-    change(next); next.firewall.rules.forEach(complete);
+    change(next); next.firewall.rules.forEach(complete); for (const p of next.dns.policies) for (const k of ["clients", "blocklists", "blocked_domains", "allowed_domains", "blocked_services", "allowed_addresses"]) p[k] ??= [];
     const r = await api("config/validate", { config: next });
     if (!r.ok) throw new ApiError("Esta alteração não é válida.", { errors: r.errors });
     S.draft = next; emit("draft");
@@ -47,7 +47,7 @@ export const dropItem = (list, id) => { const i = list.findIndex((x) => x.id ===
 const ROLE = { lan: "Rede interna", wan: "Internet", sync: "Sincronização", opt: "Rede extra", vpn: "VPN" };
 export const roleName = (r) => ROLE[r];
 /** The declared interfaces plus one per VPN whose package is installed, as Config.all_interfaces() does. */
-export const allIfs = (c = S.draft) => [...c.interfaces, ...[["wireguard", c.vpn?.wireguard], ["openvpn", c.vpn?.openvpn], ["ipsec", c.vpn?.ipsec]]
+export const allIfs = (c = S.draft) => [...c.interfaces, ...[["wireguard", c.vpn?.wireguard], ["openvpn", c.vpn?.openvpn], ["openvpn", c.vpn?.openvpn_links || []], ["ipsec", c.vpn?.ipsec]]
   .flatMap(([pkg, list]) => (c.packages?.includes(pkg) ? list : []).map((t) => ({ id: `vpn_${t.id}`, role: "vpn", enabled: t.enabled, description: t.description || `VPN ${t.id}`, addresses: {} })))];
 export const ifName = (id, c = S.draft) => { const i = allIfs(c).find((x) => x.id === id); return i ? i.description || i.id.toUpperCase() : id; };
 export const gwName = (id, c = S.draft) => { const g = c.gateways.find((x) => x.id === id); return g ? g.description || g.id : id; };
@@ -59,7 +59,7 @@ const LISTS = [
   ["firewall.outbound", "NAT de saída", (x) => x.description || x.id], ["dns.blocklists", "Lista de bloqueio", (x) => x.name], ["dns.policies", "Política de sites", (x) => x.name],
   ["dns.records", "Nome local", (x) => x.name], ["dhcp", "Faixa DHCP", (x) => `${x.range_start} a ${x.range_end}`], ["ha.virtual_ips", "IP virtual", (x) => x.address], ["system.users", "Usuário", (x) => x.username],
   ["firewall.one_to_one", "NAT um para um", (x) => x.description || x.external], ["dns.forward_zones", "Domínio encaminhado", (x) => x.domain],
-  ["vpn.wireguard", "VPN WireGuard", (x) => x.description || x.id], ["vpn.openvpn", "VPN OpenVPN", (x) => x.description || x.id], ["vpn.ipsec", "VPN IPsec", (x) => x.description || x.id],
+  ["vpn.wireguard", "VPN WireGuard", (x) => x.description || x.id], ["vpn.openvpn", "VPN OpenVPN", (x) => x.description || x.id], ["vpn.openvpn_links", "Conexão OpenVPN", (x) => x.description || x.id], ["vpn.ipsec", "VPN IPsec", (x) => x.description || x.id],
   ["qos.classes", "Classe de banda", (x) => x.description || x.id], ["qos.limits", "Limite de banda", (x) => x.description || x.clients.join(", ")],
   ["services.ddns", "DNS dinâmico", (x) => x.hostname], ["services.load_balancers", "Balanceador", (x) => x.description || x.id],
 ];
