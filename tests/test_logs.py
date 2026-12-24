@@ -79,6 +79,8 @@ def test_ulogd_trouble_is_a_warning_not_an_error(tmp_path, monkeypatch):
     monkeypatch.setattr(logs.subprocess, "run", lambda a, **k: calls.append(a))
     m.apply(Config(), "a", [str(logs.CONF)])
     assert calls[1][1] == "restart" and m.status()["warnings"] == []
+    m.unload()
+    assert calls[2] == ["systemctl", "stop", logs.UNIT]
 
 
 def test_metrics(tmp_path):

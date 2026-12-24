@@ -170,6 +170,10 @@ class Logs:
             print(f"argos logs: {e!r}", file=sys.stderr)
             self._warnings = ["O registro do firewall não iniciou (argos-ulogd). As regras continuam valendo."]
 
+    def unload(self) -> None:
+        """Undo apply() when a first installation fails half way."""
+        subprocess.run(["systemctl", "stop", UNIT], timeout=30)
+
     def status(self) -> Dict[str, Any]:
         r = self._reader
         return {"fw_lines": r.lines if r else 0, "fw_lost": r.lost if r else 0, "warnings": self._warnings}

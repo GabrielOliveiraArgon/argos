@@ -142,6 +142,22 @@ before=$(rows); client "python3 /root/send.py 1000 1000" >/dev/null; sleep 2
 ok "log goes on after ulogd restarts" $(($(rows) - before)) -eq 1000
 ok "metrics sampled" "$(sql 'SELECT count(DISTINCT name) FROM metric')" -ge 9
 
+echo "== new device on the LAN"
+fw1 'systemctl stop argos-test; python3 -' <<'E'           # the learning hour goes by
+import sqlite3
+db = sqlite3.connect("/var/lib/argos/argos.db")
+print("known devices:", db.execute("SELECT mac, address, interface FROM devices").fetchall())
+db.execute("UPDATE devices SET first_seen = first_seen - 7200")
+db.commit()
+E
+fw1 'systemctl start argos-test'
+client 'sysctl -qw net.ipv4.conf.all.arp_ignore=1 net.ipv4.conf.all.arp_announce=2 net.ipv4.conf.all.rp_filter=0
+  ip link add link lan0 name mv0 address 52:54:00:aa:bb:cc type macvlan mode bridge
+  ip addr add 192.168.50.77/24 dev mv0; ip link set mv0 up; ping -q -c 12 -I mv0 192.168.50.2 >/dev/null'
+sleep 3
+ok "one alert, for the new device only" "$(sql "SELECT group_concat(message, '|') FROM events WHERE source='rede'")" = \
+  "Dispositivo novo na rede lan: 192.168.50.77, MAC 52:54:00:aa:bb:cc (endereço MAC aleatório)"
+
 echo "== power cut"
 fw1 'systemctl stop argos-test'
 before=$(rows)
