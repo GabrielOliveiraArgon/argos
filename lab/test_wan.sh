@@ -13,14 +13,8 @@ check() { if [ "$2" = 0 ]; then echo "PASS $1"; else echo "FAIL $1"; failed=1; f
 finish() { [ -n "${KEEP:-}" ] || lab down "$LAB"; exit $failed; }
 trap 'failed=1; finish' INT TERM
 lab up "$LAB" fw1 client isp || { failed=1; finish; }
-# Not in the base image: ppp and ifupdown here, a PPPoE server on the provider's side, and
-# Debian's normal kernel (the cloud one has no PPPoE). Needs internet, about three minutes.
-prepare() { lab ssh "$LAB" "$1" "dpkg -s ${*:2} >/dev/null 2>&1 && modprobe pppoe 2>/dev/null && exit 0
-  ip route replace default via 10.0.2.2 dev mgmt0; rm -f /etc/resolv.conf; echo nameserver 10.0.2.3 > /etc/resolv.conf
-  export DEBIAN_FRONTEND=noninteractive; { apt-get update -q && apt-get install -yq --no-install-recommends linux-image-amd64 ${*:2}; } >/root/apt.log 2>&1 || { tail -5 /root/apt.log; exit 1; }
-  rm -f /boot/vmlinuz-*cloud* /boot/initrd.img-*cloud*; update-grub >/dev/null 2>&1; ip route del default via 10.0.2.2 dev mgmt0; systemd-run -q --on-active=1 reboot"; }
-prepare fw1 ppp ifupdown & prepare isp ppp pppoe & wait; sleep 12
-lab up "$LAB" fw1 client isp >/dev/null
+# Only downloaded in the base image: once installed, cloud-init would configure the network through it.
+fw 'DEBIAN_FRONTEND=noninteractive apt-get install -yq --no-download ifupdown >/root/apt.log 2>&1 || { tail -5 /root/apt.log; exit 1; }'
 fw 'modprobe pppoe && command -v pppd ifup >/dev/null' && lab ssh "$LAB" isp 'modprobe pppoe && command -v pppoe-server >/dev/null'; check "ppp, pppoe and ifupdown available in the VMs" $?
 fw "mkdir -p /opt/argos-test"
 for l in wan0 wan1; do lab link "$LAB" fw1 $l on; done
