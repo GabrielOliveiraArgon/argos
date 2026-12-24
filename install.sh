@@ -48,7 +48,7 @@ uninstall() {
         case $(readlink /etc/resolv.conf) in */systemd/resolve/*) systemctl enable --now systemd-resolved >/dev/null 2>&1 ;; esac
     fi
     # What the network module took over goes back to Debian at the next boot.
-    rm -f /etc/systemd/network/05-argos-* /etc/systemd/networkd.conf.d/argos.conf
+    rm -f /etc/systemd/network/05-argos-* /etc/systemd/networkd.conf.d/argos.conf /etc/apt/sources.list.d/argos-backports.list
     for u in "$UNITS"/ifup@*.service; do
         if [ "$(readlink "$u" || true)" = /dev/null ]; then rm -f "$u"; fi
     done

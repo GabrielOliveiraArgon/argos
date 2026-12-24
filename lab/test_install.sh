@@ -147,9 +147,10 @@ check "atualiza" job good "--source /root/push/argos.tar.gz"
 check "configuração e revisões intactas" test "$before" = "$(fw "$state")"
 check "guarda a versão anterior" fw "ls /opt/argos/releases; test \$(ls /opt/argos/releases | wc -l) = 2 && test -e /opt/argos/current/argos/__main__.py"
 check "regras continuam carregadas" fw "$rules | grep -q 'hook forward'"
+fw "echo '# teste' >/etc/apt/sources.list.d/argos-backports.list"
 check "remove" job gone "--uninstall --purge"
 check "o Debian volta a acertar a hora sozinho" fw "systemctl is-enabled chrony && systemctl is-active chrony"
-check "nada sobra" fw "nft list tables | grep argos && exit 1; for f in /opt/argos* /etc/argos /var/lib/argos /etc/systemd/system/argos* /etc/systemd/network/05-argos-*; do test ! -e \$f || { ls -d \$f; exit 1; }; done"
+check "nada sobra" fw "nft list tables | grep argos && exit 1; for f in /opt/argos* /etc/argos /var/lib/argos /etc/systemd/system/argos* /etc/systemd/network/05-argos-* /etc/apt/sources.list.d/argos*; do test ! -e \$f || { ls -d \$f; exit 1; }; done"
 
 echo "$FAILS falha(s)"
 [ "$FAILS" = 0 ]
