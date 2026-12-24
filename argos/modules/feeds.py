@@ -190,7 +190,10 @@ def elements(alias_id: str, found: Dict[int, List[Range]], complete: bool) -> st
 # ---------- nftables ----------
 def nft(*args: str, text: str = "") -> subprocess.CompletedProcess:
     # nft needs about 1.5 MB per 1000 ranges. If memory runs out it must be the one to go, not the DNS or the daemon.
-    return subprocess.run(["choom", "-n", "1000", "--", "nft", *args], input=text, capture_output=True, text=True, timeout=120)
+    try:
+        return subprocess.run(["choom", "-n", "1000", "--", "nft", *args], input=text, capture_output=True, text=True, timeout=120)
+    except subprocess.TimeoutExpired:
+        raise RuntimeError("o nftables demorou demais, talvez por falta de memória no servidor")
 
 
 def set_types(alias_id: str) -> Dict[str, str]:

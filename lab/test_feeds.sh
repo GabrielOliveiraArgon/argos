@@ -15,6 +15,7 @@ trap finish EXIT
 is() { if [[ "$3" == $2 ]]; then echo "PASS  $1${4:+ ($4)}"; else echo "FAIL  $1 -- got: ${3:0:300}"; FAILED=1; fi; }     # name, glob, actual
 
 # 100 000 ranges take about 150 MB of nft for a moment, besides the old and the new set in the kernel: 512 MB is not enough.
+lab down "$LAB"                                      # a VM left by an interrupted run would keep its old memory
 ARGOS_LAB_MEM=1024 lab up "$LAB" fw1 && lab up "$LAB" client isp || exit 2
 
 cat >"$TMP/lists.py" <<'E'
@@ -100,6 +101,8 @@ A=http://10.10.1.1:8000/a.txt B=http://10.10.1.1:8000/b.txt
 rules() { on fw1 "python3 /root/t/rules.py $1" 2>&1; }
 reach() { on client "ping -c3 -i0.2 -W1 198.51.100.$1 >/dev/null 2>&1 && echo open || echo blocked"; }
 
+is "fw1 has the memory asked for" yes "$(on fw1 "free -m | awk '/^Mem/{print (\$2 > 900 ? \"yes\" : \$2)}'")"
+
 # ---------- "all but this list" before and after the first download ----------
 is "the rules load without a list" loaded "$(rules allbut)"
 is "all but the list: cuts nothing while there is no list" "open open" "$(reach 1) $(reach 66)"
@@ -130,7 +133,7 @@ is "never a moment without the block" "*, 0 received,*" "$(cat "$TMP/ping.out")"
 
 # ---------- without memory ----------
 r=$(on fw1 "systemd-run -q --pipe --wait -p MemoryMax=130M -p MemorySwapMax=0 -p OOMPolicy=continue python3 /root/t/drive.py url $B" 2>&1)
-is "too little memory: only nft dies, and the reason is said" "apply: lista x: faltou mem*" "$r"
+is "too little memory: only nft dies, and the reason is said" "apply: lista x: @(faltou|o nftables demorou)*" "$r" "$r"
 is "the list in use stays whole" "100001 yes no" "$(count) $(has 1.0.0.1) $(has 5.0.0.1)"
 
 # ---------- without internet ----------
