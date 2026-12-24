@@ -546,7 +546,7 @@ def create_app(engine: Engine, ctx: Context, *, metrics, wizard, setup_cli, sync
             data = seal({"revision": rev, "ts": time.time(), "config": cfg.document()}, x.passphrase)
         except ValueError as e:
             raise ApplyError([{"path": "passphrase", "message": str(e)}])
-        store.event("info", "config", f"{who(request)} baixou um backup da revisão {rev}")
+        store.event("info", "audit", f"{who(request)} baixou um backup da revisão {rev}")
         name = time.strftime(f"argos-r{rev}-%Y-%m-%d.argos")
         return Response(data, media_type="application/octet-stream",
                         headers={"Content-Disposition": f'attachment; filename="{name}"'})
@@ -562,7 +562,9 @@ def create_app(engine: Engine, ctx: Context, *, metrics, wizard, setup_cli, sync
             cfg = load_document(doc)
         except ValueError as e:
             raise ApplyError(explain(e))
-        return apply(request, cfg, "Restaura um backup", rev)
+        done = apply(request, cfg, "Restaura um backup", rev)
+        store.event("info", "audit", f"{who(request)} restaurou um backup, revisão {done['revision']}")
+        return done
 
     # ----- live state -----
     cache = {"at": -1e9, "value": {}}
@@ -710,7 +712,7 @@ def create_app(engine: Engine, ctx: Context, *, metrics, wizard, setup_cli, sync
     @app.post("/api/tools/capture")
     def tool_capture(x: CaptureIn, request: Request):
         device = device_of(x.interface)
-        store.event("info", "tools", f"{who(request)} capturou pacotes em {x.interface}")   # it can show private data
+        store.event("info", "audit", f"{who(request)} capturou pacotes em {x.interface}")   # it can show private data
         try:
             data = capture(device, x)
         except ValueError:
@@ -726,19 +728,23 @@ def create_app(engine: Engine, ctx: Context, *, metrics, wizard, setup_cli, sync
             raise HTTPException(422, "endereço ou nome inválido")
 
     @app.post("/api/tools/wol")
-    def tool_wol(x: WolIn):
+    def tool_wol(x: WolIn, request: Request):
         try:
             wake(device_of(x.interface), x.mac)
         except OSError as e:
             return {"ok": False, "output": f"não foi possível enviar: {e.strerror}"}
+        store.event("info", "audit", f"{who(request)} ligou pela rede o computador {x.mac}")
         return {"ok": True, "output": f"sinal enviado para {x.mac}"}
 
     @app.post("/api/tools/{name}")
-    def tool(name: Literal["ping", "traceroute", "dns", "connections"], x: ToolIn):
+    def tool(name: Literal["ping", "traceroute", "dns", "connections"], x: ToolIn, request: Request):
         try:
-            return TOOLS[name](x)
+            out = TOOLS[name](x)
         except ValueError:
             raise HTTPException(422, "endereço inválido" if name == "connections" else "endereço ou nome inválido")
+        if name == "connections":                    # it shows what somebody is accessing
+            store.event("info", "audit", f"{who(request)} consultou as conexões de {x.target}")
+        return out
 
     for part in (sync, *routers):                    # these bring their full paths
         app.include_router(part.router(engine, ctx))

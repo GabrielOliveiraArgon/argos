@@ -320,6 +320,24 @@ def test_explain_is_portuguese():
                    "system.ssh_port": "informe um número inteiro"}
 
 
+def test_account_changes_are_audited(tmp_path):
+    e = eng.Engine([], FakeStore(), tmp_path)
+
+    def said(*users):
+        e.store.log.clear()
+        e.apply(Config.parse_obj({"system": {"users": list(users)}}), "chefe", "", confirm=False)
+        e.tick()
+        assert not any(u["password_hash"] in str(e.store.log) for u in users)
+        return [m for _, source, m, data in e.store.log if source == "audit" and data["user"] == "chefe"]
+    admin, ver = USERS
+    assert said(admin) == ["Conta admin criada, perfil administrador"]
+    assert said(admin, {**ver, "site_reports": True}) == ["Conta ver criada, perfil consulta, com acesso aos relatórios por pessoa"]
+    assert said(admin, {**ver, "role": "admin", "password_hash": auth.hash_password(PW), "totp_secret": "GEZDGNBVGY3TQOJQ"}) == [
+        "Conta ver: perfil agora é administrador", "Conta ver: senha trocada", "Conta ver: código do autenticador ligado ou trocado",
+        "Conta ver: acesso aos relatórios por pessoa retirado"]
+    assert said(admin) == ["Conta ver removida"] and said(admin) == []
+
+
 @pytest.mark.parametrize("doc,want", [
     ({"services": {"auto_backup_passphrase": "curta"}}, "use ao menos 12 caracteres"),
     ({"services": {"auto_backup_passphrase": "x" * 129}}, "use no máximo 128 caracteres"),

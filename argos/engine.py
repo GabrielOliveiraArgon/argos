@@ -218,6 +218,25 @@ def _stamp(path: Path) -> Optional[Tuple[int, int, int]]:
     return s.st_ino, s.st_mtime_ns, s.st_size
 
 
+def account_changes(old: list, new: list) -> List[str]:
+    """What happened to the accounts, for the audit log. Never a secret, only that it changed."""
+    before, after = {u.username: u for u in old}, {u.username: u for u in new}
+    role = {"admin": "administrador", "viewer": "consulta"}
+    out = [f"Conta {n} removida" for n in before if n not in after]
+    for n, u in after.items():
+        b = before.get(n)
+        if not b:
+            out.append(f"Conta {n} criada, perfil {role[u.role]}" + (", com acesso aos relatórios por pessoa" if u.site_reports else ""))
+            continue
+        out += [f"Conta {n}: {text}" for changed, text in (
+            (b.role != u.role, f"perfil agora é {role[u.role]}"),
+            (b.password_hash != u.password_hash, "senha trocada"),
+            (b.totp_secret != u.totp_secret, "código do autenticador " + ("ligado ou trocado" if u.totp_secret else "desligado")),
+            (b.site_reports != u.site_reports, "acesso aos relatórios por pessoa " + ("liberado" if u.site_reports else "retirado")),
+        ) if changed]
+    return out
+
+
 class Engine:
     def __init__(self, modules: list, store: Any = None, root: Path = Path("/")):
         self.modules, self.store, self.root = modules, store, Path(root)
@@ -232,6 +251,7 @@ class Engine:
         node = self.etc / "node.json"
         self.node: str = json.loads(node.read_text())["node"] if node.exists() else "a"
         self._seen = self.current()[::2]
+        self._users = self.current()[1].system.users
 
     def _at(self, path) -> Path:
         return self.root / str(path).lstrip("/")
@@ -499,18 +519,22 @@ class Engine:
             if (rev, sha) == self._seen:
                 return
             self._seen = (rev, sha)
+            old, self._users = self._users, cfg.system.users
         got = self._read(self._config)
-        self.event("info", f"Revisão {rev} em vigor", got and {k: got[0][k] for k in ("user", "comment")})
+        by = got and {k: got[0][k] for k in ("user", "comment")}
+        self.event("info", f"Revisão {rev} em vigor", by)
+        for text in account_changes(old, cfg.system.users):
+            self.event("info", text, by, "audit")
         for cb in self._callbacks:
             try:
                 cb(rev, cfg, sha)
             except Exception:
                 log.exception("on_confirmed callback")
 
-    def event(self, level: str, message: str, data: Any = None) -> None:
+    def event(self, level: str, message: str, data: Any = None, source: str = "config") -> None:
         log.log({"info": 20, "warn": 30, "error": 40, "critical": 50}[level], "%s", message)
         if self.store:
             try:
-                self.store.event(level, "config", message, data)
+                self.store.event(level, source, message, data)
             except Exception:                        # logging must never decide the fate of an apply
                 log.exception("store.event")

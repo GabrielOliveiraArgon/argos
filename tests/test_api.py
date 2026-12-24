@@ -107,6 +107,11 @@ def use_modules(ready, *more):
     return ready.admin
 
 
+def audit(ready):
+    return [message for _, source, message, _ in ready.engine.store.log
+            if source == "audit" and not message.startswith("Conta ")]
+
+
 def routes(app):
     for r in app.routes:
         for m in getattr(r, "methods", None) or ():
@@ -224,7 +229,9 @@ def test_backup(ready):
     ready.engine.apply(config("outro", ha={"secret": "n" * 40}), "x", "", confirm=False)
     r = c.post("/api/backup/restore", json={"file": saved.text, "passphrase": "frase errada"})
     assert r.status_code == 422 and "senha incorreta" in r.json()["error"]["message"]
+    assert [m.split(" da ")[0] for m in audit(ready)] == ["admin baixou um backup"]          # refused ones did nothing
     assert c.post("/api/backup/restore", json={"file": saved.text, "passphrase": phrase}).json()["revision"] == 3
+    assert audit(ready)[-1] == "admin restaurou um backup, revisão 3"
     got = ready.engine.running_config()
     assert got.ha.secret == "n" * 40                  # the pairing in use stays
     assert got.copy(update={"ha": before.ha}) == before
@@ -418,6 +425,10 @@ def test_capture_port_and_wol(ready, monkeypatch):
     assert c.post("/api/tools/wol", json={"interface": "lan", "mac": "aa:bb:cc:dd:ee:ff"}).json()["ok"]
     assert c.post("/api/tools/wol", json={"interface": "lan", "mac": "aa:bb"}).status_code == 422
     assert woken == [("eth9", "aa:bb:cc:dd:ee:ff")]
+    monkeypatch.setitem(api.TOOLS, "connections", lambda x: {"ok": True})
+    c.post("/api/tools/connections", json={"target": "10.0.0.7"})
+    assert audit(ready)[-3:] == ["admin capturou pacotes em lan", "admin ligou pela rede o computador aa:bb:cc:dd:ee:ff",
+                                 "admin consultou as conexões de 10.0.0.7"]
 
 
 def test_module_router(ready):
