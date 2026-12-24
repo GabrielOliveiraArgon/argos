@@ -132,11 +132,14 @@ check "regras corrompidas: bloqueio total" fw "cd /etc/argos/rendered; cp -p arg
     ! /opt/argos/current/packaging/argos-firewall-load && test \$(cat /proc/sys/net/ipv4/ip_forward) = 0 && test \$($rules | grep -c 'policy drop') = 2; r=\$?
     cat /root/ok.nft >argos.nft; /opt/argos/current/packaging/argos-firewall-load; systemctl enable --now argos; exit \$r"
 check "um serviço acerta a hora" fw "systemctl is-active argos-chrony chrony; systemctl is-active -q argos-chrony || systemctl is-active -q chrony"
-check "bloqueio de aparelhos entra no boot, e com defeito não derruba o resto" fw "cd /etc/argos/rendered; test ! -e devices.nft || cp -p devices.nft /root/dev.nft
-    load=/opt/argos/current/packaging/argos-firewall-load; up() { test \$(cat /proc/sys/net/ipv4/ip_forward) = 1 && $rules | grep -q 'hook forward'; }
-    echo 'table inet argos_boot { }' >devices.nft; \$load && up && nft list table inet argos_boot; a=\$?
-    echo lixo >devices.nft; \$load && up; b=\$?
-    nft delete table inet argos_boot; if test -e /root/dev.nft; then cat /root/dev.nft >devices.nft; else rm devices.nft; fi; \$load; exit \$((a + b))"
+check "aparelhos bloqueados e portal entram no boot, e com defeito não derrubam o resto" fw "cd /etc/argos/rendered; load=/opt/argos/current/packaging/argos-firewall-load; bad=0
+    up() { test \$(cat /proc/sys/net/ipv4/ip_forward) = 1 && $rules | grep -q 'hook forward'; }
+    for p in devices portal; do
+        rm -f /root/part; test ! -e \$p.nft || cp -p \$p.nft /root/part
+        echo 'table inet argos_boot { }' >\$p.nft; \$load && up && nft delete table inet argos_boot || bad=1
+        echo lixo >\$p.nft; \$load && up || bad=1
+        if test -e /root/part; then cat /root/part >\$p.nft; else rm \$p.nft; fi
+    done; \$load; exit \$bad"
 
 fw "mkdir /root/bad && tar -xzf /root/push/argos.tar.gz -C /root/bad --strip-components=1 && echo 'broken = True' >/root/bad/argos/api.py"
 state='cd / && sha256sum etc/argos/config.json etc/argos/node.json etc/argos/tls.key var/lib/argos/revisions/*'

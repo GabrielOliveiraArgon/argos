@@ -106,7 +106,7 @@ fetch() { # source ref -> $RELEASES/.new, and VERSION
     [ -f "$tmp/argos/__main__.py" ] || die "Isto não parece ser o ARGOS: falta argos/__main__.py."
     rm -rf "$new"
     mkdir -p "$new"
-    for part in argos web packaging install.sh README.md; do
+    for part in argos web web_portal packaging install.sh README.md; do
         if [ -e "$tmp/$part" ]; then cp -r "$tmp/$part" "$new/"; fi
     done
     chown -R root:root "$new"
