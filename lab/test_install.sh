@@ -89,6 +89,7 @@ check "avisa que o endereço monitorado não responde (o laboratório não tem o
 lab ssh "$LABNAME" fw1 true >/dev/null 2>&1 && echo "note: the management port still answers"
 
 rules='nft list table inet argos'
+check "avisa que a memória é pouca (as máquinas do laboratório têm 512 MB)" fw "grep 'menos de 2 GB' /root/inst.log && systemctl show -P OOMPolicy argos | grep continue"
 check "regras carregadas" fw "$rules | grep -q 'hook forward'"
 check "pacotes que faltavam foram instalados" fw "dpkg -s traceroute ethtool"
 check "serviços do Debian não sobem sozinhos" fw "for u in nftables unbound keepalived conntrackd; do test \$(systemctl is-enabled \$u) = masked || exit 1; done"
