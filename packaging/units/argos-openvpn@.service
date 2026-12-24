@@ -1,0 +1,27 @@
+[Unit]
+Description=ARGOS: OpenVPN %i
+After=network.target argos-firewall.service
+ConditionPathExists=/etc/argos/rendered/vpn/%i.conf
+StartLimitIntervalSec=0
+
+[Service]
+Type=notify
+ExecStart=/usr/sbin/openvpn --suppress-timestamps --config /etc/argos/rendered/vpn/%i.conf
+Restart=always
+RestartSec=5
+TimeoutStartSec=20
+TimeoutStopSec=10
+# Root without its powers: dropping to another user would lose the socket mark at the first reconnection.
+CapabilityBoundingSet=CAP_NET_ADMIN CAP_NET_BIND_SERVICE
+NoNewPrivileges=yes
+DevicePolicy=closed
+DeviceAllow=/dev/net/tun rw
+ProtectSystem=strict
+ReadWritePaths=/run/argos/vpn
+ProtectHome=yes
+PrivateTmp=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX AF_NETLINK
+RestrictSUIDSGID=yes
+LockPersonality=yes

@@ -1,0 +1,379 @@
+{
+ "version": 1,
+ "name": "Cartório",
+ "allow": [
+  {
+   "id": "governo",
+   "name": "Governo e Justiça",
+   "level": "required",
+   "default": true,
+   "strict_only": false,
+   "note": "Inclui Receita, SIRC, ITI, Serpro, CNJ, tribunais e selo digital.",
+   "domains": {
+    "gov.br": "https://www.gov.br/pt-br",
+    "jus.br": "https://www.cnj.jus.br/corregedoriacnj/extrajudicial/"
+   }
+  },
+  {
+   "id": "registro_civil",
+   "name": "Registro civil (CRC, IdRC, ON-RCPN)",
+   "level": "required",
+   "default": true,
+   "strict_only": false,
+   "domains": {
+    "registrocivil.org.br": "https://arpensp.org.br/",
+    "onrcpn.org.br": "https://atos.cnj.jus.br/atos/detalhar/5243",
+    "arpenbrasil.org.br": "https://www.protestodetitulos.org.br/",
+    "proclamas.org.br": "https://arpensp.org.br/"
+   }
+  },
+  {
+   "id": "notas",
+   "name": "Notas (e-Notariado, CENSEC)",
+   "level": "required",
+   "default": true,
+   "strict_only": false,
+   "domains": {
+    "e-notariado.org.br": "https://atos.cnj.jus.br/atos/detalhar/5243",
+    "censec.org.br": "https://atos.cnj.jus.br/atos/detalhar/5243",
+    "notariado.org.br": "https://www.protestodetitulos.org.br/"
+   }
+  },
+  {
+   "id": "imoveis",
+   "name": "Registro de imóveis (ONR, RI Digital, CNIB, penhora)",
+   "level": "required",
+   "default": true,
+   "strict_only": false,
+   "domains": {
+    "onr.org.br": "https://atos.cnj.jus.br/atos/detalhar/5243",
+    "registrodeimoveis.org.br": "https://www.onr.org.br/",
+    "ridigital.org.br": "https://www.onr.org.br/",
+    "oficioeletronico.com.br": "https://www.onr.org.br/",
+    "penhoraonline.org.br": "https://www.onr.org.br/",
+    "indisponibilidade.org.br": "lista em uso em cartórios (revisada)",
+    "registradores.org.br": "https://oficioeletronico.com.br/",
+    "irib.org.br": "https://www.registrodeimoveis.org.br/"
+   }
+  },
+  {
+   "id": "rtdpj",
+   "name": "Títulos e documentos e pessoas jurídicas",
+   "level": "required",
+   "default": true,
+   "strict_only": false,
+   "domains": {
+    "rtdbrasil.org.br": "https://onrtdpj.org.br/",
+    "onrtdpj.org.br": "https://www.rtdbrasil.org.br/",
+    "irtdpjbrasil.org.br": "https://onrtdpj.org.br/"
+   }
+  },
+  {
+   "id": "protesto",
+   "name": "Protesto (CENPROT)",
+   "level": "required",
+   "default": true,
+   "strict_only": false,
+   "domains": {
+    "cenprotnacional.org.br": "https://www.protestodetitulos.org.br/",
+    "pesquisaprotesto.com.br": "https://www.protestodetitulos.org.br/",
+    "protestodetitulos.org.br": "https://www.protestodetitulos.org.br/"
+   }
+  },
+  {
+   "id": "serp",
+   "name": "SERP",
+   "level": "required",
+   "default": true,
+   "strict_only": false,
+   "domains": {
+    "registros.org.br": "https://www.registrodeimoveis.org.br/",
+    "onserp.org.br": "https://onrtdpj.org.br/"
+   }
+  },
+  {
+   "id": "sao_paulo",
+   "name": "Centrais e entidades de São Paulo",
+   "level": "depends",
+   "default": false,
+   "strict_only": false,
+   "states": [
+    "SP"
+   ],
+   "domains": {
+    "arpensp.org.br": "https://arpensp.org.br/",
+    "cdtsp.com.br": "https://cdtsp.rtdbrasil.org.br/",
+    "protestosp.com.br": "https://protestosp.com.br/",
+    "anoregsp.org.br": "https://www.anoregsp.org.br/",
+    "cartoriosp.com.br": "https://www.anoregsp.org.br/",
+    "cnbsp.org.br": "https://cnbsp.org.br/"
+   }
+  },
+  {
+   "id": "icp_brasil",
+   "name": "Certificação digital ICP-Brasil e listas de revogação",
+   "level": "required",
+   "default": true,
+   "strict_only": false,
+   "domains": {
+    "acsoluti.com.br": "http://acraiz.icpbrasil.gov.br/credenciadas/CertificadosAC-ICP-Brasil/ACcompactado.zip",
+    "validcertificadora.com.br": "http://acraiz.icpbrasil.gov.br/credenciadas/CertificadosAC-ICP-Brasil/ACcompactado.zip",
+    "outralcr.com.br": "http://acraiz.icpbrasil.gov.br/credenciadas/CertificadosAC-ICP-Brasil/ACcompactado.zip",
+    "certisign.com.br": "http://acraiz.icpbrasil.gov.br/credenciadas/CertificadosAC-ICP-Brasil/ACcompactado.zip",
+    "acsafeweb.com.br": "http://acraiz.icpbrasil.gov.br/credenciadas/CertificadosAC-ICP-Brasil/ACcompactado.zip",
+    "syngularid.com.br": "http://acraiz.icpbrasil.gov.br/credenciadas/CertificadosAC-ICP-Brasil/ACcompactado.zip",
+    "digitalsigncertificadora.com.br": "http://acraiz.icpbrasil.gov.br/credenciadas/CertificadosAC-ICP-Brasil/ACcompactado.zip",
+    "lcr.certificados.com.br": "http://acraiz.icpbrasil.gov.br/credenciadas/CertificadosAC-ICP-Brasil/ACcompactado.zip",
+    "certificadodigital.com.br": "http://acraiz.icpbrasil.gov.br/credenciadas/CertificadosAC-ICP-Brasil/ACcompactado.zip",
+    "acdigital.com.br": "http://acraiz.icpbrasil.gov.br/credenciadas/CertificadosAC-ICP-Brasil/ACcompactado.zip",
+    "soluti.com.br": "lista em uso em cartórios (revisada)",
+    "safeweb.com.br": "lista em uso em cartórios (revisada)",
+    "bry.com.br": "lista em uso em cartórios (revisada)",
+    "birdid.com.br": "https://birdid.com.br/",
+    "safeid.com.br": "https://safeid.com.br/",
+    "acbr.org.br": "lista em uso em cartórios (revisada)"
+   }
+  },
+  {
+   "id": "assinatura_web",
+   "name": "Assinatura no navegador (Web PKI)",
+   "level": "required",
+   "default": true,
+   "strict_only": false,
+   "domains": {
+    "webpkiplugin.com": "https://get.webpkiplugin.com/",
+    "lacunasoftware.com": "https://www.lacunasoftware.com/",
+    "r.pn.vg": "lista em uso em cartórios (revisada)"
+   }
+  },
+  {
+   "id": "certificados_web",
+   "name": "Verificação dos certificados de sites (OCSP e LCR)",
+   "level": "required",
+   "default": true,
+   "strict_only": false,
+   "domains": {
+    "lencr.org": "lista em uso em cartórios (revisada)",
+    "letsencrypt.org": "lista em uso em cartórios (revisada)",
+    "pki.goog": "lista em uso em cartórios (revisada)",
+    "globalsign.com": "lista em uso em cartórios (revisada)",
+    "amazontrust.com": "lista em uso em cartórios (revisada)",
+    "sectigo.com": "lista em uso em cartórios (revisada)",
+    "usertrust.com": "lista em uso em cartórios (revisada)",
+    "thawte.com": "lista em uso em cartórios (revisada)",
+    "digicert.com": "lista em uso em cartórios (revisada)"
+   }
+  },
+  {
+   "id": "correios",
+   "name": "Correios",
+   "level": "optional",
+   "default": true,
+   "strict_only": false,
+   "domains": {
+    "correios.com.br": "lista em uso em cartórios (revisada)"
+   }
+  },
+  {
+   "id": "apostila_exterior",
+   "name": "Consulta de documentos de Portugal",
+   "level": "optional",
+   "default": false,
+   "strict_only": false,
+   "domains": {
+    "eportugal.gov.pt": "lista em uso em cartórios (revisada)"
+   }
+  },
+  {
+   "id": "acesso_remoto",
+   "name": "Suporte remoto (AnyDesk e TeamViewer)",
+   "level": "optional",
+   "default": true,
+   "strict_only": false,
+   "domains": {
+    "anydesk.com": "https://support.anydesk.com/docs/firewall.md",
+    "teamviewer.com": "https://www.teamviewer.com/en/global/support/knowledge-base/teamviewer-classic/troubleshooting/ports-used-by-teamviewer/"
+   }
+  },
+  {
+   "id": "antivirus",
+   "name": "Antivírus",
+   "level": "optional",
+   "default": true,
+   "strict_only": false,
+   "domains": {
+    "eset.com": "lista em uso em cartórios (revisada)",
+    "nod32.com": "lista em uso em cartórios (revisada)",
+    "mcafee.com": "lista em uso em cartórios (revisada)",
+    "mcafeeasap.com": "lista em uso em cartórios (revisada)",
+    "bitdefender.com": "lista em uso em cartórios (revisada)",
+    "bitdefender.com.br": "lista em uso em cartórios (revisada)",
+    "bitdefender.net": "lista em uso em cartórios (revisada)",
+    "norton.com": "lista em uso em cartórios (revisada)",
+    "symantec.com": "lista em uso em cartórios (revisada)",
+    "trendmicro.com": "lista em uso em cartórios (revisada)",
+    "trendsecure.com": "lista em uso em cartórios (revisada)",
+    "kaspersky.com": "lista em uso em cartórios (revisada)",
+    "kaspersky.com.br": "lista em uso em cartórios (revisada)"
+   }
+  },
+  {
+   "id": "org_br",
+   "name": "Todo o .org.br",
+   "level": "optional",
+   "default": true,
+   "strict_only": true,
+   "domains": {
+    "org.br": "lista em uso em cartórios (revisada)"
+   }
+  },
+  {
+   "id": "windows",
+   "name": "Windows e Microsoft",
+   "level": "optional",
+   "default": true,
+   "strict_only": true,
+   "domains": {
+    "microsoft.com": "lista em uso em cartórios (revisada)",
+    "msftconnecttest.com": "lista em uso em cartórios (revisada)",
+    "msftncsi.com": "lista em uso em cartórios (revisada)",
+    "windows.com": "lista em uso em cartórios (revisada)",
+    "windows.net": "lista em uso em cartórios (revisada)",
+    "windowsupdate.com": "lista em uso em cartórios (revisada)"
+   }
+  },
+  {
+   "id": "google",
+   "name": "Google e Gmail",
+   "level": "optional",
+   "default": true,
+   "strict_only": true,
+   "domains": {
+    "google.com": "lista em uso em cartórios (revisada)",
+    "google.com.br": "lista em uso em cartórios (revisada)",
+    "gmail.com": "lista em uso em cartórios (revisada)",
+    "googleapis.com": "lista em uso em cartórios (revisada)",
+    "googleusercontent.com": "lista em uso em cartórios (revisada)",
+    "gstatic.com": "lista em uso em cartórios (revisada)",
+    "ggpht.com": "lista em uso em cartórios (revisada)",
+    "gvt1.com": "lista em uso em cartórios (revisada)",
+    "google-analytics.com": "lista em uso em cartórios (revisada)"
+   }
+  },
+  {
+   "id": "email",
+   "name": "E-mail UOL e Outlook",
+   "level": "optional",
+   "default": true,
+   "strict_only": true,
+   "domains": {
+    "uol.com.br": "lista em uso em cartórios (revisada)",
+    "imguol.com": "lista em uso em cartórios (revisada)",
+    "imguol.com.br": "lista em uso em cartórios (revisada)",
+    "webmail-seguro.com.br": "lista em uso em cartórios (revisada)",
+    "outlook.live.com": "lista em uso em cartórios (revisada)"
+   }
+  },
+  {
+   "id": "apoio_sites",
+   "name": "Serviços de apoio usados pelos sites",
+   "level": "optional",
+   "default": true,
+   "strict_only": true,
+   "domains": {
+    "amazonaws.com": "lista em uso em cartórios (revisada)",
+    "adobe.com": "lista em uso em cartórios (revisada)",
+    "jsdelivr.net": "lista em uso em cartórios (revisada)",
+    "code.jquery.com": "lista em uso em cartórios (revisada)",
+    "hcaptcha.com": "lista em uso em cartórios (revisada)",
+    "cdnjs.cloudflare.com": "https://ridigital.org.br/",
+    "challenges.cloudflare.com": "https://www.rtdbrasil.org.br/"
+   }
+  }
+ ],
+ "ports": [
+  {
+   "port": "5938",
+   "protocol": "tcp_udp",
+   "name": "TeamViewer",
+   "source": "https://www.teamviewer.com/en/global/support/knowledge-base/teamviewer-classic/troubleshooting/ports-used-by-teamviewer/",
+   "confirmed": true
+  },
+  {
+   "port": "6568",
+   "protocol": "tcp",
+   "name": "AnyDesk",
+   "source": "https://support.anydesk.com/docs/firewall.md",
+   "confirmed": true
+  },
+  {
+   "port": "3443",
+   "protocol": "tcp",
+   "name": "ReceitanetBX",
+   "source": "https://www.gov.br/receitafederal/pt-br/centrais-de-conteudo/download/receitanetbx/perguntas-e-respostas-receitanetbx",
+   "confirmed": true
+  },
+  {
+   "port": "3456",
+   "protocol": "tcp",
+   "name": "Receitanet (só relatos de fórum)",
+   "source": "https://forum.netgate.com/post/1045923",
+   "confirmed": false
+  },
+  {
+   "port": "8085",
+   "protocol": "tcp",
+   "name": "Liberada hoje, uso a confirmar",
+   "source": "lista em uso em cartórios (revisada)",
+   "confirmed": false
+  },
+  {
+   "port": "8443",
+   "protocol": "tcp",
+   "name": "Liberada hoje, uso a confirmar",
+   "source": "lista em uso em cartórios (revisada)",
+   "confirmed": false
+  }
+ ],
+ "block": {
+  "rules": [
+   {
+    "id": "sem_quic",
+    "action": "drop",
+    "protocol": "udp",
+    "destination": {
+     "ports": [
+      "443"
+     ]
+    },
+    "description": "Bloqueia QUIC, para o filtro não ser contornado"
+   }
+  ],
+  "dns": {
+   "force_dns": true,
+   "block_encrypted_dns": true
+  },
+  "blocklists": [
+   "anuncios",
+   "phishing"
+  ],
+  "suggested": {
+   "blocklists": [
+    "adulto",
+    "ameacas"
+   ],
+   "service_categories": [
+    "Apostas",
+    "Relacionamento",
+    "Jogos",
+    "Vídeo",
+    "Redes sociais"
+   ]
+  },
+  "keep_services": [
+   "whatsapp",
+   "anydesk",
+   "teamviewer"
+  ]
+ }
+}

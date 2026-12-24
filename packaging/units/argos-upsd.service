@@ -1,0 +1,14 @@
+[Unit]
+Description=ARGOS: estado do nobreak
+After=network.target
+ConditionPathExists=/etc/argos/rendered/nut/upsd.conf
+StartLimitIntervalSec=0
+
+[Service]
+Environment=NUT_CONFPATH=/etc/argos/rendered/nut
+ExecStart=/sbin/upsd -F
+Restart=always
+RestartSec=5
+ProtectSystem=full
+ProtectHome=yes
+PrivateTmp=yes
