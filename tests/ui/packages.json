@@ -1,0 +1,111 @@
+[
+ {
+  "id": "wireguard",
+  "name": "WireGuard",
+  "description": "VPN rápida para celular, notebook e ligação entre filiais.",
+  "memory_mb": 5
+ },
+ {
+  "id": "openvpn",
+  "name": "OpenVPN",
+  "description": "VPN compatível com equipamentos e servidores que já usam OpenVPN.",
+  "memory_mb": 15
+ },
+ {
+  "id": "ipsec",
+  "name": "IPsec",
+  "description": "Túnel IKEv2 com roteadores e firewalls de outras marcas.",
+  "memory_mb": 25
+ },
+ {
+  "id": "ids",
+  "name": "Detecção de intrusão",
+  "description": "Examina o tráfego em busca de ataques conhecidos e pode bloquear a origem.",
+  "memory_mb": 700,
+  "unavailable": "Indisponível no Debian 12: o Suricata desta versão do Debian não recebe mais correções de segurança."
+ },
+ {
+  "id": "qos",
+  "name": "Controle de banda",
+  "description": "Divide a velocidade dos links por tipo de tráfego e limita cada cliente.",
+  "memory_mb": 0
+ },
+ {
+  "id": "portal",
+  "name": "Portal de visitantes",
+  "description": "Página de aceite ou código para quem usa a rede de visitantes.",
+  "memory_mb": 40
+ },
+ {
+  "id": "haproxy",
+  "name": "Balanceador de entrada",
+  "description": "Distribui acessos vindos da internet entre servidores internos.",
+  "memory_mb": 40
+ },
+ {
+  "id": "mdns",
+  "name": "Descoberta entre redes",
+  "description": "Faz impressoras e TVs aparecerem em outra rede interna.",
+  "memory_mb": 5
+ },
+ {
+  "id": "snmp",
+  "name": "SNMP",
+  "description": "Leitura do estado do firewall por sistemas de monitoramento.",
+  "memory_mb": 15
+ },
+ {
+  "id": "acme",
+  "name": "Certificado do painel",
+  "description": "Certificado válido e renovado sozinho para o endereço do painel.",
+  "memory_mb": 0
+ },
+ {
+  "id": "lldp",
+  "name": "Vizinhos de rede",
+  "description": "Mostra em qual porta de qual switch cada placa está ligada.",
+  "memory_mb": 10
+ },
+ {
+  "id": "ups",
+  "name": "Nobreak",
+  "description": "Acompanha o nobreak e desliga o firewall com segurança quando a bateria acaba.",
+  "memory_mb": 10
+ },
+ {
+  "id": "upnp",
+  "name": "UPnP",
+  "description": "Deixa aparelhos das redes escolhidas abrirem portas para si mesmos.",
+  "memory_mb": 5
+ },
+ {
+  "id": "igmp",
+  "name": "IGMP",
+  "description": "Repassa transmissões multicast, como IPTV, do link para a rede interna.",
+  "memory_mb": 2
+ },
+ {
+  "id": "frr",
+  "name": "OSPF e BGP",
+  "description": "Troca rotas com outros roteadores.",
+  "memory_mb": 60
+ },
+ {
+  "id": "radius",
+  "name": "RADIUS",
+  "description": "Usuário e senha por pessoa no Wi-Fi e em switches.",
+  "memory_mb": 80
+ },
+ {
+  "id": "nrpe",
+  "name": "Nagios (NRPE)",
+  "description": "Verificações fixas do firewall para o servidor Nagios.",
+  "memory_mb": 5
+ },
+ {
+  "id": "node_exporter",
+  "name": "Prometheus",
+  "description": "Métricas do servidor para o Prometheus.",
+  "memory_mb": 20
+ }
+]

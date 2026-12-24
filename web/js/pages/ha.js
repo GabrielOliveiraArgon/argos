@@ -1,5 +1,5 @@
 // S08
-import { h, mount, head, table, tag, sheet, empty, panel, kv, btn, note, dialog, ask, busy, toast, eye, icon } from "../ui.js";
+import { h, mount, head, table, tag, sheet, empty, panel, kv, btn, note, dialog, ask, busy, toast, helm, icon } from "../ui.js";
 import { api } from "../api.js";
 import { S, on, edit, canEdit, newId, saveItem, ifName, ifOpts, loadConfig } from "../state.js";
 import { actions, addBtn, onOff } from "../crud.js";
@@ -36,7 +36,7 @@ export default function (root, ctx) {
     const s = S.status, ha = S.base.ha; if (!ha.enabled) return mount(pair); if (!s) return mount(pair, panel(null, h("p.muted", S.statusError?.message || "Consultando os dois firewalls…")));
     const me = s.node || "a", other = me === "a" ? "b" : "a", master = s.ha_role === "master" || s.ha_role === "standalone", ok = s.peer?.reachable, sync = ok && s.peer.in_sync;
     const active = ha.virtual_ips.filter((v) => v.enabled);
-    const node = (id, on, up, extra) => h("section.node" + (on ? ".master" : ""), { "aria-label": ha.nodes[id].name }, h("div.row.between", h("div.row", eye(!up ? "closed" : on ? "open" : "half"), h("h2", ha.nodes[id].name)), !up ? tag("Sem contato", "bad") : on ? tag("Principal", "good") : tag("Reserva", "info", "clock")),
+    const node = (id, on, up, extra) => h("section.node" + (on ? ".master" : ""), { "aria-label": ha.nodes[id].name }, h("div.row.between", h("div.row", helm(!up ? "bad" : on ? "" : "idle"), h("h2", ha.nodes[id].name)), !up ? tag("Sem contato", "bad") : on ? tag("Principal", "good") : tag("Reserva", "info", "clock")),
       kv([["Situação", !up ? "Não responde pela porta SYNC" : on ? "Atende a rede agora" : "Pronto para assumir"], ["Porta SYNC", ha.nodes[id].sync_address], ...extra]), on && active.length > 0 && h("div", h("p.small.muted", "IPs virtuais com ele"), h("div.chips", active.map((v) => h("span.tag", v.address.split("/")[0])))));
     mount(pair, h("div.pair", node(me, master, s.ha_role !== "fault", [["Revisão", S.revision]]), h("div.wire", h("strong." + (sync ? "good" : ok ? "warn" : "bad"), sync ? "Sincronizados" : ok ? "Sincronizando" : "Sem contato"),
       h("svg.line", { viewBox: "0 0 200 12", preserveAspectRatio: "none", "aria-hidden": "true" }, h("line" + (sync ? ".flow" : ""), { x1: 4, x2: 196, y1: 6, y2: 6, stroke: sync ? "var(--good)" : ok ? "var(--warn)" : "var(--bad)", "stroke-width": 3, "stroke-linecap": "round", "stroke-dasharray": sync ? null : "1 14" })),

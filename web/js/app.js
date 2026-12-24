@@ -1,4 +1,4 @@
-import { h, mount, icon, iconBtn, btn, eye, dialog, note, toast, tag, table, skeleton, failed, busy, ask, form } from "./ui.js";
+import { h, mount, icon, iconBtn, btn, helm, dialog, note, toast, tag, table, skeleton, failed, busy, ask, form } from "./ui.js";
 import { api } from "./api.js";
 import { S, on, emit, now, loadConfig, setStatus, discard, apply, confirm, rollback, changes, settled } from "./state.js";
 import { plural } from "./format.js";
@@ -7,15 +7,16 @@ import { loginPage } from "./pages/login.js";
 // One row per screen. A new screen is one row here and one file in pages/.
 const NAV = [
   ["", [["painel", "Painel", "home", "dashboard"]]],
-  ["Proteção", [["regras", "Regras", "shield", "rules"], ["nat", "Redirecionamentos", "swap", "nat"], ["grupos", "Grupos de IPs e portas", "tag", "aliases"], ["sites", "Sites e DNS", "globe", "dns"]]],
-  ["Rede", [["links", "Links de internet", "links", "links"], ["ha", "Alta disponibilidade", "pair", "ha"], ["rede", "Rede e DHCP", "net", "network"]]],
+  ["Proteção", [["regras", "Regras", "shield", "rules"], ["nat", "Redirecionamentos", "swap", "nat"], ["grupos", "Grupos de IPs e portas", "tag", "aliases"], ["sites", "Sites e DNS", "globe", "dns"], ["ids", "Detecção de invasões", "radar", "ids"]]],
+  ["Rede", [["aparelhos", "Aparelhos", "device", "devices"], ["links", "Links de internet", "links", "links"], ["ha", "Alta disponibilidade", "pair", "ha"], ["rede", "Rede e DHCP", "net", "network"], ["vpn", "VPN", "key", "vpn"], ["banda", "Controle de banda", "gauge", "qos"]]],
+  ["Recursos", [["portal", "Portal de visitantes", "wifi", "portal"], ["servicos", "Serviços", "bell", "services"], ["pacotes", "Pacotes", "box", "packages"]]],
   ["Acompanhamento", [["registros", "Registros", "list", "logs"], ["metricas", "Métricas", "chart", "metrics"], ["sistema", "Sistema", "gear", "system"]]],
 ];
 const PAGES = Object.fromEntries(NAV.flatMap(([, items]) => items.map(([id, label, , file]) => [id, { label, file }])));
 const root = document.getElementById("app");
 let page = null, main, bar, session = null;
 
-const brand = () => h("a.brand", { href: "#/painel" }, eye("open"), "ARGOS");
+const brand = () => h("a.brand", { href: "#/painel" }, helm(), "ARGOS");
 const roleTag = { master: ["Principal", "info"], backup: ["Reserva", ""], standalone: ["Sozinho", ""], fault: ["Com falha", "bad"] };
 
 function themeButton() {

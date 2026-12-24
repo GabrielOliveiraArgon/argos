@@ -1,0 +1,35 @@
+// Bandwidth: what goes first, and how much each one may use.
+import { h, mount, head, table, tag, sheet, empty, panel, note, iconBtn } from "../ui.js";
+import { S, edit, canEdit, ifName, ifOpts, newId, saveItem } from "../state.js";
+import { actions, addBtn, onOff, needs, tryEdit } from "../crud.js";
+import { V, bps } from "../format.js";
+import { settings } from "./dns.js";
+
+const q = (c) => c.qos, mbit = { type: "number", min: .064, max: 100000, step: "any", req: true }, name = (x) => x.description || x.id;
+const speeds = (o) => ({ download_kbit: Math.round(o.down * 1000), upload_kbit: Math.round(o.up * 1000) }), unit = (x) => ({ ...x, down: x.download_kbit / 1000, up: x.upload_kbit / 1000 });
+const READY = [["Voz e vídeo", 1, 20], ["Sistemas do cartório", 2, 40], ["Navegação", 4, 20], ["Downloads e atualizações", 6, 5]];
+
+function linkForm(x) {
+  const free = ifOpts(["wan"]).filter(([id]) => id === x?.interface || !q(S.draft).links.some((l) => l.interface === id));
+  sheet(x ? "Editar velocidade" : "Velocidade de um link", [{ k: "interface", label: "Link", type: "select", opts: free, req: true }, { k: "down", label: "Baixar (Mbit/s)", ...mbit }, { k: "up", label: "Enviar (Mbit/s)", ...mbit }], x ? unit(x) : { interface: free[0]?.[0] },
+    (o) => edit((c) => { const n = { interface: o.interface, ...speeds(o) }, l = q(c).links, i = l.findIndex((y) => y.interface === x?.interface); i < 0 ? l.push(n) : (l[i] = n); }), { intro: note("", "Informe um pouco menos que o contratado, cerca de 95%. Assim a fila fica no ARGOS, que sabe o que passar primeiro.") });
+}
+const classForm = (x) => sheet(x ? "Editar prioridade" : "Nova prioridade", [{ k: "description", label: "Nome", req: true, len: 200, ph: "Ex.: Sistemas do cartório" }, { k: "priority", label: "Ordem", type: "select", opts: [1, 2, 3, 4, 5, 6, 7].map((n) => [n, n === 1 ? "1, passa primeiro" : n === 7 ? "7, passa por último" : String(n)]) },
+  { k: "min_pct", label: "Garantido (% do link)", type: "number", min: 1, max: 100, req: true, help: "Sobra usada por outros quando não precisa. A soma de todas não pode passar de 100." }, { k: "max_pct", label: "Máximo (% do link)", type: "number", min: 1, max: 100, req: true, check: (v, o) => (v < o.min_pct ? "Precisa ser maior que o garantido." : null) }], x || { priority: 4, min_pct: 10, max_pct: 100 }, (o) => edit((c) => saveItem(q(c).classes, { enabled: true, ...x, ...o, id: x?.id || newId("q") })));
+const limitForm = (x) => sheet(x ? "Editar limite" : "Novo limite", [{ k: "description", label: "Nome", len: 200, ph: "Ex.: Computadores da recepção" }, { k: "clients", label: "IPs ou redes", type: "list", req: true, check: V.net, ph: "192.168.0.64/27", help: "Até 1024 endereços por rede. O limite vale para cada um, não para a soma." }, { k: "down", label: "Baixar até (Mbit/s)", ...mbit }, { k: "up", label: "Enviar até (Mbit/s)", ...mbit }], x ? unit(x) : {}, ({ down, up, ...o }) => edit((c) => saveItem(q(c).limits, { enabled: true, ...x && { id: x.id, enabled: x.enabled }, ...o, ...speeds({ down, up }), id: x?.id || newId("l") })));
+const suggest = () => tryEdit((c) => { for (const [d, priority, min_pct] of READY) q(c).classes.push({ id: newId("q"), enabled: true, description: d, priority, min_pct, max_pct: 100 }); q(c).default_class = q(c).classes.find((x) => x.description === "Navegação").id; }).catch(() => {});
+
+export default function (root, ctx) {
+  const body = h("div.stack"); mount(root, head("Controle de banda", "Decida o que passa primeiro quando o link enche e limite quem usa demais."), body);
+  ctx.draw(() => {
+    const { links, classes, limits, default_class: def } = q(S.draft), rules = (id) => S.draft.firewall.rules.filter((r) => r.qos_class === id).length, wans = ifOpts(["wan"]);
+    mount(body, needs("qos", "Controle de banda"),
+      panel("Velocidade dos links", table([{ label: "Link", cell: (l) => h("strong", ifName(l.interface)) }, { label: "Baixar", cell: (l) => bps(l.download_kbit * 1000) }, { label: "Enviar", cell: (l) => bps(l.upload_kbit * 1000) }, { label: "", cls: "act", cell: (l) => canEdit() && [iconBtn("edit", `Editar ${ifName(l.interface)}`, () => linkForm(l), { k: "e" + l.interface }), iconBtn("trash", `Remover ${ifName(l.interface)}`, () => tryEdit((c) => { q(c).links = q(c).links.filter((y) => y.interface !== l.interface); }).catch(() => {}), { k: "x" + l.interface })] }], links,
+        { empty: empty("Diga a velocidade dos links", "Sem ela o ARGOS não sabe quando o link está cheio.", wans.length > 0 && addBtn("Informar velocidade", () => linkForm())) }), { flush: true, actions: links.length > 0 && links.length < wans.length && addBtn("Adicionar link", () => linkForm(), "sm") }),
+      panel("Prioridades", table([{ label: "", cls: "keep", cell: (x) => onOff(name(x), (c) => q(c).classes, x) }, { label: "Prioridade", full: true, cell: (x) => [h("strong", name(x)), " ", x.id === def && tag("Padrão", "info"), h("span.sub", rules(x.id) ? `usada em ${rules(x.id)} regra(s)` : x.id === def ? "tudo que não tem prioridade própria" : "nenhuma regra usa ainda")] }, { label: "Ordem", cell: (x) => x.priority }, { label: "Garantido", cell: (x) => `${x.min_pct}%` }, { label: "Máximo", cell: (x) => `${x.max_pct}%` }, { label: "", cls: "act", cell: (x) => actions(name(x), (c) => q(c).classes, x, classForm) }], [...classes].sort((a, b) => a.priority - b.priority),
+        { rowProps: (x) => ({ class: x.enabled ? null : "off" }), empty: empty("Nenhuma prioridade", "Comece pelas quatro sugeridas: voz e vídeo, sistemas do cartório, navegação e downloads.", addBtn("Usar as sugeridas", suggest), addBtn("Criar do zero", () => classForm(), "")) }), { flush: true, actions: classes.length > 0 && classes.length < 15 && addBtn("Nova prioridade", () => classForm(), "sm"), foot: h("span", "Para usar uma prioridade, escolha-a nas opções de uma ", h("a", { href: "#/regras" }, "regra"), ".") }),
+      classes.length > 0 && settings("Tráfego sem prioridade", null, [{ k: "default_class", label: "Entra em", type: "select", opts: [[null, "Nenhuma"], ...classes.map((x) => [x.id, name(x)])] }], () => q(S.draft), (c, v) => { q(c).default_class = v.default_class; }),
+      panel("Limites por computador", table([{ label: "", cls: "keep", cell: (x) => onOff(x.description || x.clients.join(", "), (c) => q(c).limits, x) }, { label: "Quem", full: true, cell: (x) => [h("strong", x.description || x.clients.join(", ")), x.description && h("span.sub.break", x.clients.join(", "))] }, { label: "Baixar até", cell: (x) => bps(x.download_kbit * 1000) }, { label: "Enviar até", cell: (x) => bps(x.upload_kbit * 1000) }, { label: "", cls: "act", cell: (x) => actions(x.description || x.clients[0], (c) => q(c).limits, x, limitForm) }], limits,
+        { rowProps: (x) => ({ class: x.enabled ? null : "off" }), empty: h("p.muted", { style: { padding: "0 18px 18px" } }, "Nenhum limite por endereço. Para limitar um aparelho cadastrado, use Aparelhos.") }), { flush: true, actions: addBtn("Novo limite", () => limitForm(), "sm") }));
+  });
+}

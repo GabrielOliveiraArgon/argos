@@ -61,14 +61,14 @@ export const metric = (name, { label, hours = 1, points = 120 } = {}) => {
 export const metricChart = (el, defs, opts, signal) =>
   load(el, () => Promise.all(defs.map((d) => metric(d.metric, { ...d, hours: opts.hours, points: opts.points }))), (all) => lineChart(defs.map((d, i) => ({ name: d.name, points: all[i] })), opts), signal);
 
-/** The watch of one link: one eye per slot of the last hour. Wide open: fine. Half: losing packets. Shut: down. */
+/** The watch of one link: one column per minute of the last hour. Full height: fine. Half: losing packets. Stub: down. */
 export function vigil(points, limit, name) {
   const n = 60, end = Math.floor(now() / 60) * 60 + 60, slot = Array(n).fill(null);
   for (const [t, v] of points) { const i = n - Math.ceil((end - t) / 60); if (v != null && i >= 0 && i < n) slot[i] = Math.max(slot[i] ?? 0, v); }
   const kind = (v) => (v == null ? "none" : v >= limit ? "down" : v >= 5 ? "part" : "ok");
-  const H = { ok: 9, part: 5, down: 1.5, none: 1 }, c = { down: 0, part: 0 };
+  const H = { ok: 20, part: 11, down: 5, none: 2 }, c = { down: 0, part: 0 };
   slot.forEach((v) => { if (kind(v) in c) c[kind(v)]++; });
   const text = c.down ? `${c.down} min fora do ar na última hora` : c.part ? `${c.part} min com perda na última hora` : "sem falhas na última hora";
   return h("svg.vigil", { viewBox: "0 0 600 22", preserveAspectRatio: "none", role: "img", "aria-label": `${name}: ${text}` },
-    slot.map((v, i) => h(`ellipse.${kind(v)}`, { cx: i * 10 + 5, cy: 11, rx: 3.6, ry: H[kind(v)] }, h("title", `${time(end - (n - i) * 60)}: ${v == null ? "sem dado" : v >= limit ? "fora do ar" : `${Math.round(v)}% de perda`}`))));
+    slot.map((v, i) => h(`rect.${kind(v)}`, { x: i * 10 + 2, y: 21 - H[kind(v)], width: 6, height: H[kind(v)], rx: 1 }, h("title", `${time(end - (n - i) * 60)}: ${v == null ? "sem dado" : v >= limit ? "fora do ar" : `${Math.round(v)}% de perda`}`))));
 }

@@ -12,7 +12,7 @@ if (out) {
     await p.size(w, w < 700 ? 844 : 900, Number(process.env.SCALE || 1)); await p.media(t); await p.goto(base + "/#/painel");
     for (const r of only && only !== "all" ? only.split(",") : ROUTES) {
       await p.eval((r) => { location.hash = "/" + r; }, r); await sleep(350); await p.until(() => !document.querySelector(".skel") && document.querySelector("main h1"));
-      await sleep(150); await p.shot(`${out}/${r.replace("/", "-")}-${w}-${t}.png`, true);
+      await sleep(150); await p.shot(`${out}/${r.replaceAll("/", "-")}-${w}-${t}.png`, true);
     }
   }
   if (p.errors.length) console.log("ERRORS", [...new Set(p.errors)].join("\n"));

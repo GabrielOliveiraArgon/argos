@@ -82,9 +82,10 @@ const LISTS = [
   ["firewall.one_to_one", "NAT um para um", (x) => x.description || x.external], ["dns.forward_zones", "Domínio encaminhado", (x) => x.domain],
   ["vpn.wireguard", "VPN WireGuard", (x) => x.description || x.id], ["vpn.openvpn", "VPN OpenVPN", (x) => x.description || x.id], ["vpn.openvpn_links", "Conexão OpenVPN", (x) => x.description || x.id], ["vpn.ipsec", "VPN IPsec", (x) => x.description || x.id],
   ["qos.classes", "Classe de banda", (x) => x.description || x.id], ["qos.limits", "Limite de banda", (x) => x.description || x.clients.join(", ")],
+  ["devices.known", "Aparelho", (x) => x.name], ["devices.people", "Pessoa", (x) => x.name],
   ["services.ddns", "DNS dinâmico", (x) => x.hostname], ["services.load_balancers", "Balanceador", (x) => x.description || x.id],
 ];
-const SECTIONS = { packages: "Pacotes", firewall: "Opções do firewall", dns: "Opções do DNS", vpn: "VPN", qos: "Controle de banda", ids: "Detecção de intrusão", portal: "Portal de visitantes", services: "Serviços", routing: "Roteamento e acesso", ha: "Alta disponibilidade", system: "Opções do sistema" };
+const SECTIONS = { packages: "Pacotes", devices: "Opções de aparelhos", firewall: "Opções do firewall", dns: "Opções do DNS", vpn: "VPN", qos: "Controle de banda", ids: "Detecção de intrusão", portal: "Portal de visitantes", services: "Serviços", routing: "Roteamento e acesso", ha: "Alta disponibilidade", system: "Opções do sistema" };
 const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
 const dig = (o, p) => p.split(".").reduce((x, k) => x[k], o);
 const key = (x) => x.id ?? x.username;
