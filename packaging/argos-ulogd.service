@@ -1,0 +1,10 @@
+[Unit]
+Description=ARGOS: registro do firewall
+After=network.target argos-firewall.service
+ConditionPathExists=/etc/argos/rendered/ulogd.conf
+
+[Service]
+ExecStart=/usr/sbin/ulogd -c /etc/argos/rendered/ulogd.conf
+ExecReload=/bin/kill -HUP $MAINPID
+Restart=on-failure
+RestartSec=2

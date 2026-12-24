@@ -750,7 +750,7 @@ class Devices(M):
 class Ids(M):
     mode: Literal["detect", "block"] = "detect"
     interfaces: List[str] = []                       # empty: every WAN
-    rule_urls: List[str] = ["https://rules.emergingthreats.net/open/suricata-7.0.3/emerging.rules.tar.gz"]
+    rule_urls: List[str] = ["https://rules.emergingthreats.net/open/suricata-8.0.0/emerging.rules.tar.gz"]
     disabled_sids: List[int] = Field([], max_items=5000)
     block_severity: int = Field(1, ge=1, le=3)       # block mode: drop alerts up to this severity
     update_hours: int = Field(24, ge=6, le=720)      # the source asks for once a day
@@ -902,6 +902,7 @@ class Frr(M):
     router_id: Optional[str] = None
     ospf_interfaces: List[str] = []
     ospf_area: str = "0.0.0.0"
+    ospf_password: str = Field("", max_length=16, regex=r"^[A-Za-z0-9_.-]*\Z", secret=True)   # MD5 key; extras refuses OSPF without it
     bgp_as: Optional[int] = Field(None, ge=1, le=4294967295)
     bgp_neighbors: List[BgpNeighbor] = []
     announce: List[str] = []                         # networks; nothing else is ever announced
@@ -927,6 +928,7 @@ class RadiusUser(Item):
 
 
 class Radius(M):
+    interfaces: List[str] = []                       # where it answers; empty: every lan, opt and vpn
     clients: List[RadiusClient] = []
     users: List[RadiusUser] = []
 
@@ -1188,6 +1190,7 @@ class Config(M):
         ids(rt.frr.bgp_neighbors, "BGP neighbor"); ids(rt.radius.clients, "RADIUS client"); ids(rt.radius.users, "RADIUS user")
         need(svc.lldp_interfaces + rt.upnp.interfaces + rt.frr.ospf_interfaces + rt.igmp.downstream
              + ([rt.igmp.upstream] if rt.igmp.upstream else []), ifs, "services/routing interfaces")
+        need(rt.radius.interfaces, ifs - wans, "routing.radius.interfaces")
         for d in svc.ddns + vpn.openvpn_links:
             need([d.gateway] if d.gateway else [], gws, d.id)
         for x in fw.port_forwards + fw.outbound + fw.one_to_one + v["dhcp"] + ha.virtual_ips + vpn.ipsec + svc.load_balancers:
@@ -1318,8 +1321,8 @@ class Config(M):
                     add(None, "tcp", 179, [n.address])
         nets = [c.network for c in r.radius.clients if c.enabled]
         if self.has("radius") and nets:
-            add(inside, "udp", 1812, nets)
-            add(inside, "udp", 1813, nets)
+            add(r.radius.interfaces or inside, "udp", 1812, nets)
+            add(r.radius.interfaces or inside, "udp", 1813, nets)
         if self.has("upnp"):
             add(r.upnp.interfaces, "udp", 1900)
             add(r.upnp.interfaces, "udp", 5351)

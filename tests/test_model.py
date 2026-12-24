@@ -259,3 +259,18 @@ def test_locked_policies():
         assert not locked_policies(make(dict(deny, **off)).dns)
     with pytest.raises(ValueError):
         make(deny, port=5401)
+
+
+def test_radius_interfaces_and_ospf_password():
+    ifs = [dict(id="lan", device="eth1", role="lan"), dict(id="opt1", device="eth2", role="opt"), dict(id="wan1", device="eth0", role="wan")]
+
+    def ports(**radius):
+        c = Config(interfaces=ifs, packages=["radius"], routing=dict(radius=dict(
+            clients=[dict(id="ap", network="10.0.0.0/24", secret="0123456789ab")], **radius)))
+        return [x.interfaces for x in c.service_inputs() if x.port == 1812]
+    assert ports() == [["lan", "opt1"]] and ports(interfaces=["opt1"]) == [["opt1"]]
+    for bad in ("wan1", "nope"):
+        with pytest.raises(ValueError):
+            ports(interfaces=[bad])
+    with pytest.raises(ValueError):
+        Config(routing=dict(frr=dict(ospf_password="x" * 17)))

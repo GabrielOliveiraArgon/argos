@@ -1,0 +1,40 @@
+[Unit]
+Description=ARGOS: detecção de invasões
+After=network.target argos-firewall.service
+ConditionPathExists=/etc/argos/rendered/ids/suricata.yaml
+StartLimitIntervalSec=0
+
+[Service]
+# The queue numbers are also in argos/modules/ids.py.
+ExecStart=/usr/bin/suricata -c /etc/argos/rendered/ids/suricata.yaml -q 40 -q 41 -q 42 -q 43
+ExecReload=/bin/kill -USR2 $MAINPID
+Restart=always
+RestartSec=5
+TimeoutStopSec=20
+# Short of memory, the kernel ends this one first: traffic then passes without inspection instead of stopping.
+OOMScoreAdjust=900
+# It reads hostile traffic: no user of its own, no files, no network besides the packet queue.
+DynamicUser=yes
+RuntimeDirectory=argos-ids
+AmbientCapabilities=CAP_NET_ADMIN
+CapabilityBoundingSet=CAP_NET_ADMIN
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectClock=yes
+ProtectHostname=yes
+ProtectKernelLogs=yes
+ProtectKernelModules=yes
+ProtectKernelTunables=yes
+ProtectControlGroups=yes
+ProtectProc=invisible
+RestrictAddressFamilies=AF_UNIX AF_NETLINK AF_INET AF_INET6
+IPAddressDeny=any
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+SystemCallArchitectures=native
+SystemCallFilter=@system-service

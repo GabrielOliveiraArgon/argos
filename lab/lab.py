@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Isolated ARGOS test lab: headless Debian 12 VMs in VirtualBox.
+"""Isolated ARGOS test lab: headless Debian 13 VMs in VirtualBox.
 
 Every VM is named argoslab-<lab>-<vm> and lives under ARGOS_LAB_DIR. Segments are
 VirtualBox internal networks named the same way, so nothing here can reach the host's
@@ -21,14 +21,14 @@ ARGOS_LAB_DIR (required) holds the images; keep it outside the repository.
 import fcntl, hashlib, json, os, pathlib, shutil, signal, subprocess, sys, time
 
 LAB = pathlib.Path(os.environ.get("ARGOS_LAB_DIR") or sys.exit("set ARGOS_LAB_DIR"))
-CLOUD = LAB / "debian-12-genericcloud-amd64.qcow2"
-BASE = LAB / "argos-base-v3.vdi"
+CLOUD = LAB / "debian-13-genericcloud-amd64.qcow2"
+BASE = LAB / "argos-base-v4.vdi"
 KEY = LAB / "id_lab"
 VM_MB = int(os.environ.get("ARGOS_LAB_MEM", 512))
 PACKAGES = ("linux-image-amd64 ppp pppoe nftables unbound dns-root-data keepalived conntrackd conntrack dnsmasq-base "
             "python3-fastapi python3-uvicorn python3-pydantic python3-httpx python3-pytest "
             "iproute2 iputils-ping iputils-arping curl ca-certificates openssl git tcpdump "
-            "dnsutils netcat-openbsd iperf3 ulogd2 ulogd2-json rsync ethtool traceroute isc-dhcp-client openssh-server").split()
+            "bind9-dnsutils python3-cryptography python3-ldap3 netcat-openbsd iperf3 ulogd2 ulogd2-json rsync ethtool traceroute isc-dhcp-client openssh-server").split()
 # segment -> addresses per VM
 NET = {
     "fw1": {"lan0": "192.168.50.2/24", "wan0": "10.10.1.2/24", "wan1": "10.10.2.2/24", "sync0": "172.31.0.1/30"},
@@ -197,25 +197,15 @@ def free_mb():
     return next(int(l.split()[1]) for l in open("/proc/meminfo") if l.startswith("MemAvailable")) // 1024
 
 
-def turn(name, *cmd, wait=10800):
+def turn(name, *cmd):
     """One lab at a time on this machine. The turn ends when COMMAND ends, or after 20 minutes (ARGOS_LAB_LIMIT seconds, up to an hour)."""
     limit = min(int(os.environ.get("ARGOS_LAB_LIMIT", 1200)), 3600)
     lab_index(name)
     lock = open(LAB / "turn.lock", "a+")
-    end = time.time() + wait
-    while True:
-        try:
-            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-            others = [x for x in subprocess.run(["VBoxManage", "list", "runningvms"], capture_output=True, text=True).stdout.split('"')
-                      if x.startswith("argoslab-") and not x.startswith(f"argoslab-{name}-")]
-            if not others:
-                break
-            fcntl.flock(lock, fcntl.LOCK_UN)         # a lab started without a turn: wait, never stop it
-        except BlockingIOError:
-            pass
-        if time.time() > end:
-            sys.exit("no turn within the waiting time")
-        time.sleep(3)
+    fcntl.flock(lock, fcntl.LOCK_EX)                 # blocking: the kernel serves the waiters in order of arrival
+    while any(x.startswith("argoslab-") and not x.startswith(f"argoslab-{name}-") for x in
+              subprocess.run(["VBoxManage", "list", "runningvms"], capture_output=True, text=True).stdout.split('"')):
+        time.sleep(3)                                # a lab started without a turn: wait, never stop it
     lock.truncate(0)
     lock.write(f"{name} {time.strftime('%H:%M:%S')}\n")
     lock.flush()
