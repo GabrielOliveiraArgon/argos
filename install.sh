@@ -37,7 +37,7 @@ uninstall() {
         rm -f "$u"
     done
     sysctl -qw net.ipv4.ip_forward=0
-    nft delete table inet argos 2>/dev/null || true
+    nft list tables 2>/dev/null | awk '$3 ~ /^argos/ { print "delete", $0 }' | nft -f - || true
     rm -rf "$DEST" /usr/local/bin/argos /run/argos "$JOURNAL" "$TMPFILES"
     if [ -f "$APPARMOR" ]; then sed -i '/# BEGIN ARGOS/,/# END ARGOS/d' "$APPARMOR"; fi
     if [ -e "$RESOLV_OLD" ] || [ -L "$RESOLV_OLD" ]; then

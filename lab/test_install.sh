@@ -128,6 +128,11 @@ check "sem o daemon, regras e roteamento continuam" fw "$rules | grep -q 'hook f
 check "regras corrompidas: bloqueio total" fw "cd /etc/argos/rendered; cp -p argos.nft /root/ok.nft; echo lixo >argos.nft
     ! /opt/argos/current/packaging/argos-firewall-load && test \$(cat /proc/sys/net/ipv4/ip_forward) = 0 && test \$($rules | grep -c 'policy drop') = 2; r=\$?
     cat /root/ok.nft >argos.nft; /opt/argos/current/packaging/argos-firewall-load; systemctl enable --now argos; exit \$r"
+check "bloqueio de aparelhos entra no boot, e com defeito não derruba o resto" fw "cd /etc/argos/rendered; test ! -e devices.nft || cp -p devices.nft /root/dev.nft
+    load=/opt/argos/current/packaging/argos-firewall-load; up() { test \$(cat /proc/sys/net/ipv4/ip_forward) = 1 && $rules | grep -q 'hook forward'; }
+    echo 'table inet argos_boot { }' >devices.nft; \$load && up && nft list table inet argos_boot; a=\$?
+    echo lixo >devices.nft; \$load && up; b=\$?
+    nft delete table inet argos_boot; if test -e /root/dev.nft; then cat /root/dev.nft >devices.nft; else rm devices.nft; fi; \$load; exit \$((a + b))"
 
 fw "mkdir /root/bad && tar -xzf /root/push/argos.tar.gz -C /root/bad --strip-components=1 && echo 'broken = True' >/root/bad/argos/api.py"
 state='cd / && sha256sum etc/argos/config.json etc/argos/node.json etc/argos/tls.key var/lib/argos/revisions/*'
@@ -141,7 +146,7 @@ check "configuração e revisões intactas" test "$before" = "$(fw "$state")"
 check "guarda a versão anterior" fw "ls /opt/argos/releases; test \$(ls /opt/argos/releases | wc -l) = 2 && test -e /opt/argos/current/argos/__main__.py"
 check "regras continuam carregadas" fw "$rules | grep -q 'hook forward'"
 check "remove" job gone "--uninstall --purge"
-check "nada sobra" fw "! nft list table inet argos 2>/dev/null; for f in /opt/argos* /etc/argos /var/lib/argos /etc/systemd/system/argos* /etc/systemd/network/05-argos-*; do test ! -e \$f || { ls -d \$f; exit 1; }; done"
+check "nada sobra" fw "nft list tables | grep argos && exit 1; for f in /opt/argos* /etc/argos /var/lib/argos /etc/systemd/system/argos* /etc/systemd/network/05-argos-*; do test ! -e \$f || { ls -d \$f; exit 1; }; done"
 
 echo "$FAILS falha(s)"
 [ "$FAILS" = 0 ]
