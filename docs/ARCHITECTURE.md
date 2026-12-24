@@ -137,15 +137,17 @@ Errors: {"error": {"code", "message"}} with message in pt-BR. Viewer role: GET o
 (`argos setup`, run by install.sh, prompts in pt-BR with detected defaults, also
 `argos setup --answers FILE` for unattended installs) and the web wizard. Answers (JSON):
 
-    {"site_name": "1o Oficio de Exemplo", "node": "a",
+    {"site_name": "1o Oficio de Exemplo", "node": "a", "state": "SP",
+     "filter": {"mode": "deny|allow", "exempt": ["192.168.0.10"]},
      "lan":  {"device": "eth2", "address": "192.168.0.2/24"},
-     "wans": [{"device": "eth0", "mode": "dhcp|static|keep", "address": "x/yy", "gateway": "x", "name": "Link 1", "monitor": "1.1.1.1"}, ...],
+     "wans": [{"device": "eth0", "mode": "dhcp|static|keep|pppoe", "address": "x/yy", "gateway": "x", "name": "Link 1", "monitor": "1.1.1.1"}, ...],
      "sync": {"device": "eth3", "address": "172.31.255.1/30"} | null,
      "dhcp": {"enabled": true, "start": "192.168.0.100", "end": "192.168.0.200"},
      "ha":   {"enabled": true, "lan_vip": "192.168.0.1/24", "peer_lan": "192.168.0.3/24", "peer_sync": "172.31.255.2/30",
               "wans": [{"vip": "x/yy"|null, "peer_address": "x/yy"|null}, ...]} | null}
 
-Defaults are derived so most answers are Enter: with LAN 192.168.0.1/24 as the network's gateway and HA on,
+`state` and `filter` are optional; without `filter`, mode is "deny" (only what is allowed). A pppoe link also takes
+`pppoe_user` and `pppoe_password`. Defaults are derived so most answers are Enter: with LAN 192.168.0.1/24 as the network's gateway and HA on,
 .1 is the virtual IP, .2 and .3 the nodes. The usual hardware is four ports: WAN1, WAN2, LAN and SYNC;
 one WAN or no HA must work too. The wizard identifies ports by name, MAC, driver and link state, and can
 blink a port (`ethtool -p`) when ethtool exists. Secure defaults: LAN may go out, nothing comes in, DNS filter on.
