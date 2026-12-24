@@ -26,6 +26,9 @@ from pydantic import BaseModel, ValidationError
 
 from argos.model import Config
 
+K32 = "A" * 43 + "="
+OVPN = "-----BEGIN OpenVPN Static key V1-----\n" + "\n".join(["0" * 32] * 16) + "\n-----END OpenVPN Static key V1-----\n"
+PEM = "-----BEGIN CERTIFICATE-----\nZGVtbw==\n-----END CERTIFICATE-----\n"
 SECRET = "__secret__"
 TOKEN = "ARGOS-DEMO-TOKEN"
 CSP = ("default-src 'none'; script-src 'self'; style-src 'self'; font-src 'self'; img-src 'self' data:; "
@@ -78,7 +81,10 @@ def demo():
                "nodes": {"a": {"name": "argos-a", "sync_address": "172.31.255.1", "priority": 150}, "b": {"name": "argos-b", "sync_address": "172.31.255.2", "priority": 100}},
                "virtual_ips": [{"id": "vlan", "interface": "lan", "address": "192.168.0.1/24", "vrid": 10, "description": "Gateway da rede"},
                                {"id": "vwan1", "interface": "wan1", "address": "203.0.113.4/29", "vrid": 11, "description": "Entrada da fibra"}]},
-        "packages": ["qos", "portal", "nrpe", "ups", "openvpn", "wireguard"],
+        "packages": ["ids", "qos", "portal", "nrpe", "ups", "openvpn", "wireguard"],
+        "vpn": {"wireguard": [{"id": "casa", "description": "Acesso de casa", "private_key": K32, "address": "10.99.0.1/24", "public_host": "cartorio.ddns.example", "client_networks": ["192.168.0.0/24"],
+                               "peers": [{"id": "ana", "description": "Celular da Ana", "public_key": K32, "private_key": K32, "address": "10.99.0.2"}, {"id": "bruno", "description": "Notebook do Bruno", "public_key": K32, "private_key": K32, "address": "10.99.0.3"}]}],
+                "openvpn_links": [{"id": "monit", "description": "Monitoramento", "server": "vpn.example.org", "ca_cert": PEM, "cert": PEM, "key": PEM, "networks": ["10.50.0.0/24"]}]},
         "qos": {"links": [{"interface": "wan1", "download_kbit": 285000, "upload_kbit": 142000}], "default_class": "naveg",
                 "classes": [{"id": "voz", "description": "Voz e vídeo", "priority": 1, "min_pct": 20}, {"id": "naveg", "description": "Navegação", "priority": 4, "min_pct": 20}],
                 "limits": [{"id": "rec", "description": "Recepção", "clients": ["192.168.0.64/27"], "download_kbit": 20000, "upload_kbit": 5000}]},
@@ -603,7 +609,7 @@ JOBS = {}
 @app.get("/api/packages")
 def packages():
     busy = {j["package"]: i for i, j in JOBS.items() if job(i)["state"] == "running"}
-    return [{"unavailable": None, **p, "installed": p["id"] in S["cfg"].packages, "ready": p["id"] in S["cfg"].packages, "job": busy.get(p["id"]), "error": None} for p in CATALOG]
+    return [{**p, "unavailable": None, "installed": p["id"] in S["cfg"].packages, "ready": p["id"] in S["cfg"].packages, "job": busy.get(p["id"]), "error": None} for p in CATALOG]
 
 
 @app.get("/api/packages/jobs/{jid}")
@@ -689,6 +695,71 @@ async def portal_create(request: Request):
 def portal_drop(vid: str):
     vouchers().pop(vid, None)
     return {"ok": True}
+
+
+@app.get("/api/ids/status")
+def ids_status():
+    return {"state": MODE.get("ids", "on"), "mode": S["cfg"].ids.mode, "rules": 48211, "blocking_rules": 0, "updated": time.time() - 30000, "error": None, "warnings": []}
+
+
+@app.get("/api/ids/alerts")
+def ids_alerts():
+    return [] if MODE["empty"] else [{"sid": 2010935, "signature": "ET SCAN Suspicious inbound to MSSQL port 1433", "severity": 2, "count": 41, "blocked": 0, "last": time.time() - 300, "src": "198.51.100.23", "dst": "203.0.113.2", "dport": 1433},
+                                     {"sid": 2024364, "signature": "ET SCAN Possible Nmap User-Agent Observed", "severity": 1, "count": 3, "blocked": 0, "last": time.time() - 4000, "src": "198.51.100.77", "dst": "203.0.113.2", "dport": 443}]
+
+
+@app.post("/api/ids/update")
+def ids_update():
+    return {}
+
+
+@app.get("/api/vpn/status")
+def vpn_status():
+    t, v = time.time(), S["cfg"].vpn
+    row = lambda on: {"online": on, "endpoint": None, "handshake": t - (40 if on else 90000), "rx": 48e6, "tx": 312e6}
+    out = {w.id: {"kind": "wireguard", "up": None, "public_key": K32, "peers": {p.id: row(n == 0) for n, p in enumerate(w.peers)}} for w in v.wireguard}
+    out.update({x.id: {"kind": "openvpn", "up": None, "peers": {c.id: row(False) for c in x.clients}} for x in v.openvpn})
+    out.update({x.id: {"kind": "openvpn_link", "up": True, "peers": {}, "mute": False} for x in v.openvpn_links})
+    return {"serving": True, "tunnels": {**out, **{x.id: {"kind": "ipsec", "up": False, "peers": {}} for x in v.ipsec}}, "warnings": []}
+
+
+@app.post("/api/vpn/wireguard/keys")
+def vpn_keys():
+    return {"private_key": K32, "public_key": K32, "preshared_key": K32}
+
+
+@app.post("/api/vpn/openvpn/authority")
+def vpn_authority():
+    return {"ca_cert": PEM, "ca_key": PEM, "cert": PEM, "key": PEM, "tls_crypt": OVPN}
+
+
+@app.post("/api/vpn/openvpn/client")
+async def vpn_client(request: Request):
+    MODE["client"] = await request.json()
+    return {"certificate": PEM, "private_key": PEM}
+
+
+@app.get("/api/vpn/profile/{tunnel}/{who}")
+def vpn_profile(tunnel: str, who: str):
+    return {"filename": f"{tunnel}-{who}.conf", "content": "[Interface]\n", "qr": '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 10 10"><path d="M0 0h4v4H0zM6 0h4v4H6zM0 6h4v4H0z"/></svg>'}
+
+
+@app.post("/api/vpn/openvpn/import")
+async def vpn_import(request: Request):
+    b = await request.json()
+    MODE["import"] = b
+    if "remote " not in b["content"]:
+        return err(422, "O arquivo não diz o endereço do servidor (remote).")
+    login = "auth-user-pass" in b["content"] and not b.get("username")
+    notes = ["As rotas que o servidor enviar são ignoradas: só vão pela VPN as redes informadas aqui."] + (["Esta VPN pede usuário e senha. Informe os dois."] if login else [])
+    out = {"id": b["id"], "replaces": any(x.id == b["id"] for x in S["cfg"].vpn.openvpn_links), "server": "vpn.example.org", "port": 1194, "protocol": "udp", "networks": b.get("networks") or [], "file_networks": ["10.60.0.0/24"], "gateway": b.get("gateway"), "legacy_lzo": False,
+           "tls_key": "tls-auth", "certificate": "cartorio", "valid_until": "2030-05-01", "needs_login": "auth-user-pass" in b["content"], "notes": notes}
+    if b["check"]:
+        return {**out, "errors": []}
+    d = json.loads(S["cfg"].json())
+    d["vpn"]["openvpn_links"] = [x for x in d["vpn"]["openvpn_links"] if x["id"] != b["id"]] + [{"id": b["id"], "description": b.get("description", ""), "server": "vpn.example.org", "ca_cert": PEM, "cert": PEM, "key": PEM, "networks": b.get("networks") or []}]
+    S.update(prev=S["cfg"], cfg=Config.parse_obj(d), rev=S["rev"] + 1, pending={"revision": S["rev"] + 1, "expires_at": time.time() + MODE["confirm_s"]}, comment="Importa a VPN")
+    return {**out, "revision": S["rev"], "confirm_by": S["pending"]["expires_at"]}
 
 
 @app.post("/api/tools/{tool}")

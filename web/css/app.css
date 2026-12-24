@@ -310,6 +310,10 @@ details.more > div { display: grid; gap: 17px; padding-top: 12px; }
   .print code { font-size: 16pt; font-weight: 700; letter-spacing: .08em; }
 }
 
+.alarm { display: flex; gap: 18px; align-items: center; padding: 18px 22px; border-color: var(--bad); background: var(--bad-soft); }
+.alarm .helm { width: 44px; height: 50px; flex: none; }
+.qr { justify-self: center; background: #fff; padding: 10px; border-radius: var(--r-sm); }
+
 /* ---- sign in and setup ---- */
 .gate { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); min-height: 100dvh; }
 .gate-art { background: #0b2a34; color: #fff; display: grid; grid-template-rows: auto 1fr auto; padding: 32px 40px; position: sticky; top: 0; height: 100dvh; }

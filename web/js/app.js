@@ -7,7 +7,7 @@ import { loginPage } from "./pages/login.js";
 // One row per screen. A new screen is one row here and one file in pages/.
 const NAV = [
   ["", [["painel", "Painel", "home", "dashboard"]]],
-  ["Proteção", [["regras", "Regras", "shield", "rules"], ["nat", "Redirecionamentos", "swap", "nat"], ["grupos", "Grupos de IPs e portas", "tag", "aliases"], ["sites", "Sites e DNS", "globe", "dns"]]],
+  ["Proteção", [["regras", "Regras", "shield", "rules"], ["nat", "Redirecionamentos", "swap", "nat"], ["grupos", "Grupos de IPs e portas", "tag", "aliases"], ["sites", "Sites e DNS", "globe", "dns"], ["ids", "Detecção de invasões", "radar", "ids"]]],
   ["Rede", [["aparelhos", "Aparelhos", "device", "devices"], ["links", "Links de internet", "links", "links"], ["ha", "Alta disponibilidade", "pair", "ha"], ["rede", "Rede e DHCP", "net", "network"], ["vpn", "VPN", "key", "vpn"], ["banda", "Controle de banda", "gauge", "qos"]]],
   ["Recursos", [["portal", "Portal de visitantes", "wifi", "portal"], ["servicos", "Serviços", "bell", "services"], ["pacotes", "Pacotes", "box", "packages"]]],
   ["Acompanhamento", [["registros", "Registros", "list", "logs"], ["metricas", "Métricas", "chart", "metrics"], ["sistema", "Sistema", "gear", "system"]]],

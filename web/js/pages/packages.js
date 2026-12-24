@@ -4,7 +4,7 @@ import { api } from "../api.js";
 import { S, changes, loadConfig } from "../state.js";
 
 const GROUPS = [["VPN", ["wireguard", "openvpn", "ipsec"]], ["Rede", ["qos", "portal", "haproxy", "mdns", "upnp", "igmp", "frr", "radius"]], ["Monitoramento e proteção", ["nrpe", "node_exporter", "snmp", "lldp", "ups", "acme", "ids"]]];
-const PLACE = { qos: "banda", portal: "portal", wireguard: "vpn", openvpn: "vpn", ipsec: "vpn", haproxy: "servicos/balanceador", mdns: "servicos/rede", upnp: "servicos/rede", igmp: "servicos/rede", lldp: "servicos/rede", frr: "servicos/rotas", radius: "servicos/radius", nrpe: "servicos/monitoramento", node_exporter: "servicos/monitoramento", snmp: "servicos/monitoramento", ups: "servicos/nobreak", acme: "servicos/certificado" };
+const PLACE = { qos: "banda", portal: "portal", wireguard: "vpn", openvpn: "vpn", ipsec: "vpn", haproxy: "servicos/balanceador", mdns: "servicos/rede", upnp: "servicos/rede", igmp: "servicos/rede", lldp: "servicos/rede", frr: "servicos/rotas", radius: "servicos/radius", nrpe: "servicos/monitoramento", node_exporter: "servicos/monitoramento", snmp: "servicos/monitoramento", ups: "servicos/nobreak", acme: "servicos/certificado", ids: "ids" };
 
 export default function (root, ctx) {
   let list = null, jobs = {}; const box = h("div.stack"), admin = S.session.role === "admin";
@@ -27,7 +27,7 @@ export default function (root, ctx) {
   };
   const card = (p) => {
     const wait = list.some((x) => x.job), on = p.installed && p.ready;
-    return h("article.pkg", h("div.row.between", h("h3", p.name), p.job ? tag("Trabalhando", "info", "refresh") : on ? tag("Instalado", "good") : p.installed ? tag("Instalando de novo", "warn") : p.unavailable && tag("Indisponível", "")), h("p", p.description), p.unavailable && h("p.small.muted", p.unavailable), p.error && note("bad", p.error),
+    return h("article.pkg", h("div.row.between", h("h3", p.name), p.job ? tag("Trabalhando", "info", "refresh") : on ? tag("Instalado", "good") : p.installed ? tag("Instalando de novo", "warn") : p.unavailable && tag("Indisponível", "")), h("p", p.description), p.id === "ids" && !p.installed && !p.unavailable && h("p.small.muted", "Recomendado se o equipamento tiver 4 GB de memória ou mais. Comece no modo que só avisa."), p.unavailable && h("p.small.muted", p.unavailable), p.error && note("bad", p.error),
       h("div.row.between", h("span.small.muted", p.memory_mb ? `cerca de ${p.memory_mb} MB de memória` : "quase não usa memória"), h("div.row", p.installed && PLACE[p.id] && h("a.btn.sm", { href: "#/" + PLACE[p.id] }, "Configurar"),
         admin && (p.installed ? btn("Remover", act(p, "remove"), { kind: "ghost sm", disabled: wait, k: "r" + p.id, "aria-label": `Remover ${p.name}` }) : !p.unavailable && btn("Instalar", act(p, "install"), { kind: "sm", disabled: wait || !S.writable, k: "i" + p.id, "aria-label": `Instalar ${p.name}` })))));
   };

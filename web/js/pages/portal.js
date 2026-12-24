@@ -24,7 +24,7 @@ async function wizard() {
     let id = o.ready;
     if (fresh(o)) {
       id = newId("if").slice(0, 11); const base = o.net.slice(0, -4), pair = c.ha.enabled;
-      c.interfaces.push({ id, enabled: true, description: "Visitantes", role: "opt", kind: "port", members: [], mode: "static", device: o.how === "vlan" ? `${o.parent}.${o.vid}` : o.port, vlan_parent: o.how === "vlan" ? o.parent : null, addresses: pair ? { a: [`${base}2/24`], b: [`${base}3/24`] } : { a: [`${base}1/24`] } });
+      c.interfaces.push({ id, enabled: true, description: "Visitantes", role: "opt", kind: "port", members: [], mode: "static", device: o.how === "vlan" ? `${o.parent}.${o.vid}` : o.port, vlan_parent: o.how === "vlan" ? o.parent : null, vlan_id: o.how === "vlan" ? o.vid : null, addresses: pair ? { a: [`${base}2/24`], b: [`${base}3/24`] } : { a: [`${base}1/24`] } });
       if (pair) { const ids = new Set(c.ha.virtual_ips.map((v) => v.vrid)); let vrid = 20; while (ids.has(vrid)) vrid++; c.ha.virtual_ips.push({ id: newId("v"), enabled: true, description: "Visitantes", interface: id, address: `${base}1/24`, vrid }); }
       c.dhcp.push({ id: newId("d"), enabled: true, interface: id, range_start: `${base}50`, range_end: `${base}250`, netmask: "255.255.255.0", router: null, dns: [], domain: "visitantes", lease_minutes: 120, reservations: [] });
     }
@@ -66,7 +66,7 @@ export default function (root, ctx) {
   };
   ctx.draw(() => {
     const p = get(S.draft), bad = p.interfaces.filter((i) => opensPanel(S.draft, i));
-    mount(acts, canEdit() && btn("Criar rede de visitantes", wizard, { kind: p.interfaces.length ? "" : "primary", ic: "plus" }));
+    mount(acts, canEdit() && p.interfaces.length > 0 && btn("Criar outra rede", wizard, { ic: "plus" }));
     mount(body, needs("portal", "Portal de visitantes"), bad.length > 0 && note("bad", h("strong", `${bad.map((i) => ifName(i)).join(", ")} também abre este painel`), h("p", "A rede dos visitantes não pode ser a mesma que abre o painel. Use uma rede separada ou mude em Sistema, Abrir o painel a partir de.")),
       p.interfaces.length ? [people, codes, settings("Página de entrada", null, [{ k: "interfaces", label: "Redes com portal", type: "checks", opts: ifOpts(["lan", "opt"]), check: (a) => { const b = a.find((i) => opensPanel(S.draft, i)); return b ? `${ifName(b)} também abre este painel. Escolha uma rede separada.` : null; }, help: "Cada uma precisa de uma regra que libere a saída para a internet." },
         { k: "method", label: "Para entrar, o visitante", type: "seg", opts: [["accept", "Aceita os termos"], ["voucher", "Digita um código"]] }, { k: "title", label: "Título da página", len: 80, req: true }, { k: "terms", label: "Termos de uso", type: "longtext", rows: 6, len: 20000 }, { k: "session_minutes", label: "Tempo de cada acesso (minutos)", type: "number", min: 5, max: 43200, req: true },
