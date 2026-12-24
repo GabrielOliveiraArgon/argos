@@ -18,7 +18,7 @@ LEASES = VAR / "dhcp.leases"
 
 
 def scopes(cfg: Config) -> List[DhcpScope]:
-    return [s for s in cfg.dhcp if s.enabled and cfg.iface(s.interface).enabled]
+    return [s for s in cfg.dhcp if s.enabled and (i := cfg.iface(s.interface)) and i.enabled]
 
 
 def router(cfg: Config, s: DhcpScope, node: str) -> str:
@@ -43,7 +43,7 @@ class DhcpModule:
     def render(self, cfg: Config, node: str) -> List[File]:
         out = ["# Written by ARGOS. Changes here are lost.", "port=0", "no-resolv", "no-hosts", "bind-dynamic",
                "dhcp-authoritative", f"dhcp-leasefile={LEASES}", "log-facility=-"]
-        for dev in sorted({cfg.iface(s.interface).device for s in scopes(cfg)}):
+        for dev in sorted({cfg.iface(s.interface).l3_device for s in scopes(cfg)}):
             out.append(f"interface={dev}")
         for s in scopes(cfg):
             gw = s.router or router(cfg, s, node)
@@ -82,10 +82,14 @@ class DhcpModule:
         self.dirty = self.dirty or bool(changed)
         self._settle()
 
+    def unload(self) -> None:
+        run("systemctl", "stop", UNIT)
+        self.cfg, self.dirty, self.serving = None, False, False
+
     def _settle(self) -> None:
         """Serve only while this node holds the network. Leases are on disk, so a restart keeps them."""
         role = self.state.get("ha_role")
-        if role is None:                             # just started: leave things as they are until ha speaks
+        if role is None or self.cfg is None:                             # just started: leave things as they are until ha speaks
             return
         want = bool(scopes(self.cfg)) and role in ("standalone", "master")
         active = run("systemctl", "is-active", "--quiet", UNIT).returncode == 0

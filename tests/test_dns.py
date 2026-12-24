@@ -1,12 +1,13 @@
 """The compiled filters are checked against View.verdict through a small model of unbound's tag matching.
 lab/test_dns.sh proves the same against the real unbound."""
 import re
+from datetime import datetime
 
 import httpx
 import pytest
 
 from argos import lists
-from argos.model import Config, norm_domain
+from argos.model import Config, Schedule, norm_domain
 from argos.modules import dns as D
 
 
@@ -39,8 +40,9 @@ DNS = dict(
              {"id": "r3", "name": "out.lan", "type": "CNAME", "value": "example.org"}])
 
 
-def build(cfg):
-    view = D.View(cfg.dns)
+def build(cfg, now=datetime(2026, 12, 23, 10, 0), tweak=lambda view: None):
+    view = D.View(cfg, now)
+    tweak(view)
     lines, index = D.compile_filters(cfg, view)
     lists.write(D.lists.DIR / "index", (f"{d}\t{','.join(index[d])}\n" for d in sorted(index)))
     view.index = lists.Index(lists.DIR / "index")
@@ -94,6 +96,52 @@ def test_compiled_filters_agree_with_verdict():
     assert view.verdict("ads.com", "192.168.50.9") == ("allowed", "", "free")
     assert view.verdict("www.duckduckgo.com", "192.168.50.5")[:2] == ("blocked", "rule")
     assert '"x.ads.com."' not in conf                # covered by its parent
+
+
+def test_danger_allow_block_default_order():
+    """danger beats allowed, allowed beats blocks, and a closed group blocks the rest."""
+    put("bad", "evil.gov.br", "worst.com")
+    put("ads", "gov.br", "ads.com")
+    cfg = config(blocklists=BL, forward_zones=[{"id": "z", "domain": "rede.interna", "servers": ["10.0.0.5"]}],
+                 records=[{"id": "r", "name": "srv.lan", "value": "192.168.50.7"}],
+                 policies=[{"id": "default", "name": "Todos", "blocklists": ["ads"], "safe_search": True,
+                            "allowed_domains": ["gov.br", "ok.worst.com", "www.google.com", "sub.evil.gov.br", "org.br"],
+                            "blocked_domains": ["x.org.br"]},
+                           {"id": "open", "name": "Aberto", "clients": ["192.168.50.9"]}])
+
+    def tweak(view):
+        view.default.danger, view.default.deny = {"bad"}, True
+    view, conf = build(cfg, tweak=tweak)
+    ask, c = unbound(conf, view.records), "192.168.50.200"
+    want = {"www.gov.br": "allowed", "gov.br": "allowed", "evil.gov.br": "list:bad", "a.evil.gov.br": "list:bad", "sub.evil.gov.br": "list:bad",
+            "ok.worst.com": "list:bad", "ads.com": "list:ads", "random.com": "not_allowed", "com": "not_allowed", "srv.lan": "record",
+            "pc.rede.interna": "allowed", "www.google.com": "safe_search", "www.google.com.br": "not_allowed", "x.org.br": "allowed"}
+    for n, reason in want.items():
+        status, got, _ = view.verdict(n, c)
+        assert got == reason, n
+        assert (ask(n, c) == "always_nxdomain") == (status == "blocked"), (n, ask(n, c))
+        assert ask(n, "192.168.50.9") in ("resolve", "record")
+
+
+def test_schedule():
+    s = Schedule(days=[0, 4], start="22:00", end="06:00")
+    at = lambda d, h: D.in_schedule(s, datetime(2026, 12, d, h))
+    assert at(21, 23) and at(22, 5) and at(25, 22) and at(26, 6)     # Monday 21, Friday 25
+    assert not at(21, 5) and not at(22, 23) and not at(21, 12)
+    pol = [{"id": "default", "name": "T", "blocked_domains": ["a.com"], "schedule": {"days": [2], "start": "08:00", "end": "18:00"}}]
+    assert build(config(policies=pol))[0].verdict("a.com", "10.0.0.1")[0] == "blocked"
+    assert build(config(policies=pol), datetime(2026, 12, 23, 19, 0))[0].verdict("a.com", "10.0.0.1")[0] == "allowed"
+
+
+def test_second_stage_render():
+    t = D.module.render(config(serve_dot=True, serve_doh=True, extra_clients=["198.51.100.0/24"],
+                               records=[{"id": "r", "name": "app.lan", "value": "10.0.0.8", "wildcard": True}],
+                               forward_zones=[{"id": "z", "domain": "50.168.192.in-addr.arpa", "servers": ["10.0.0.5", "fd00::5"]}]), "a")[0].content
+    assert 'interface-automatic-ports: "53 853 8053"' in t and "tls-service-key" in t
+    assert 'local-zone: "168.192.in-addr.arpa." nodefault' in t
+    assert 'name: "50.168.192.in-addr.arpa."\nforward-addr: 10.0.0.5\nforward-addr: fd00::5\n' in t
+    assert 'local-zone: "app.lan." redirect\nlocal-data: "app.lan. 300 IN A 10.0.0.8"' in t
+    assert "198.51.100.0/24" in D.networks(config(extra_clients=["198.51.100.0/24"]))
 
 
 def test_render_upstreams_and_records():
@@ -159,6 +207,8 @@ def test_log_line():
     assert (r["status"], r["ms"], r["client"], r["qtype"]) == ("allowed", 12.3, "192.168.50.200", "A")
     assert m.row(line.format("ok.com.", "NOERROR", 1))["status"] == "cached"
     assert m.row(line.format("ok.com.", "SERVFAIL", 0))["reason"] == "servfail"
+    m.cfg = config(anonymize_clients=True)
+    assert m.row(line.format("ok.com.", "NOERROR", 0))["client"] == ""
     assert m.row("[1] unbound[1:0] info: start of service") is None
 
 

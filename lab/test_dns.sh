@@ -53,7 +53,17 @@ printf '0.0.0.0 ads.example.com\n0.0.0.0 tracker.example.net\n' > /srv/www/ads.t
 printf '||casino.example.org^\n' > /srv/www/bad.txt
 python3 -c "
 for i in range(200000): print(f'host{i:06d}.blocked{i%977}.example')" > /srv/www/big.txt
-systemctl reset-failed; systemd-run -q --unit=isp-dns unbound -d -c /etc/unbound/isp.conf
+cat > /etc/unbound/office.conf <<X
+server:
+  interface: 10.10.2.1
+  access-control: 0.0.0.0/0 allow
+  chroot: ""
+  pidfile: ""
+  local-zone: "." redirect
+  local-data: ". 60 IN A 10.9.9.9"
+  local-data: ". 60 IN PTR pc.rede.interna."
+X
+systemctl reset-failed; systemd-run -q --unit=office-dns unbound -d -c /etc/unbound/office.conf; systemd-run -q --unit=isp-dns unbound -d -c /etc/unbound/isp.conf
 systemd-run -q --unit=isp-web python3 -m http.server 80 --bind 10.10.1.1 -d /srv/www
 EOF
 on client <<'EOF' >/dev/null 2>&1
@@ -216,6 +226,26 @@ base '' ',"dhcp":[{"id":"lan","interface":"lan","range_start":"192.168.50.150","
 apply; daemon
 is "a standby node does not serve DHCP" "$(lab ssh "$N" fw1 "echo backup > /run/argos/role; sleep 3; systemctl is-active argos-dnsmasq")" "inactive"
 is "it starts when it becomes master" "$(lab ssh "$N" fw1 "echo master > /run/argos/role; sleep 4; systemctl is-active argos-dnsmasq")" "active"
+
+echo "--- second stage"
+lab ssh "$N" fw1 "[ -f /etc/argos/tls.key ] || openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes -days 30 -keyout /etc/argos/tls.key -out /etc/argos/tls.crt -subj /CN=argos -addext subjectAltName=DNS:argos.lan 2>/dev/null; chmod 600 /etc/argos/tls.key"
+DAY=$(lab ssh "$N" fw1 "TZ=America/Sao_Paulo python3 -c 'import datetime;print(datetime.date.today().weekday())'")
+FZ='"forward_zones":[{"id":"z1","domain":"rede.interna","servers":["10.10.2.1"]},{"id":"z2","domain":"60.168.192.in-addr.arpa","servers":["10.10.2.1"]}]'
+base ",\"serve_dot\":true,\"serve_doh\":true,\"anonymize_clients\":true,\"extra_clients\":[\"198.51.100.0/24\"],$FZ" |
+  sed 's/"id":"r1",/"id":"r1","wildcard":true,/; s/"id":"balcao",/"id":"balcao","schedule":{"days":['$(((DAY + 3) % 7))']},/' | put
+apply; daemon; wait_for 's["dns"]["domains_blocked"]==3 and not s["dns"]["updating"]'
+asks <<EOF
+wildcard record | $D | qualquer.servidor.lan | A | NOERROR 192.168.50.7
+domain with its own server | $D | pc.rede.interna | A | NOERROR 10.9.9.9
+reverse names with their own server | $D | 5.60.168.192.in-addr.arpa | PTR | NOERROR pc.rede.interna.
+others still go to the main one | $D | www.example.net | A | NOERROR 203.0.113.80
+group outside its schedule is not filtered | 192.168.50.5 | casino.example.org | A | NOERROR 203.0.113.80
+the default group still is | $D | ads.example.com | A | NXDOMAIN
+EOF
+is "DNS over TLS for clients" "$(lab ssh "$N" client "dig +tls +short @192.168.50.2 www.example.net; dig +tls @192.168.50.2 ads.example.com | grep -o NXDOMAIN")" "203.0.113.80?NXDOMAIN"
+is "DNS over HTTPS for clients" "$(lab ssh "$N" client "dig +https -p 8053 +short @192.168.50.2 www.example.net; dig +https -p 8053 @192.168.50.2 ads.example.com | grep -o NXDOMAIN")" "203.0.113.80?NXDOMAIN"
+is "extra client network" "$(lab ssh "$N" isp "dig +time=2 +tries=1 +short -b 198.51.100.9 @10.10.1.2 www.example.net")" "203.0.113.80"
+is "log without client addresses" "$(lab ssh "$N" fw1 "sleep 1; grep -c . /tmp/rows; grep -c 192.168.50 /tmp/rows")" "[1-9]*?0"
 
 echo "--- 200 thousand domains"
 BIG=',{"id":"big","name":"Big","url":"http://10.10.1.1/big.txt"}'; BIGID=',"big"'
