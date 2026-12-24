@@ -89,9 +89,9 @@ $PY lab/lab.py push $LAB fw1 "$tmp/" /opt/argos
 t() { vm "bash /opt/argos/t.sh $1" | xargs; }
 
 echo '{"system":{"site_name":"um"}}' > "$tmp/c.json"; $PY lab/lab.py push $LAB fw1 "$tmp/c.json" /root/c.json
-vm 'ip route add default via 10.0.2.2 dev mgmt0; export DEBIAN_FRONTEND=noninteractive
+vm 'ip route add default via 10.0.2.2 dev mgmt0; rm -f /etc/resolv.conf; echo nameserver 10.0.2.3 >/etc/resolv.conf; export DEBIAN_FRONTEND=noninteractive
   printf "slapd slapd/%s\n" "password1 password labpass" "password2 password labpass" "domain string lab" "internal/adminpw password labpass" | debconf-set-selections
-  for i in 1 2 3 4; do apt-get update -q && apt-get install -yq --no-install-recommends slapd ldap-utils python3-ldap3 python3-cryptography && exit; sleep 8; done; exit 1' >"$tmp/apt.log" 2>&1 & apt=$!
+  apt-get update -q && apt-get install -yq --no-install-recommends slapd ldap-utils python3-ldap3 python3-cryptography' >"$tmp/apt.log" 2>&1 & apt=$!
 vm 'cd /opt/argos; sed s/um/quebra/ /root/c.json >/root/q.json; python3 -m argos apply /root/q.json; [ $? = 1 ] && ! nft list tables | grep -q coretest && [ -z "$(ls /etc/argos/rendered)" ]' 2>/dev/null
 is "failed first install leaves nothing loaded" $? 0
 vm 'cd /opt/argos; python3 -m argos apply /root/c.json && echo senha-de-teste-1 | python3 -m argos passwd chefe'
