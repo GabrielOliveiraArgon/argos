@@ -120,8 +120,8 @@ Based on the design in the project files (`controle-dispositivos/projeto.md`); t
   `<name>-<node>.json` is written only by that node; any other only by the active one. A BACKUP that becomes MASTER applies what it holds.
 
 ## Notary office rules (CNJ)
-- `system.office_class` (1, 2, 3 or not told) only changes advice. The wizard asks it, optional ("class"), and recommends the ids package to every
-  class, in block mode after a period of detection. No text of ARGOS claims compliance with any rule.
+- `system.office_class` (1, 2, 3 or not told) only changes advice. The wizard asks it, optional ("class"). The packages screen (ui2) recommends ids
+  to every class, in block mode after a period of detection: the wizard installs no packages. No text of ARGOS claims compliance with any rule.
 - ids: both modes are required. In block mode, if Suricata stops, traffic goes on and a warning shows (queue bypass).
 
 ## Monitoring (services)
