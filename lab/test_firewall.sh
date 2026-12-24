@@ -174,6 +174,7 @@ try "nothing comes in from the WAN over IPv6" "FAILED*" isp fd00:50::100 8080
 try "panel is closed on the WAN" "FAILED*" isp 10.10.1.2 8443
 try "panel opens from the LAN" "192.168.50.100 on 8443" client 192.168.50.1 8443
 is "WAN does not answer ping" "1" "$(on isp 'ping -c1 -W1 10.10.1.2 >/dev/null; echo $?')"
+gather
 isnt "default drop is counted" "0" "$(count default)"
 
 echo "# port and address blocking"
@@ -192,6 +193,7 @@ try "other ports stay open" "10.10.1.2 on 80" client 203.0.113.10 80
 try "blocked network" "FAILED TimeoutError*" client 10.10.2.1 80
 try "an earlier allow wins" "10.10.2.2 on 8081" client 10.10.2.1 8081
 try "panel survives a rule that drops all input" "192.168.50.100 on 8443" client 192.168.50.1 8443
+gather
 isnt "rule counter counts" "0" "$(count smtp)"
 is "log carries the rule and the action" "argos:smtp:drop" "$(on fw1 "grep -a -o -m1 'argos:smtp:drop' /root/log.pcap | head -1")"
 
@@ -217,20 +219,24 @@ is "reflection, address known only at run time" "* on 8080" "$(on client "ip net
 is "reflection, configured address" "* on 8080" "$(on client "ip netns exec srv $PROBE 10.10.2.2 3390")"
 try "a forward cannot take the panel from the LAN" "192.168.50.100 on 8443" client 192.168.50.1 8443
 
+gather
 echo "# links"
 on fw1 "timeout 5 tcpdump -nn -i wan0 'src host 10.10.2.2' 2>/dev/null; true" >"$TMP/leak" & P=$!
 sleep 1.5
 try "WAN2 forward answers a remote client" "203.0.113.10 on 8080" isp 10.10.2.2 3390 --from 203.0.113.10
 is "WAN2 ping answers a remote client" "0" "$(on isp 'ping -c1 -W1 -I 203.0.113.10 10.10.2.2 >/dev/null; echo $?')"
+gather
 wait $P
 is "neither answer leaves by WAN1" "" "$(cat "$TMP/leak")"
 is "pinned rule loads" "applied in*" "$(apply '{"rules":[{"id":"pin","action":"allow","protocol":"tcp","destination":{"ports":["8081"]},"gateway":"gw2"}]}')"
 try "rule pinned to link 2" "10.10.2.2 on 8081" client 203.0.113.10 8081
 try "the rest stays on link 1" "10.10.1.2 on 80" client 203.0.113.10 80
+gather
 client 203.0.113.10 9000 stream 400 >"$TMP/s1" & P=$!
 sleep 1.5
 on fw1 "ip route replace default via 10.10.2.1 dev wan1"
 try "a new connection follows the new default route" "10.10.2.2 on 80" client 203.0.113.10 80
+gather
 wait $P
 is "an open connection stays on its link" "received 400 of 400*" "$(cat "$TMP/s1")"
 on fw1 "ip route replace default via 10.10.1.1 dev wan0"
@@ -243,10 +249,12 @@ try "DNS over TLS refused" "FAILED* after 0.*" client 203.0.113.10 853
 try "known DNS over HTTPS refused" "FAILED* after 0.*" client 1.1.1.1 443
 try "other HTTPS works" "10.10.1.2 on 443" client 203.0.113.10 443
 
+gather
 echo "# limits"
 is "limits load" "applied in*" "$(apply '{"rules":[{"id":"few","action":"allow","protocol":"tcp","destination":{"ports":["9000"]},"max_conn_per_source":3}],
  "port_forwards":[{"id":"web","interface":"wan1","external_port":"3390","target":"192.168.50.100","target_port":8080}]}')"
 try "connections per source" "opened 3" client 203.0.113.10 9000 hold 5
+gather
 burst=$(isp 10.10.1.2 3390 burst 600)
 n=$(cut -d' ' -f2 <<<"$burst")
 if [[ "$n" =~ ^[0-9]+$ ]] && [ "$n" -ge 150 ] && [ "$n" -lt 500 ]; then ok "a flood from one source is cut ($burst)"; else bad "a flood from one source is cut" "$burst"; fi
@@ -260,6 +268,7 @@ isp 10.10.1.2 3390 stream 1200 >"$TMP/in" & P2=$!
 sleep 1
 on fw1 "for i in \$(seq 12); do python3 /root/t/apply.py '{$FWD,\"rules\":[{\"id\":\"n'\$i'\",\"action\":\"drop\",\"protocol\":\"tcp\",\"destination\":{\"ports\":[\"25\"]}}]}'; done" >"$TMP/swaps" 2>&1
 is "transfers still running after the last change" "2" "$(jobs -r | wc -l)"
+gather
 wait $P1 $P2
 is "12 rule changes applied" "12" "$(grep -c '^applied' "$TMP/swaps")"
 is "outgoing transfer survived" "received 1200 of 1200*" "$(cat "$TMP/out")"
@@ -273,6 +282,7 @@ import pathlib
 from argos.modules.firewall import module, PATH
 print(module.check({PATH: pathlib.Path(\"/root/broken.nft\")})[0])'" | head -1)"
 try "the running rules did not change" "10.10.1.2 on 80" client 203.0.113.10 80
+gather
 is "other tables are left alone" "*table inet other*" "$(on fw1 'nft add table inet other; python3 /root/t/apply.py >/dev/null; nft list tables; nft delete table inet other' | tr '\n' ' ')"
 on fw1 "python3 -c '
 import json
