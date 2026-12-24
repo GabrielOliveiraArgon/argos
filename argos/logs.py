@@ -4,7 +4,10 @@ A pipe, not a file: if this daemon stops, the log lines are lost but /run never 
 ulogd numbers every packet, so lines lost on the way are noticed and reported.
 """
 import asyncio
+import csv
 import fcntl
+import io
+import json
 import os
 import re
 import socket
@@ -14,7 +17,8 @@ import sys
 import time
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Dict, List
+from typing import Annotated, Any, Dict, Iterator, List, Literal, Optional
+from zoneinfo import ZoneInfo
 
 from .contracts import RENDERED, RUN, Config, Context, File
 
@@ -44,6 +48,17 @@ PREFIX = re.compile(r"argos:([a-z0-9_]{1,40}):(allow|drop|reject)\s*\Z")
 PROTO = {"1": "icmp", "2": "igmp", "6": "tcp", "17": "udp", "47": "gre", "50": "esp", "58": "icmpv6", "112": "vrrp"}
 SEVERITY = {"critical": 2, "error": 3, "warn": 4, "info": 6}
 GAP_EVENT_S = 60
+EXPORT_ROWS, EXPORT_PAGE = 200_000, 1000
+EXPORT = {                                            # column -> heading, in the order of the file
+    "events": {"ts": "Data e hora", "level": "Nível", "source": "Parte", "message": "Acontecimento", "data": "Detalhes"},
+    "dns": {"ts": "Data e hora", "status": "Resultado", "name": "Site", "client": "Computador", "qtype": "Tipo",
+            "reason": "Motivo", "policy": "Política", "ms": "Tempo (ms)"},
+    "fw": {"ts": "Data e hora", "action": "Resultado", "rule": "Regra", "proto": "Protocolo", "src": "Origem", "sport": "Porta de origem",
+           "dst": "Destino", "dport": "Porta de destino", "iface_in": "Entrou por", "iface_out": "Saiu por", "length": "Tamanho"}}
+WORDS = {"level": {"info": "Informação", "warn": "Atenção", "error": "Erro", "critical": "Crítico"},
+         "status": {"allowed": "Liberado", "cached": "Da memória", "blocked": "Bloqueado", "error": "Erro"},
+         "action": {"allow": "Permitido", "drop": "Bloqueado", "reject": "Recusado"}}
+KIND_NAMES = {"events": "acontecimentos", "dns": "sites consultados", "fw": "firewall"}
 
 
 def _int(v):
@@ -146,6 +161,42 @@ class Reader:
             self._told, self._told_at = self.lost, now
 
 
+def export_csv(store, kind: str, filters: Dict[str, Any], tz: ZoneInfo, hide_client: bool) -> Iterator[bytes]:
+    """The log as a spreadsheet, a page at a time: no long read holds the database while a slow browser downloads."""
+    cols = {c: title for c, title in EXPORT[kind].items() if not (hide_client and c == "client")}
+
+    def cell(col, v):
+        if v is None:
+            return ""
+        if col == "ts":
+            return datetime.fromtimestamp(v, tz).strftime("%d/%m/%Y %H:%M:%S")
+        if col == "data":
+            v = json.dumps(v, ensure_ascii=False)
+        elif isinstance(v, float):
+            return str(round(v, 1)).replace(".", ",")   # Brazilian Excel reads 1.5 as a date
+        v = str(WORDS.get(col, {}).get(v, v))
+        return "'" + v if v[:1] in ("=", "+", "-", "@", "\t", "\r") else v   # spreadsheets run these as formulas
+
+    out = io.StringIO()
+    write = csv.writer(out, delimiter=";").writerow
+    out.write("\ufeff")                               # without it Excel breaks the accents
+    write(cols.values())
+    left, before = EXPORT_ROWS, None
+    while True:
+        rows = getattr(store, kind)(**filters, before=before, limit=EXPORT_PAGE)
+        for r in rows[:left]:
+            write([cell(c, r[c]) for c in cols])
+        if len(rows) > left:
+            write([f"Arquivo cortado em {EXPORT_ROWS} linhas. Escolha um período menor para ver o restante."])
+        yield out.getvalue().encode()
+        out.seek(0)
+        out.truncate()
+        if len(rows) < EXPORT_PAGE or len(rows) > left:
+            return
+        left -= len(rows)
+        before = rows[-1]["id"]
+
+
 class Logs:
     """Also a contracts.Module: it owns ulogd.conf and argos-ulogd."""
     name = "logs"
@@ -177,6 +228,35 @@ class Logs:
     def status(self) -> Dict[str, Any]:
         r = self._reader
         return {"fw_lines": r.lines if r else 0, "fw_lost": r.lost if r else 0, "warnings": self._warnings}
+
+    def router(self, engine, ctx: Context):
+        from fastapi import APIRouter, HTTPException, Query, Request
+        from fastapi.responses import StreamingResponse
+        from .api import NO_CLIENTS
+        from .auth import require_user
+        r = APIRouter()
+        # Annotated, because FastAPI gives a Query object shared as a default the name of the first parameter only.
+        Text = Annotated[Optional[str], Query(max_length=253)]
+        Moment = Annotated[Optional[float], Query(ge=0, le=1e11)]                 # also refuses NaN
+
+        @r.get("/{kind}/export")
+        def export(request: Request, kind: Literal["events", "dns", "fw"], q: Text = None, status: Text = None,
+                   client: Text = None, rule: Text = None, since: Moment = None, until: Moment = None):
+            user = require_user(request)
+            # The same refusals as GET /api/logs/{kind}, in api.py.
+            hide = kind == "dns" and not request.app.state.auth.sees_clients(request.scope["argos_token"])
+            if hide and client:
+                raise HTTPException(403, NO_CLIENTS)
+            if hide and q and re.fullmatch(r"[0-9a-fA-F.:]+", q):
+                raise HTTPException(422, "digite um pedaço maior do nome do site: esta busca também serviria para um endereço")
+            given = {"q": q, "status": status, "client": client, "rule": rule, "since": since, "until": until}
+            filters = {k: v for k, v in given.items() if v is not None}
+            tz = ZoneInfo(ctx.get_config().system.timezone)
+            ctx.store.event("info", "audit", f"{user} exportou os registros: {KIND_NAMES[kind]}", {"user": user, "kind": kind, **filters})
+            name = f"argos-{kind}-{datetime.now(tz):%Y-%m-%d}.csv"
+            return StreamingResponse(export_csv(ctx.store, kind, filters, tz, hide), media_type="text/csv; charset=utf-8",
+                                     headers={"content-disposition": f'attachment; filename="{name}"'})
+        return r
 
     async def run(self, ctx: Context) -> None:
         syslog = Syslog(ctx.get_config)

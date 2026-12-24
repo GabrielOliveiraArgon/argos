@@ -355,8 +355,12 @@ class Store:
         with closing(sqlite3.connect(f"file:{self.path}?mode=ro", uri=True, timeout=10)) as db:
             return db.execute(sql, args).fetchall()
 
-    def _page(self, table, q, before, limit, **filters):
+    def _page(self, table, q, before, limit, since=None, until=None, **filters):
         where, args = [], []
+        for op, ts in ((">=", since), ("<=", until)):
+            if ts is not None:
+                where.append(f"ts {op} ?")
+                args.append(ts)
         for name, value in filters.items():
             if value:
                 where.append(f"{FILTER[table][name]} = ?")
@@ -374,22 +378,22 @@ class Store:
                           (*args, max(1, min(int(limit), 1000))))
         return [dict(zip(("id",) + COLS[table], r)) for r in rows]
 
-    def events(self, q=None, status=None, client=None, rule=None, before=None, limit=100) -> List[dict]:
+    def events(self, q=None, status=None, client=None, rule=None, before=None, limit=100, since=None, until=None) -> List[dict]:
         """status is the level. Events have no client and no rule, so those filters match nothing."""
         if client or rule:
             return []
-        rows = self._page("events", q, before, limit, status=status)
+        rows = self._page("events", q, before, limit, since, until, status=status)
         for r in rows:
             r["data"] = json.loads(r["data"]) if r["data"] else None
         return rows
 
-    def dns(self, q=None, status=None, client=None, rule=None, before=None, limit=100) -> List[dict]:
+    def dns(self, q=None, status=None, client=None, rule=None, before=None, limit=100, since=None, until=None) -> List[dict]:
         """rule is the policy id."""
-        return self._page("dns", q, before, limit, status=status, client=client, rule=rule)
+        return self._page("dns", q, before, limit, since, until, status=status, client=client, rule=rule)
 
-    def fw(self, q=None, status=None, client=None, rule=None, before=None, limit=100) -> List[dict]:
+    def fw(self, q=None, status=None, client=None, rule=None, before=None, limit=100, since=None, until=None) -> List[dict]:
         """status is the action, client the source address."""
-        return self._page("fw", q, before, limit, status=status, client=client, rule=rule)
+        return self._page("fw", q, before, limit, since, until, status=status, client=client, rule=rule)
 
     def series(self, name: str, label: str = "", since: Optional[float] = None, until: Optional[float] = None,
                points: int = 300) -> List[List[float]]:
