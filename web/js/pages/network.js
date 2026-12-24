@@ -5,7 +5,7 @@ import { S, on, edit, canEdit, seesClients, newId, saveItem, ifName, ifOpts, rol
 import { actions, addBtn, onOff } from "../crud.js";
 import { V, bps, dateTime, plural } from "../format.js";
 
-const TABS = [["#/rede", "Portas de rede"], ["#/rede/dhcp", "DHCP"], ["#/rede/aparelhos", "Aparelhos"], ["#/rede/rotas", "Rotas"]];
+const TABS = [["#/rede", "Portas de rede"], ["#/rede/dhcp", "DHCP"], ["#/rede/aparelhos", "IPs entregues"], ["#/rede/rotas", "Rotas"]];
 const ifs = (c) => c.interfaces, routes = (c) => c.static_routes, scopes = (c) => c.dhcp;
 const MODE = { static: "IP fixo", dhcp: "Automático (DHCP)", pppoe: "Discagem PPPoE", unmanaged: "Definido no Debian" };
 
@@ -69,7 +69,7 @@ function dhcp(body, ctx, acts) {
     mount(acts, addBtn("Nova faixa", () => scopeForm())); const all = scopes(S.draft);
     mount(body, all.length ? all.map((s) => { const list = (c) => scopes(c).find((x) => x.id === s.id).reservations, name = (r) => r.description || r.hostname || r.mac;
       return panel(ifName(s.interface), table([{ label: "", cls: "keep", cell: (r) => onOff(name(r), list, r) }, { label: "Aparelho", cell: (r) => h("strong", name(r)) }, { label: "IP", cell: (r) => r.address }, { label: "MAC", cell: (r) => r.mac }, { label: "", cls: "act", cell: (r) => actions(name(r), list, r, (y) => reserveForm(s, y)) }], s.reservations,
-        { rowProps: (r) => ({ class: r.enabled ? null : "off" }), empty: h("p.muted", { style: { padding: "0 18px 18px" } }, "Nenhuma reserva. Reserve um IP para impressoras e servidores, ou faça isso em Aparelhos.") }), { flush: true, sub: `De ${s.range_start} a ${s.range_end}, ${plural(s.reservations.length, "reserva", "reservas")}`,
+        { rowProps: (r) => ({ class: r.enabled ? null : "off" }), empty: h("p.muted", { style: { padding: "0 18px 18px" } }, "Nenhuma reserva. Reserve um IP para impressoras e servidores, ou faça isso em IPs entregues.") }), { flush: true, sub: `De ${s.range_start} a ${s.range_end}, ${plural(s.reservations.length, "reserva", "reservas")}`,
         actions: [onOff(`DHCP em ${ifName(s.interface)}`, scopes, s), addBtn("Reservar IP", () => reserveForm(s), "sm"), actions(`DHCP em ${ifName(s.interface)}`, scopes, s, scopeForm)] }); }) : panel(null, empty("O DHCP está desligado", "Ative para o ARGOS distribuir os IPs da rede. Antes, desligue o DHCP do roteador ou servidor atual.", addBtn("Nova faixa", () => scopeForm()))));
   });
 }

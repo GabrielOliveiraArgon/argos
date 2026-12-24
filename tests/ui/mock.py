@@ -12,6 +12,7 @@ import random
 import re
 import sys
 import time
+from urllib.parse import unquote
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -77,6 +78,17 @@ def demo():
                "nodes": {"a": {"name": "argos-a", "sync_address": "172.31.255.1", "priority": 150}, "b": {"name": "argos-b", "sync_address": "172.31.255.2", "priority": 100}},
                "virtual_ips": [{"id": "vlan", "interface": "lan", "address": "192.168.0.1/24", "vrid": 10, "description": "Gateway da rede"},
                                {"id": "vwan1", "interface": "wan1", "address": "203.0.113.4/29", "vrid": 11, "description": "Entrada da fibra"}]},
+        "packages": ["qos", "portal", "nrpe", "ups", "openvpn", "wireguard"],
+        "qos": {"links": [{"interface": "wan1", "download_kbit": 285000, "upload_kbit": 142000}], "default_class": "naveg",
+                "classes": [{"id": "voz", "description": "Voz e vídeo", "priority": 1, "min_pct": 20}, {"id": "naveg", "description": "Navegação", "priority": 4, "min_pct": 20}],
+                "limits": [{"id": "rec", "description": "Recepção", "clients": ["192.168.0.64/27"], "download_kbit": 20000, "upload_kbit": 5000}]},
+        "services": {"nrpe_clients": ["192.168.0.50"], "ddns": [{"id": "casa", "provider": "dyndns2", "hostname": "cartorio.ddns.example", "server": "members.ddns.example", "username": "cartorio", "token": "t0ken"}]},
+        "devices": {"people": [{"id": "ana", "name": "Ana Souza", "department": "Atendimento"}, {"id": "bruno", "name": "Bruno Lima", "department": "Protocolo"}],
+                    "known": [{"id": "balcao1", "name": "Balcão 1", "kind": "computer", "macs": ["3c:52:82:10:aa:00"], "person": "ana", "limits": {"download_kbit": 20000, "quota": {"megabytes": 5000, "action": "block"}}},
+                              {"id": "impressora", "name": "Impressora do balcão", "kind": "printer", "macs": ["3c:52:82:10:aa:01"]},
+                              {"id": "celular", "name": "Celular do Bruno", "kind": "phone", "macs": ["3c:52:82:10:aa:02"], "person": "bruno", "blocked": True},
+                              {"id": "filial", "name": "Notebook da VPN", "kind": "computer", "addresses": ["10.8.0.2"]}],
+                    "group_limits": [{"policy": "recepcao", "limits": {"download_kbit": 10000, "allowed_times": [{"days": [0, 1, 2, 3, 4], "start": "08:00", "end": "18:00"}]}}]},
         "system": {"site_name": "1º Ofício de Exemplo", "users": [
             {"username": "admin", "password_hash": "h", "role": "admin", "totp_secret": "ABCDEFGHIJKLMNOP"},
             {"username": "consulta", "password_hash": "h", "role": "viewer"}]},
@@ -92,6 +104,8 @@ def reset(**mode):
     MODE.clear()
     MODE.update({"setup": False, "slow": 0, "fail": [], "empty": False, "ha_role": "master", "gw1": True, "confirm_s": 60, "login": True, **mode})
     cfg = Config() if MODE["empty"] or MODE["setup"] else demo()
+    for k in ("vouchers", "gone", "paused"):
+        S.pop(k, None)
     S.update(rev=42, cfg=cfg, prev=None, pending=None, user=None, boot=time.time() - 912345, revs=[
         {"revision": 42, "ts": time.time() - 7200, "user": "admin", "comment": "Bloqueio de jogos"}, {"revision": 41, "ts": time.time() - 90000, "user": "admin", "comment": "Link reserva"},
         {"revision": 40, "ts": time.time() - 400000, "user": "instalador", "comment": "Configuração inicial"}])
@@ -396,9 +410,9 @@ def dns_row(i, t):
 
 def fw_row(i, t):
     r = random.Random(i * 7)
-    rule = r.choice(["default", "default", "sem_smb", "sem_smtp"])
+    rule = r.choice(["default", "default", "sem_smb", "sem_smtp", "not_resolved"])
     inb = rule == "default"
-    return {"id": i, "ts": t, "rule": rule, "action": "reject" if rule == "sem_smtp" else "drop", "iface_in": "wan1" if inb else "lan", "iface_out": "" if inb else "wan1", "proto": r.choice(["tcp", "tcp", "udp"]),
+    return {"id": i, "ts": t, "rule": rule, "action": "reject" if rule in ("sem_smtp", "not_resolved") else "drop", "iface_in": "wan1" if inb else "lan", "iface_out": "" if inb else "wan1", "proto": r.choice(["tcp", "tcp", "udp"]),
             "src": f"198.51.100.{r.randint(2, 250)}" if inb else f"192.168.0.{r.randint(100, 118)}", "sport": r.randint(1025, 65000), "dst": "203.0.113.2" if inb else f"198.51.100.{r.randint(2, 250)}",
             "dport": r.choice([22, 23, 445, 3389, 8080]) if inb else (25 if rule == "sem_smtp" else 445), "length": 60}
 
@@ -509,6 +523,172 @@ def dns_check(domain: str, client: str = ""):
 @app.get("/api/dhcp/leases")
 def leases():
     return [] if MODE["empty"] else [{"mac": f"3c:52:82:10:aa:{n:02x}", "address": f"192.168.0.{100 + n}" if n != 1 else "192.168.0.40", "hostname": h, "expires": time.time() + 3600 * n, "static": n == 1} for n, h in enumerate(["balcao-01", "impressora-balcao", "protocolo-02", "", "notas-01"], 0)]
+
+
+def usage_of(n):
+    return {"up_bps": 41000 * n, "down_bps": 910000 * n, "day": {"up": 31000000 * n, "down": 870000000 * n}, "week": {"up": 160000000 * n, "down": 4100000000 * n}, "month": {"up": 640000000 * n, "down": 17000000000 * n}}
+
+
+@app.get("/api/devices")
+def devices_live():
+    t, out = time.time(), []
+    if not sees_clients():
+        return err(403, "Seu usuário não pode ver os aparelhos.")
+    for n, d in enumerate(S["cfg"].devices.known):
+        until = S.get("paused", {}).get(d.id, 0)
+        lim = d.limits and json.loads(d.limits.json())
+        out.append({"id": d.id, "state": "blocked" if d.blocked else "paused" if until > t else "ok", "paused_until": until if until > t else None, "group": "default", "addresses": d.addresses or [f"192.168.0.{100 + n}"], "interface": "lan",
+                    "first_seen": t - 9e6, "last_seen": t - 7200 * n, "online": n < 2, "behind_router": False, "limits": lim, **usage_of(1 if n < 2 else 0),
+                    "quota": {"used": 4300000000, "limit": lim["quota"]["megabytes"] * 1000000, "period": lim["quota"]["period"], "since": t - 36000} if lim and lim["quota"] else None})
+    known = {m for d in S["cfg"].devices.known for m in d.macs}
+    strangers = [{"mac": m, "address": a, "interface": "lan", "first_seen": t - 600, "last_seen": t, "waiting": S["cfg"].devices.approval == "enforce", "private_mac": p, "behind_router": False, "online": True, **usage_of(1)}
+                 for m, a, p in (("3c:52:82:10:aa:09", "192.168.0.117", False), ("da:a1:19:00:10:02", "192.168.0.118", True)) if m not in known]
+    return {"devices": out, "strangers": [] if MODE["empty"] else strangers, "starts": {}, "node": "a"}
+
+
+@app.post("/api/devices/{did}/pause")
+async def device_pause(did: str, request: Request):
+    b = await request.json()
+    if did == "impressora" and MODE.get("lockout"):
+        return err(409, "Este é o computador que você está usando.", "self_lockout")
+    S.setdefault("paused", {})[did] = b.get("until") or time.time() + b["minutes"] * 60
+    return {"until": S["paused"][did]}
+
+
+@app.delete("/api/devices/{did}/pause")
+def device_resume(did: str):
+    S.setdefault("paused", {}).pop(did, None)
+    return {}
+
+
+@app.get("/api/devices/{key}/usage")
+def device_usage(key: str, step: str = "day", since: float = 0):
+    gap = {"hour": 3600, "day": 86400, "month": 2592000}[step]
+    n = min(60, int((time.time() - since) / gap))
+    return {"step": step, "points": [{"start": time.time() - (n - i) * gap, "up": int(wave("up", i * 700) * 4e7), "down": int(wave("down", i * 900) * 9e8)} for i in range(n)]}
+
+
+@app.get("/api/devices/{key}/connections")
+def device_connections(key: str):
+    return {"connections": [{"address": "192.168.0.100", "direction": "out", "protocol": "tcp", "remote": f"198.51.100.{n}", "port": 443, "state": "established", "up": 9000 * n, "down": 310000 * n} for n in (12, 40, 77)]}
+
+
+def device_sites(request):
+    me = next((u for u in S["cfg"].system.users if u.username == S["user"]["username"]), None)
+    if not me or not me.site_reports:
+        return err(403, "seu usuário não tem permissão para abrir relatórios de sites")
+    if not S["cfg"].devices.site_reports:
+        return err(409, "os relatórios de sites estão desligados")
+    why = unquote(request.headers.get("x-argos-reason", ""))
+    if not 5 <= len(why) <= 200:
+        return err(422, "informe o motivo da consulta, com 5 a 200 caracteres")
+    MODE["reason"] = why
+    return {"since": float(request.query_params["since"]), "until": float(request.query_params["until"]), "sites": [{"name": n, "queries": 90 - i * 9, "blocked": i % 3, "periods": 3, "first": time.time() - 80000, "last": time.time() - i * 900} for i, n in enumerate(NAMES[:5])]}
+
+
+@app.get("/api/devices/people/{person}/sites")
+def person_sites(person: str, request: Request):
+    return device_sites(request)
+
+
+@app.get("/api/devices/{key}/sites")
+def one_sites(key: str, request: Request):
+    return device_sites(request)
+
+
+CATALOG = json.loads((Path(__file__).parent / "packages.json").read_text())
+JOBS = {}
+
+
+@app.get("/api/packages")
+def packages():
+    busy = {j["package"]: i for i, j in JOBS.items() if job(i)["state"] == "running"}
+    return [{"unavailable": None, **p, "installed": p["id"] in S["cfg"].packages, "ready": p["id"] in S["cfg"].packages, "job": busy.get(p["id"]), "error": None} for p in CATALOG]
+
+
+@app.get("/api/packages/jobs/{jid}")
+def job(jid: str):
+    j = JOBS.get(jid)
+    if not j:
+        return err(404, "tarefa não encontrada, o painel pode ter reiniciado")
+    if j["state"] == "running" and time.time() > j["started"] + 1.5:
+        d = json.loads(S["cfg"].json())
+        d["packages"] = [x for x in d["packages"] if x != j["package"]] + ([j["package"]] if j["action"] == "install" else [])
+        S.update(cfg=Config.parse_obj(d), rev=S["rev"] + 1)
+        j["state"] = "done"
+    return j
+
+
+@app.post("/api/packages/{pid}/{action}")
+def package_do(pid: str, action: str):
+    jid = f"j{len(JOBS)}"
+    JOBS[jid] = {"id": jid, "package": pid, "action": action, "state": "running", "started": time.time(), "error": None}
+    return JOBS[jid]
+
+
+@app.get("/api/services/status")
+def services_status():
+    return {"units": {}, "clock": {"synced": True}, "ddns": [{"id": d.id, "hostname": d.hostname, "address": "203.0.113.2", "updated": time.time() - 5000, "error": None} for d in S["cfg"].services.ddns if d.enabled],
+            "balancers": {}, "ups": {"connected": True, "on_battery": False, "charge": 100, "runtime_s": 1860, "load": 21, "replace": False} if "ups" in S["cfg"].packages else None, "warnings": []}
+
+
+@app.post("/api/services/notifications/test")
+def services_test():
+    return {"ok": True}
+
+
+@app.post("/api/services/ddns/{did}/update")
+def ddns_update(did: str):
+    return {"ok": True}
+
+
+@app.get("/api/services/neighbors")
+def neighbors():
+    return {}
+
+
+@app.get("/api/services/backups")
+def backups():
+    return [] if MODE["empty"] else [{"name": f"argos-r4{d - 20}-2026-12-{d}.argos", "date": f"2026-12-{d}", "bytes": 48211} for d in (24, 23, 22)]
+
+
+def vouchers():
+    return S.setdefault("vouchers", {"v1": {"id": "v1", "code": "K7PM-4XQ9", "minutes": 480, "until": time.time() + 2e6, "mac": "da:a1:19:00:10:07"}, "v2": {"id": "v2", "code": "H3TR-8WNC", "minutes": 480, "until": time.time() + 2e6, "mac": None}})
+
+
+@app.get("/api/portal")
+def portal():
+    on = bool(S["cfg"].portal.interfaces) and "portal" in S["cfg"].packages
+    gone = S.get("gone", set())
+    sessions = [{"mac": "da:a1:19:00:10:07", "address": "10.99.0.51", "start": time.time() - 900, "end": time.time() + 27000, "voucher": "v1"}] if on and "da:a1:19:00:10:07" not in gone else []
+    used = sum(bool(v["mac"]) for v in vouchers().values())
+    return {"active": on, "serving": on, "warnings": [], "sessions": sessions, "vouchers": {"free": len(vouchers()) - used, "used": used}}
+
+
+@app.delete("/api/portal/sessions/{mac}")
+def portal_end(mac: str):
+    S.setdefault("gone", set()).add(mac)
+    vouchers().pop("v1", None)
+    return {"ok": True}
+
+
+@app.get("/api/portal/vouchers")
+def portal_vouchers():
+    return {"vouchers": list(vouchers().values())}
+
+
+@app.post("/api/portal/vouchers")
+async def portal_create(request: Request):
+    b = await request.json()
+    new = [{"id": f"n{len(vouchers()) + i}", "code": f"AB{i:02d}-TEST", "minutes": b["minutes"], "until": time.time() + b["days"] * 86400, "mac": None} for i in range(b["count"])]
+    vouchers().update({v["id"]: v for v in new})
+    return {"vouchers": new}
+
+
+@app.delete("/api/portal/vouchers/{vid}")
+def portal_drop(vid: str):
+    vouchers().pop(vid, None)
+    return {"ok": True}
 
 
 @app.post("/api/tools/{tool}")

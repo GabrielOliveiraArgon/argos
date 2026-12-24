@@ -34,6 +34,8 @@ export function mount(el, ...kids) {
 }
 
 const ICONS = {
+  device: "M4 5h12v9H4zM2 18h12M18 9h4v10h-4z",
+  bell: "M6 17V11a6 6 0 0 1 12 0v6l2 2H4zM10 21h4", gauge: "M4 18a9 9 0 1 1 16 0M12 14l4-5M12 14h.01", box: "M4 8l8-4 8 4v9l-8 4-8-4zM4 8l8 4 8-4M12 12v9", key: "M8 11a4 4 0 1 0 0 8 4 4 0 0 0 0-8zM11 12l8-8M16 7l3 3", wifi: "M3 9c5-5 13-5 18 0M6 13c3-3 9-3 12 0M9.500 16.500c1.500-1.300 3.500-1.300 5 0M12 20h.01",
   home: "M4 11l8-7 8 7M6 9.500V20h12V9.500M10 20v-6h4v6", shield: "M12 3l7 2.500v6c0 4.500-2.800 7.700-7 9.500-4.200-1.800-7-5-7-9.500v-6zM9 12l2 2 4-4",
   swap: "M4 8h14l-3.500-3.500M20 16H6l3.500 3.500", tag: "M4 4h7l9 9-7 7-9-9zM8 8h.01", globe: "M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18zM3 12h18M12 3c5 5.500 5 12.500 0 18-5-5.500-5-12.500 0-18",
   links: "M4 18h.01M4 18c0-6 3-9 9-9h6M4 18c4 0 6-1 9-1h6M16 6l3 3-3 3M16 14l3 3-3 3", pair: "M4 4h7v16H4zM13 4h7v16h-7zM7 8h1M16 8h1M7 12h1M16 12h1",
@@ -138,7 +140,7 @@ const words = (s) => [...new Set(s.split(/[\s,;]+/).filter(Boolean))];
 
 /**
  * fields: {k, label, type, opts, help, ph, check, req, nul, if(values), off, more}
- * type: text number select switch list checks seg password note. `nul`: empty means null.
+ * type: longtext text number select switch list checks seg password note. `nul`: empty means null.
  * `off`: value to store when the field is hidden. `more`: goes under "Mais opções".
  */
 export function form(fields, value) {
@@ -165,6 +167,8 @@ export function form(fields, value) {
       } else if (f.type === "list") {
         input = h("textarea", { id, rows: f.rows || 3, placeholder: f.ph, spellcheck: "false", "aria-describedby": desc, value: (v || []).join("\n") });
         read = () => words(input.value).map(f.map || ((x) => x));
+      } else if (f.type === "longtext") {
+        input = h("textarea", { id, rows: f.rows || 5, maxlength: f.len, placeholder: f.ph, "aria-describedby": desc, value: v ?? "" }); read = () => input.value.trim();
       } else {
         const t = f.type === "number" ? "number" : f.type || "text";
         input = h("input.input", { id, type: t, value: v ?? "", placeholder: f.ph, step: f.step, min: f.min, max: f.max, maxlength: f.len, autocomplete: f.auto || "off", spellcheck: "false", "aria-describedby": desc });

@@ -8,7 +8,9 @@ import { ACTION, ruleName } from "./rules.js";
 
 const DNS = { allowed: ["Liberado", "good"], cached: ["Da memória", ""], blocked: ["Bloqueado", "bad"], error: ["Erro", "warn"] };
 const LV = { info: ["Informação", ""], warn: ["Atenção", "warn"], error: ["Erro", "bad"], critical: ["Crítico", "bad"] };
-const ruleOf = (id) => (id === "default" ? "Bloqueio padrão" : ((r) => (r ? ruleName(r) : id))(S.base.firewall.rules.find((x) => x.id === id)));
+const SYSTEM = { default: "Bloqueio padrão", encrypted_dns: "DNS criptografado de terceiros", not_resolved: "Endereço não consultado pelo DNS" };
+const WHY = { not_resolved: "Este grupo só acessa sites abertos pelo nome. O acesso direto por IP é recusado.", encrypted_dns: "O computador tentou usar outro DNS com criptografia, que escaparia do filtro." };
+const ruleOf = (id) => (SYSTEM[id] || ((r) => (r ? ruleName(r) : id))(S.base.firewall.rules.find((x) => x.id === id)));
 const polName = (id) => S.base.dns.policies.find((p) => p.id === id)?.name || id;
 const fwTag = (r) => { const [t, tone, ic] = ACTION[r.action] || [r.action, ""]; return tag({ allow: "Permitido", drop: "Bloqueado", reject: "Recusado" }[r.action] || t, tone, ic); };
 const at = { label: "Horário", cell: (r) => h("time.nowrap", { title: dateTime(r.ts) }, stamp(r.ts)) };
@@ -36,8 +38,9 @@ function detail(kind, r) {
   } else if (kind === "fw") {
     const rule = S.base.firewall.rules.find((x) => x.id === r.rule);
     if (rule) foot.push(h("a.btn", { href: `#/regras/${rule.direction === "input" ? "firewall" : "trafego"}/${rule.id}`, onclick: close }, "Ver a regra"));
-    if (canEdit() && r.src && r.action !== "allow") foot.push(btn("Permitir esta conexão", () => { close(); allowFw(r); }, { kind: "primary" }));
+    if (canEdit() && r.src && r.action !== "allow" && !WHY[r.rule]) foot.push(btn("Permitir esta conexão", () => { close(); allowFw(r); }, { kind: "primary" }));
     d = dialog("box", "Detalhes da conexão", [kv([["Resultado", fwTag(r)], ["Motivo", ruleOf(r.rule)], ["Origem", `${r.src}${r.sport ? " porta " + r.sport : ""}`], ["Destino", `${r.dst}${r.dport ? " porta " + r.dport : ""}`], ["Protocolo", r.proto.toUpperCase()], ["Entrou por", ifName(r.iface_in, S.base)], ["Sairia por", r.iface_out ? ifName(r.iface_out, S.base) : "o próprio firewall"], ["Horário", dateTime(r.ts)]]),
+      WHY[r.rule] && h("p.muted", WHY[r.rule]), r.rule === "not_resolved" && h("p.muted", "Para liberar este endereço, inclua o IP em ", h("a", { href: "#/sites/politicas", onclick: close }, "Políticas"), ", no campo IPs liberados do grupo."),
       r.rule === "default" && h("p.muted", "Nenhuma regra permitia esta conexão, então ela foi bloqueada.")], foot);
   } else d = dialog("box", "Acontecimento", [h("p", r.message), kv([["Nível", (LV[r.level] || [r.level])[0]], ["Parte", r.source], ["Horário", dateTime(r.ts)]])], foot);
 }

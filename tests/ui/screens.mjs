@@ -2,7 +2,7 @@
 import { run } from "./harness.mjs";
 import { ROUTES } from "./routes.mjs";
 const mode = process.argv[2] || "full";
-const FAIL = ["status", "stream", "metrics", "logs", "top", "rules/counters", "dns/lists", "dns/services", "dns/profile", "feeds", "dhcp/leases", "system/devices", "revisions", "update"];
+const FAIL = ["status", "stream", "metrics", "logs", "top", "rules/counters", "dns/lists", "dns/services", "dns/profile", "feeds", "dhcp/leases", "system/devices", "devices", "packages", "services", "portal", "revisions", "update"];
 
 await run("screens-" + mode, Number(process.argv[3] || 8101), async (p, t) => {
   await t.post("/mock/reset", mode === "empty" ? { empty: true } : {});

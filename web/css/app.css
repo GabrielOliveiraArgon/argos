@@ -298,6 +298,18 @@ details.more > div { display: grid; gap: 17px; padding-top: 12px; }
 #toasts { position: fixed; z-index: 60; right: 20px; top: 20px; display: grid; gap: 8px; width: min(360px, calc(100vw - 40px)); }
 .toast { display: flex; gap: 10px; background: var(--surface); border: 1px solid var(--border); border-radius: var(--r-sm); box-shadow: var(--shadow); padding: 11px 13px; animation: rise .2s var(--ease); }
 
+.group { font-size: 1rem; margin-bottom: 10px; }
+.pkgs { display: grid; grid-template-columns: repeat(auto-fill, minmax(290px, 1fr)); gap: 14px; }
+.pkg { display: grid; gap: 8px; grid-template-rows: auto 1fr; align-content: space-between; background: var(--surface); border: 1px solid var(--border); border-radius: var(--r); padding: 14px 16px; }
+.pkg > p { color: var(--muted); }
+.print { display: none; }
+@media print {
+  body.printing > :not(.print) { display: none !important; }
+  .printing .print { display: grid; grid-template-columns: 1fr 1fr 1fr; gap: 4mm; color: #000; background: #fff; }
+  .print > div { border: 1px dashed #888; padding: 5mm; display: grid; gap: 1.5mm; text-align: center; break-inside: avoid; }
+  .print code { font-size: 16pt; font-weight: 700; letter-spacing: .08em; }
+}
+
 /* ---- sign in and setup ---- */
 .gate { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); min-height: 100dvh; }
 .gate-art { background: #0b2a34; color: #fff; display: grid; grid-template-rows: auto 1fr auto; padding: 32px 40px; position: sticky; top: 0; height: 100dvh; }

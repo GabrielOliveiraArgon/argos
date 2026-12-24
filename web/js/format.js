@@ -12,6 +12,7 @@ const scaled = (n, base, units) => {
 };
 export const bps = (n) => scaled(n, 1000, ["bit/s", "kbit/s", "Mbit/s", "Gbit/s"]);
 export const bytes = (n) => scaled(n, 1024, ["B", "KiB", "MiB", "GiB", "TiB"]);
+export const data = (n) => scaled(n, 1000, ["B", "kB", "MB", "GB", "TB"]);
 const date = (ts, opt) => (ts ? new Date(ts * 1000).toLocaleString("pt-BR", opt) : "–");
 export const time = (ts) => date(ts, { hour: "2-digit", minute: "2-digit", second: "2-digit" });
 export const dateTime = (ts) => date(ts, { day: "2-digit", month: "2-digit", year: "numeric", hour: "2-digit", minute: "2-digit" });
