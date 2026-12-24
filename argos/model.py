@@ -22,6 +22,7 @@ PackageId = Literal["wireguard", "openvpn", "ipsec", "ids", "qos", "portal", "ha
 VPN_ID = r"^[a-z0-9]{1,10}\Z"                     # becomes a device name
 KEY32 = r"^[A-Za-z0-9+/]{43}=\Z"                  # WireGuard keys
 PEM = r"^(-----BEGIN [A-Z0-9 ]+-----\n[A-Za-z0-9+/=\n]+-----END [A-Z0-9 ]+-----\n?)+\Z"
+OVPN_KEY = r"^-----BEGIN OpenVPN Static key V1-----\n[0-9a-f\n]+-----END OpenVPN Static key V1-----\n?\Z"
 HOST = re.compile(r"^([A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?\.)*[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?\Z")
 ID = r"^[a-z0-9][a-z0-9_]{0,30}\Z"
 IFNAME = r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,14}\Z"
@@ -313,7 +314,7 @@ class Firewall(M):
     aliases: List[Alias] = []
     rules: List[Rule] = []
     port_forwards: List[PortForward] = []
-    outbound_mode: Literal["automatic", "manual"] = "automatic"  # automatic: masquerade LAN on every WAN
+    outbound_mode: Literal["automatic", "manual"] = "automatic"   # automatic: ARGOS does the WANs; `outbound` still counts elsewhere (VPN links)
     outbound: List[OutboundNat] = []
     log_default_drop: bool = True
     ping_wan: bool = False
@@ -505,9 +506,14 @@ class WgTunnel(Item):                                # device wg_<id>
 
 
 class OvpnClient(Item):
+    address: Optional[str] = None                    # inside the server's network. None: chosen by ARGOS, may change
     certificate: str = Field(..., max_length=20000, regex=PEM)
     private_key: Optional[str] = Field(None, max_length=20000, regex=PEM, secret=True)
     revoked: bool = False
+
+    @validator("address")
+    def _a(cls, v):
+        return ip4(v) if v else None
 
 
 class OvpnServer(Item):                              # device ov_<id>
@@ -521,7 +527,7 @@ class OvpnServer(Item):                              # device ov_<id>
     ca_key: str = Field(..., max_length=20000, regex=PEM, secret=True)
     cert: str = Field(..., max_length=20000, regex=PEM)
     key: str = Field(..., max_length=20000, regex=PEM, secret=True)
-    tls_crypt: str = Field(..., max_length=2000, regex=r"^-----BEGIN OpenVPN Static key V1-----\n[0-9a-f\n]+-----END OpenVPN Static key V1-----\n?\Z", secret=True)
+    tls_crypt: str = Field(..., max_length=2000, regex=OVPN_KEY, secret=True)
     clients: List[OvpnClient] = []
 
     @validator("network")
@@ -538,6 +544,16 @@ class OvpnServer(Item):                              # device ov_<id>
     def _h(cls, v):
         return norm_host(v) if v else None
 
+    @root_validator(skip_on_failure=True)
+    def _addresses(cls, v):
+        net = ipaddress.ip_network(v["network"])
+        fixed = [c.address for c in v["clients"] if c.address]
+        if len(fixed) != len(set(fixed)):
+            raise ValueError("two VPN clients have the same address")
+        if any(ipaddress.ip_address(a) not in net or a in (str(net[0]), str(net[1]), str(net[-1])) for a in fixed):
+            raise ValueError("a VPN client's address must be a free one inside the server's network")
+        return v
+
 
 class OvpnLink(Item):                                # device oc_<id>: this firewall calls a server, such as a monitoring one
     id: str = Field(..., regex=VPN_ID)
@@ -548,8 +564,15 @@ class OvpnLink(Item):                                # device oc_<id>: this fire
     ca_cert: str = Field(..., max_length=20000, regex=PEM)
     cert: str = Field(..., max_length=20000, regex=PEM)
     key: str = Field(..., max_length=20000, regex=PEM, secret=True)
+    tls_auth: Optional[str] = Field(None, max_length=2000, regex=OVPN_KEY, secret=True)   # at most one of the two
+    tls_auth_direction: Optional[Literal[0, 1]] = 1  # None: no direction set on the server either
+    tls_crypt: Optional[str] = Field(None, max_length=2000, regex=OVPN_KEY, secret=True)
+    username: str = Field("", max_length=128)        # goes to a 0600 file, never to the configuration text
+    password: str = Field("", max_length=128, secret=True)
     networks: List[str] = []                         # reached through it. Routes the server pushes are ignored
     legacy_lzo: bool = False                         # the server still compresses with LZO
+
+    _login = validator("username", "password", allow_reuse=True)(one_line)
 
     @validator("server")
     def _h(cls, v):
@@ -558,6 +581,14 @@ class OvpnLink(Item):                                # device oc_<id>: this fire
     @validator("networks", each_item=True)
     def _n(cls, v):
         return norm_net(v)
+
+    @root_validator(skip_on_failure=True)
+    def _one_key(cls, v):
+        if v["tls_auth"] and v["tls_crypt"]:
+            raise ValueError("choose tls_auth or tls_crypt, not both")
+        if bool(v["username"]) != bool(v["password"]):
+            raise ValueError("a VPN login needs both user and password")
+        return v
 
 
 class IpsecTunnel(Item):                             # device xf_<id>, IKEv2 route-based
