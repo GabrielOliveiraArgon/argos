@@ -32,7 +32,12 @@ https://docs.suricata.io/en/latest/security.html https://docs.suricata.io/en/lat
 
 ## To prove in a VM with Debian 13
 
-`lab/test_ids.sh` covers this list, except the real qos module (it checks a class set by hand) and failover in detect mode. It has not run yet.
+`lab/test_ids.sh` covers this list, except the real qos module (it checks a class set by hand) and failover in detect mode.
+First run on 2026-12-24, Suricata 8.0.9, one CPU, almost no traffic:
+- Real rules, blocking: 544 MB after loading, 854 MB at the peak of a reload, 686 MB after it. The whole VM (1469 MB, few other
+  services) had 541 MB available after loading and 303 MB after the reload. Connections add up to their limits (64 + 64 + 128 + 16 MB).
+- One download: 104 Mbit/s with the real rules, 132 with three rules, 123 without inspection (so the last two are the same).
+- Longest time without new connections: 0.2 s killed or reloading, 1.4 s out of memory, 3.8 s frozen, 3.8 s losing the master.
 1. `suricata -T` accepts the generated file, and warns of no unknown key. Several keys come from the source's example file, read in part.
 2. The unit starts with DynamicUser and only CAP_NET_ADMIN, opens the four queues and writes to /run/argos/ids.sock, also when
    the daemon starts later or restarts.
