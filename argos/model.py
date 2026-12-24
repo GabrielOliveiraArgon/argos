@@ -886,10 +886,15 @@ class ServiceInput(NamedTuple):
 def _no_clashes(v) -> None:
     """Two listeners on one port, or two tunnels on one network, would only fail at apply time."""
     sysm, vpn, svc = v["system"], v["vpn"], v["services"]
-    taken = {("tcp", p): "ARGOS" for p in (53, 853, 8053, 8081, sysm.web_port, sysm.ssh_port)}
-    taken.update({("udp", p): "ARGOS" for p in (53, 67, 123, 161, 500, 1812, 1813, 1900, 3780, 4500, 5351, 5353)})
+    own = [53, 853, 8053, 8081, sysm.web_port, sysm.ssh_port]
+    if "upnp" in v["packages"]:
+        own.append(5000)
     if svc.acme_domain:
-        taken["tcp", 80] = "the certificate service"
+        own.append(80)
+    if len(set(own)) != len(own):
+        raise ValueError("the panel or SSH port is already used by another ARGOS service")
+    taken = {("tcp", p): "ARGOS" for p in own}
+    taken.update({("udp", p): "ARGOS" for p in (53, 67, 123, 161, 500, 1812, 1813, 1900, 3780, 4500, 5351, 5353)})
     for t in vpn.wireguard + vpn.openvpn:
         key = (getattr(t, "protocol", "udp"), t.port)
         if t.enabled and key in taken:
@@ -903,8 +908,14 @@ def _no_clashes(v) -> None:
             if other:
                 raise ValueError(f"load balancer {b.id}: port {b.port} is already used by {other}")
             seen[b.interface, b.port] = f"load balancer {b.id}"
-    nets = [(f"interface {i.id}", ipaddress.ip_interface(a).network)
-            for i in v["interfaces"] if i.enabled for a in {x for l in i.addresses.values() for x in l}]
+    nets = []
+    for i in v["interfaces"]:
+        mine = {ipaddress.ip_interface(a).network for l in i.addresses.values() for a in l} if i.enabled else set()
+        for net in mine:
+            for who, n in nets:
+                if n.version == net.version and n.overlaps(net):
+                    raise ValueError(f"interface {i.id}: network {net} overlaps {who}")
+        nets += [(f"interface {i.id}", n) for n in mine]
     for t in vpn.wireguard + vpn.openvpn:
         if t.enabled:
             net = ipaddress.ip_network(getattr(t, "network", None) or t.address, strict=False)
@@ -1025,7 +1036,7 @@ class Config(M):
         """What is stored and sent to the peer: only what differs from the defaults, so a node on an
         older version still understands it while the new fields are unused. Never change a default
         without a step in migrate.py."""
-        return json.loads(self.json(exclude_defaults=True))
+        return {**json.loads(self.json(exclude_defaults=True)), "schema_version": self.schema_version}
 
     def digest(self) -> str:
         """Same settings, same digest, whatever the ARGOS version. The only hash used to compare nodes."""
