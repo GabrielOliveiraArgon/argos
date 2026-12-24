@@ -45,7 +45,7 @@ uninstall() {
     local optional                                      # the units of the optional packages were masked too
     optional=$(python3 -c 'import json, sys; print(*{u for p in json.load(open(sys.argv[1])) for u in p["units"]})' \
         "$DEST/current/argos/data/packages.json" 2>/dev/null || true)
-    rm -rf "$DEST" /usr/local/bin/argos /run/argos "$JOURNAL" "$TMPFILES"
+    rm -rf "$DEST" /usr/local/bin/argos /run/argos "$JOURNAL" "$TMPFILES" /var/lib/argos/ids   # downloaded rules, not configuration
     for u in unbound chronyd; do
         if [ -f "$APPARMOR/usr.sbin.$u" ]; then sed -i '/# BEGIN ARGOS/,/# END ARGOS/d' "$APPARMOR/usr.sbin.$u"; fi
         if command -v apparmor_parser >/dev/null; then apparmor_parser -r "/etc/apparmor.d/usr.sbin.$u" 2>/dev/null || true; fi
