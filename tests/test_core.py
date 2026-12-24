@@ -1,0 +1,352 @@
+"""Engine and auth, with fake modules and a temporary directory in place of /."""
+import json
+import threading
+import time
+from pathlib import Path
+
+import pytest
+
+from argos import auth, engine as eng
+from argos.contracts import File
+from argos.model import Config
+
+PW = "senha-de-teste-1"
+HASHED = auth.hash_password(PW)
+USERS = [{"username": "admin", "password_hash": HASHED, "role": "admin"},
+         {"username": "ver", "password_hash": HASHED, "role": "viewer"}]
+
+
+def config(site="um", **kw):
+    return Config.parse_obj({"system": {"site_name": site, "users": USERS}, **kw})
+
+
+class Fake:
+    """Renders the site name; `loaded` is what the kernel would be running."""
+
+    def __init__(self, name, calls):
+        self.name, self.calls, self.loaded = name, calls, None
+        self.fail = {}                               # step -> number of failures left
+        self.extra = []
+
+    def _step(self, step):
+        self.calls.append((self.name, step))
+        if self.fail.get(step, 0) > 0:
+            self.fail[step] -= 1
+            raise RuntimeError(f"{self.name}/{step} quebrou")
+
+    def render(self, cfg, node):
+        self._step("render")
+        return [File(f"/etc/argos/rendered/{self.name}.conf", f"{node} {cfg.system.site_name}")] + self.extra
+
+    def check(self, staged):
+        self.staged = {k: Path(v).read_text() for k, v in staged.items()}
+        if self.fail.get("reject"):
+            return ["sintaxe inválida"]
+        self._step("check")
+        return []
+
+    def apply(self, cfg, node, changed):
+        self.changed = changed
+        self._step("apply")
+        self.loaded = cfg.system.site_name
+
+    def status(self):
+        return {"warnings": [f"aviso de {self.name}"]}
+
+    async def run(self, ctx):
+        pass
+
+
+class FakeStore:
+    def __init__(self):
+        self.log = []
+        self.callback = None
+
+    def event(self, level, source, message, data=None):
+        self.log.append((level, source, message, data))
+
+    def subscribe(self, cb):
+        self.callback = cb
+
+
+@pytest.fixture
+def e(tmp_path):
+    calls = []
+    x = eng.Engine([Fake(n, calls) for n in ("network", "firewall", "dns", "dhcp")], FakeStore(), tmp_path)
+    x.calls = calls
+    return x
+
+
+def rendered(e):
+    return {p.name: p.read_text() for p in (e.etc / "rendered").glob("*") if p.is_file()}
+
+
+def loaded(e):
+    return {m.loaded for m in e.modules}
+
+
+def test_first_apply_needs_no_confirmation(e):
+    assert e.current()[0] == 0
+    assert e.apply(config(), "admin", "x") == 1
+    assert e.pending() is None and e.current()[0] == 1
+    assert loaded(e) == {"um"} and rendered(e)["dns.conf"] == "a um"
+    assert (e.etc / "config.json").stat().st_mode & 0o777 == 0o600
+    assert e.modules[2].staged == {"/etc/argos/rendered/dns.conf": "a um"}   # its own files only
+    assert not list(e.run_dir.glob("stage.*"))
+
+
+def test_confirm_and_rollback(e):
+    e.apply(config(), "admin", "x")
+    seen = []
+    e.on_confirmed(lambda rev, cfg, sha: seen.append((rev, cfg.system.site_name, sha)))
+    e.apply(config("dois"), "admin", "y")
+    assert e.pending()["revision"] == 2 and e.current()[0] == 1 and not seen
+    assert e.running_config().system.site_name == "dois" and loaded(e) == {"dois"}
+    with pytest.raises(eng.ApplyError) as err:
+        e.apply(config("tres"), "admin", "z")
+    assert err.value.code == "pending"
+    assert e.confirm() == 2 and e.confirm() is None
+    assert seen == [(2, "dois", eng.digest(config("dois")))]
+    e.apply(config("tres"), "admin", "z")
+    assert e.rollback() and not e.rollback()
+    assert loaded(e) == {"dois"} and rendered(e)["network.conf"] == "a dois" and e.current()[0] == 2
+    assert [r["revision"] for r in e.revisions()] == [2, 1]
+    assert e.revision(1).system.site_name == "um" and e.revision(9) is None
+
+
+def test_timer(e, monkeypatch):
+    e.apply(config(), "admin", "x")
+    e.apply(config("dois"), "admin", "y")
+    e.tick()
+    assert e.pending()
+    real = time.monotonic
+    monkeypatch.setattr(eng.time, "monotonic", lambda: real() + 61)
+    e.tick()
+    assert e.pending() is None and loaded(e) == {"um"}
+    assert "não foi confirmada a tempo" in e.store.log[-1][2]
+
+
+@pytest.mark.parametrize("step", ["render", "check", "reject"])
+@pytest.mark.parametrize("who", range(4))
+def test_failure_before_loading_changes_nothing(e, step, who):
+    e.apply(config(), "admin", "x")
+    e.calls.clear()
+    e.modules[who].fail = {step: 1}
+    with pytest.raises(eng.ApplyError) as err:
+        e.apply(config("dois"), "admin", "y")
+    assert err.value.code == "invalid" and err.value.errors[0]["path"] == e.modules[who].name
+    assert not [c for c in e.calls if c[1] == "apply"]
+    assert rendered(e)["dns.conf"] == "a um" and e.current()[0] == 1 and not e.pending()
+
+
+@pytest.mark.parametrize("who", range(4))
+def test_failure_while_loading_restores_every_module(e, who):
+    e.apply(config(), "admin", "x")
+    e.modules[who].fail = {"apply": 1}
+    with pytest.raises(eng.ApplyError) as err:
+        e.apply(config("dois"), "admin", "y")
+    assert err.value.code == "failed" and len(err.value.errors) == 1
+    assert loaded(e) == {"um"} and set(rendered(e).values()) == {"a um"}
+    assert e.modules[0].changed == ["/etc/argos/rendered/network.conf"]   # told what went back
+    assert e.current()[0] == 1 and not e.pending()
+    e.apply(config("dois"), "admin", "y")            # and the engine still works
+
+
+@pytest.mark.parametrize("name", ["dns.conf", "pending.json", "rendered.json"])
+def test_failure_while_writing(e, monkeypatch, name):
+    e.apply(config(), "admin", "x")
+    real, left = eng.write_atomic, [1]
+
+    def full(path, *a):
+        if path.name == name and "stage." not in str(path) and left:
+            left.pop()
+            raise OSError(28, "No space left on device")
+        real(path, *a)
+    monkeypatch.setattr(eng, "write_atomic", full)
+    with pytest.raises(eng.ApplyError):
+        e.apply(config("dois"), "admin", "y")
+    assert loaded(e) == {"um"} and set(rendered(e).values()) == {"a um"} and not e.pending()
+
+
+def test_failure_while_restoring_is_reported_and_does_not_stop(e):
+    e.apply(config(), "admin", "x")
+    e.modules[1].fail = {"apply": 2}
+    with pytest.raises(eng.ApplyError) as err:
+        e.apply(config("dois"), "admin", "y")
+    assert len(err.value.errors) == 2
+    assert e.modules[0].loaded == e.modules[3].loaded == "um"
+    assert any(l[0] == "critical" for l in e.store.log)
+
+
+def test_failed_first_apply_leaves_no_files_and_loads_nothing_empty(e):
+    e.modules[2].fail = {"apply": 1}
+    with pytest.raises(eng.ApplyError):
+        e.apply(config(), "admin", "x")
+    assert rendered(e) == {} and e.current()[0] == 0
+    assert "" not in loaded(e)
+
+
+def test_stale_files_are_removed_and_come_back(e):
+    e.modules[2].extra = [File("/etc/argos/rendered/sub/extra.conf", "x", 0o600)]
+    e.apply(config(), "admin", "x")
+    extra, foreign = e.etc / "rendered/sub/extra.conf", e.etc / "rendered/foreign"
+    foreign.write_text("not ours")
+    assert extra.stat().st_mode & 0o777 == 0o600
+    e.modules[2].extra = []
+    e.apply(config("dois"), "admin", "y")
+    assert not extra.exists() and foreign.exists()
+    assert "/etc/argos/rendered/sub/extra.conf" in e.modules[2].changed
+
+
+@pytest.mark.parametrize("path", ["/etc/passwd", "/etc/argos/rendered/../config.json", "/etc/argos/rendered/network.conf"])
+def test_modules_cannot_write_elsewhere_or_over_each_other(e, path):
+    e.modules[2].extra = [File(path, "x")]
+    with pytest.raises(eng.ApplyError):
+        e.apply(config(), "admin", "x")
+    assert rendered(e) == {}
+
+
+def test_restart_drops_the_unconfirmed(e, tmp_path):
+    e.apply(config(), "admin", "x")
+    e.apply(config("dois"), "admin", "y")
+    again = eng.Engine(e.modules, FakeStore(), tmp_path)
+    assert again.start() == [] and again.pending() is None and loaded(e) == {"um"}
+    assert "reiniciou" in again.store.log[-1][2]
+
+
+def test_daemon_notices_the_cli(e, tmp_path):
+    e.apply(config(), "admin", "x")
+    seen = []
+    e.on_confirmed(lambda *a: seen.append(a[0]))
+    eng.Engine(e.modules, None, tmp_path).apply(config("dois"), "terminal", "y", confirm=False)
+    e.tick(); e.tick()
+    assert seen == [2] and e.current()[1].system.site_name == "dois"
+
+
+def test_render_value_error_is_shown_as_is(e):
+    def bad(cfg, node):
+        raise ValueError("faixa de portas inválida")
+    e.modules[1].render = bad
+    assert e.validate(config()) == [{"path": "firewall", "message": "faixa de portas inválida"}]
+
+
+def test_revision_base_and_admin_rules(e, monkeypatch):
+    e.apply(config(), "admin", "x")
+    with pytest.raises(eng.ApplyError) as err:
+        e.apply(config("dois"), "admin", "y", base=0)
+    assert err.value.code == "stale"
+    assert e.apply(config("dois"), "sync", "y", revision=9, confirm=False) == 9
+    with pytest.raises(eng.ApplyError) as err:
+        e.apply(Config(), "admin", "y")
+    assert err.value.errors[0]["path"] == "system.users"
+    monkeypatch.setattr(eng, "KEEP_REVISIONS", 2)
+    e.apply(config("tres"), "sync", "y", confirm=False)
+    assert [r["revision"] for r in e.revisions()] == [10, 9]
+
+
+def test_one_apply_at_a_time(e, monkeypatch):
+    e.apply(config(), "admin", "x")
+    results = []
+
+    def go(site):
+        try:
+            results.append(e.apply(config(site), "admin", site, confirm=False, base=1))
+        except eng.ApplyError as err:
+            results.append(err.code)
+    ts = [threading.Thread(target=go, args=(f"s{i}",)) for i in range(4)]
+    [t.start() for t in ts]; [t.join() for t in ts]
+    assert sorted(map(str, results)) == ["2", "stale", "stale", "stale"]
+    monkeypatch.setattr(eng, "LOCK_WAIT_S", 0.1)
+    with e._lock(), pytest.raises(eng.ApplyError) as err:
+        e.confirm()
+    assert err.value.code == "busy"
+
+
+def test_digest_ignores_defaults_of_another_version():
+    class Newer(Config):
+        added_later: int = 7
+    doc = eng.as_dict(config())
+    assert eng.digest(Newer.parse_obj(doc)) == eng.digest(Config.parse_obj(doc))
+    assert eng.digest(Newer.parse_obj({**doc, "added_later": 8})) != eng.digest(config()) != eng.digest(config("dois"))
+
+
+def test_explain_is_portuguese():
+    with pytest.raises(ValueError) as err:
+        Config.parse_obj({"system": {"web_port": 0, "nada": 1, "ssh_port": "x"}})
+    got = {x["path"]: x["message"] for x in eng.explain(err.value)}
+    assert got == {"system.web_port": "fora do limite permitido (1)", "system.nada": "campo desconhecido",
+                   "system.ssh_port": "informe um número inteiro"}
+
+
+# ---------- auth ----------
+def test_password():
+    assert auth.verify_password(PW, HASHED) and not auth.verify_password("outra-senha-1", HASHED)
+    assert not auth.verify_password(PW, "lixo")
+    assert auth.HASH.match(HASHED) and auth.HASH.match(auth._DUMMY)
+    with pytest.raises(ValueError):
+        auth.hash_password("curta")
+
+
+def test_totp_rfc6238():
+    secret = "GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ"
+    assert auth.totp(secret, 59 // 30) == "287082" and auth.totp(secret, 1111111109 // 30) == "081804"
+    step = auth.totp_step(secret, auth.totp(secret, int(time.time()) // 30))
+    assert step and auth.totp_step(secret, auth.totp(secret, step), after=step) is None
+
+
+def test_throttle(tmp_path, monkeypatch):
+    a = auth.Auth(lambda: config(), tmp_path / "t")
+    for _ in range(5):
+        with pytest.raises(auth.Denied) as err:
+            a.login("10.0.0.1", "admin", "errada-errada")
+        assert err.value.code == "bad_login"
+    with pytest.raises(auth.Denied) as err:
+        a.login("10.0.0.1", "admin", PW)
+    assert err.value.code == "throttled"
+    assert a.user(a.login("10.0.0.2", "admin", PW)) == ("admin", "admin")
+    real = time.monotonic
+    monkeypatch.setattr(auth.time, "monotonic", lambda: real() + 6)
+    assert a.login("10.0.0.1", "admin", PW)
+    assert a._source("2001:db8::1") == a._source("2001:db8::2")
+
+
+def test_session_ends_with_the_user_or_the_password(tmp_path, monkeypatch):
+    box = [config()]
+    a = auth.Auth(lambda: box[0], tmp_path / "t")
+    t = a.login("::1", "ver", PW)
+    assert a.user(t) == ("ver", "viewer") and a.user("x") is None
+    box[0] = Config.parse_obj({"system": {"users": [USERS[0], {**USERS[1], "role": "admin"}]}})
+    assert a.user(t) == ("ver", "admin")
+    box[0] = Config.parse_obj({"system": {"users": [USERS[0], {**USERS[1], "password_hash": auth.hash_password(PW)}]}})
+    assert a.user(t) is None
+    t = a.login("::1", "admin", PW)
+    real = time.monotonic
+    monkeypatch.setattr(auth.time, "monotonic", lambda: real() + auth.SESSION_S + 1)
+    assert a.user(t) is None
+
+
+def test_secrets_round_trip():
+    cur = Config.parse_obj({"ha": {"secret": "s" * 40}, "system": {"users": [
+        {**USERS[0], "totp_secret": "A" * 32}, USERS[1]]}})
+    doc = auth.mask(cur)
+    assert HASHED not in json.dumps(doc) and "s" * 40 not in json.dumps(doc) and "A" * 32 not in json.dumps(doc)
+    assert auth.unmask(doc, cur) == [] and Config.parse_obj(doc) == cur
+
+    doc = auth.mask(cur)
+    doc["system"]["users"] += [{"username": "novo", "password": "uma-senha-boa", "totp_code": None},
+                               {"username": "sem", "password_hash": auth.SECRET}, {"username": "fraca", "password": "123"},
+                               {"username": "app", "password": "uma-senha-boa", "totp_secret": "B" * 32, "totp_code": "000"}]
+    assert [x["path"] for x in auth.unmask(doc, cur)] == [
+        "system.users.3.password", "system.users.4.password", "system.users.5.totp_code"]
+    assert "uma-senha-boa" not in json.dumps(doc) and "totp_code" not in json.dumps(doc)
+    assert auth.verify_password("uma-senha-boa", doc["system"]["users"][2]["password_hash"])
+
+
+def test_secret_without_a_stored_value_is_noticed():
+    assert auth.unresolved(Config.parse_obj({"ha": {"secret": auth.SECRET}})) and not auth.unresolved(config())
+
+
+@pytest.mark.parametrize("doc", [{}, {"system": None}, {"system": {"users": 3}}, {"system": {"users": ["x", {"username": []}]}},
+                                 {"ha": []}])
+def test_unmask_survives_garbage(doc):
+    auth.unmask(doc, Config())

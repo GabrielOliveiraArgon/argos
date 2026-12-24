@@ -1,0 +1,304 @@
+"""The HTTP interface over a fake system. test_every_route walks the real route table."""
+import asyncio
+import json
+import time
+from types import SimpleNamespace
+
+import pytest
+from fastapi import APIRouter, Depends
+from fastapi.testclient import TestClient
+
+from argos import api, auth, engine as eng
+from argos.contracts import Context
+from argos.model import Config
+from test_core import HASHED, PW, USERS, Fake, FakeStore, config
+
+X = {"X-Argos": "1"}
+
+
+class Store(FakeStore):
+    def events(self, **k): return [k]
+    dns = fw = events
+    def series(self, *a): return [[1, 2.0]]
+    def top(self, *a): return [{"key": a[0], "count": a[2]}]
+
+
+class Mod(Fake):
+    def counters(self): return {"r1": {"packets": 1, "bytes": 2}}
+    def services(self): return []
+    def lists_status(self): return []
+    def update_lists(self): self.updated = True
+    def check_domain(self, d, c): return {"status": "blocked", "reason": d, "policy": c}
+    def leases(self): return []
+
+
+def sync_router(engine, ctx):
+    r = APIRouter()
+    r.get("/api/ha/token")(lambda: {"token": "t"})
+    r.post("/api/ha/role", dependencies=[Depends(auth.require_admin)])(lambda: {})
+    r.post("/ha/sync")(lambda: {"peer": True})
+    return r
+
+
+def writable(ctx):
+    return (False, "faça as alterações em fw-b") if ctx.state.get("ha_role") == "backup" else (True, "")
+
+
+def build(answers):
+    if answers.get("bad"):
+        raise ValueError("resposta ruim")
+    return Config.parse_obj({"system": {"site_name": answers["site_name"]}})
+
+
+@pytest.fixture
+def s(tmp_path, monkeypatch):
+    monkeypatch.setattr(api, "services", lambda: {"argos-unbound": "failed"})
+    engine = eng.Engine([Mod(n, []) for n in ("firewall", "dns", "dhcp")], Store(), tmp_path / "root")
+    ctx = Context("a", engine.running_config, engine.store)
+    web = tmp_path / "web"
+    web.mkdir()
+    (web / "index.html").write_text("<p>argos")
+    app = api.create_app(engine, ctx, metrics=SimpleNamespace(snapshot=lambda c: {"cpu_pct": 1.0, "dns": {"queries_24h": 3}}),
+                         wizard=SimpleNamespace(build=build), sync=SimpleNamespace(router=sync_router, writable=writable), web=web)
+
+    def client(user=None):
+        c = TestClient(app, base_url="https://argos", raise_server_exceptions=False)
+        if user:
+            assert c.post("/api/login", json={"username": user, "password": PW}, headers=X).status_code == 200
+        return c
+    return SimpleNamespace(engine=engine, ctx=ctx, app=app, client=client)
+
+
+@pytest.fixture
+def ready(s):
+    s.engine.apply(config(), "setup", "")
+    s.admin, s.viewer, s.anon = s.client("admin"), s.client("ver"), s.client()
+    s.admin.headers.update(X)
+    s.viewer.headers.update(X)
+    return s
+
+
+def routes(app):
+    for r in app.routes:
+        for m in getattr(r, "methods", None) or ():
+            if m != "HEAD":
+                yield m, r.path.replace("{n}", "1").replace("{name}", "ping").replace("{kind}", "dns")
+
+
+def test_every_route(ready):
+    s, seen = ready, set()
+    for method, path in routes(s.app):
+        seen.add((method, path))
+        if path.startswith("/ha/"):
+            continue
+        assert path.startswith("/api/"), path
+        public, write = (method, path) in api.PUBLIC, method != "GET"
+        anon = s.anon.request(method, path, json={} if write else None, headers=X)
+        assert (anon.status_code == 401) == (not public), (method, path, anon.status_code)
+        if write:
+            r = s.admin.request(method, path, json={}, headers={"X-Argos": "0"})
+            assert (r.status_code, r.json()["error"]["code"]) == (403, "csrf"), path
+        if path == "/api/stream":
+            continue                                 # endless; covered below
+        r = s.viewer.request(method, path, json={} if write else None)
+        if (write and not public and path != "/api/logout") or path == "/api/ha/token":
+            assert r.status_code == 403, (method, path)
+        else:
+            assert r.status_code not in (401, 403, 500), (method, path, r.text)
+            if path == "/api/logout":
+                s.viewer.post("/api/login", json={"username": "ver", "password": PW})
+    assert seen >= {("GET", "/api/" + p) for p in (
+        "session config revisions revisions/1 backup status stream metrics/ping logs/dns top/dns rules/counters dns/services "
+        "dns/lists dns/check dhcp/leases system/devices").split()} | {("POST", "/api/" + p) for p in (
+        "setup setup/preview login logout config/validate config/apply config/confirm config/rollback revisions/1/restore "
+        "backup/restore dns/lists/update tools/ping").split()}
+    assert s.anon.post("/api/nao-existe", headers=X).status_code == 401
+    assert s.admin.get("/api/nao-existe").status_code == 404
+    assert not s.engine.modules[1].__dict__.get("updated")   # the viewer reached nothing
+
+
+def test_public_list_is_exactly_this():
+    assert api.PUBLIC == {("GET", "/api/session"), ("POST", "/api/login"), ("POST", "/api/setup"),
+                          ("POST", "/api/setup/preview")}
+
+
+def test_headers_cookie_and_limits(ready):
+    r = ready.anon.post("/api/login", json={"username": "admin", "password": PW}, headers=X)
+    c = r.headers["set-cookie"].lower()
+    assert all(w in c for w in ("httponly", "secure", "samesite=strict", "path=/"))
+    assert "script-src 'self'" in r.headers["content-security-policy"] and r.headers["cache-control"] == "no-store"
+    home = ready.client().get("/")
+    assert home.text == "<p>argos" and home.headers["x-frame-options"] == "DENY"
+    assert ready.anon.post("/api/login", content=b"x" * 70000, headers=X).status_code == 413
+    assert ready.anon.post("/ha/sync", content=iter([b"x"])).status_code == 411
+    assert ready.anon.post("/ha/sync").json() == {"peer": True}
+    assert ready.anon.get("/api/config", headers={"cookie": 'argos_session="\\'}).status_code != 500
+
+
+def test_login_errors_are_portuguese_and_logged_without_the_name(ready):
+    r = ready.anon.post("/api/login", json={"username": "minha-senha", "password": "errada"}, headers=X)
+    assert r.status_code == 401 and r.json()["error"]["message"] == "usuário ou senha incorretos"
+    assert "minha-senha" not in str(ready.engine.store.log)
+    r = ready.anon.post("/api/login", json={"username": 1}, headers=X)
+    assert r.json()["error"]["errors"] == [{"path": "password", "message": "campo obrigatório"}]
+
+
+def test_totp_login(ready):
+    secret = "GEZDGNBVGY3TQOJQ"
+    doc = eng.as_dict(ready.engine.current()[1])
+    doc["system"]["users"][0]["totp_secret"] = secret
+    ready.engine.apply(Config.parse_obj(doc), "x", "", confirm=False)
+    body = {"username": "admin", "password": PW}
+    c = ready.client()
+    assert c.post("/api/login", json=body, headers=X).json()["error"]["code"] == "totp_required"
+    assert c.post("/api/login", json={**body, "totp": "12"}, headers=X).json()["error"]["code"] == "bad_totp"
+    body["totp"] = auth.totp(secret, int(time.time()) // 30)
+    assert c.post("/api/login", json=body, headers=X).status_code == 200
+    assert c.post("/api/login", json=body, headers=X).json()["error"]["code"] == "bad_totp"   # used once
+
+
+def test_change_confirm_restore(ready):
+    c = ready.admin
+    got = c.get("/api/config").json()
+    assert HASHED not in json.dumps(got) and got["writable"] and got["revision"] == 1
+    doc = got["config"]
+    doc["system"]["site_name"] = "dois"
+    doc["system"]["users"].append({"username": "novo", "password": "uma-senha-boa"})
+    assert c.post("/api/config/validate", json={"config": doc}).json() == {"ok": True, "errors": []}
+    r = c.post("/api/config/apply", json={"base_revision": 1, "config": doc, "comment": "c"}).json()
+    assert r["revision"] == 2 and 55 < r["confirm_by"] - time.time() <= 60
+    r = c.post("/api/config/apply", json={"base_revision": 1, "config": doc})
+    assert (r.status_code, r.json()["error"]["code"]) == (409, "pending")
+    assert c.get("/api/config").json()["pending"]["revision"] == 2
+    assert c.post("/api/config/confirm").json() == {"revision": 2}
+    assert c.post("/api/config/confirm").status_code == 409
+    r = c.post("/api/config/apply", json={"base_revision": 1, "config": doc})
+    assert (r.status_code, r.json()["error"]["code"]) == (409, "stale")
+    assert HASHED not in c.get("/api/revisions/1").text
+
+    # revision 1 comes back without removing the user created since
+    assert c.post("/api/revisions/1/restore").json()["revision"] == 3
+    assert c.post("/api/config/rollback").json() == {"revision": 2}
+    c.post("/api/revisions/1/restore"); c.post("/api/config/confirm")
+    cfg = ready.engine.current()[1]
+    assert cfg.system.site_name == "um" and [u.username for u in cfg.system.users] == ["admin", "ver", "novo"]
+    assert c.post("/api/revisions/77/restore").status_code == 404
+
+    saved = c.get("/api/backup")
+    assert "attachment" in saved.headers["content-disposition"] and HASHED not in saved.text
+    assert c.post("/api/backup/restore", json={"config": saved.json()["config"]}).json()["revision"] == 4
+    assert ready.engine.running_config() == cfg
+
+
+def test_invalid_config_is_explained(ready):
+    c = ready.admin
+    doc = c.get("/api/config").json()["config"]
+    doc["system"]["web_port"] = 99999
+    r = c.post("/api/config/apply", json={"base_revision": 1, "config": doc})
+    assert r.status_code == 422 and r.json()["error"]["errors"][0]["path"] == "system.web_port"
+    ready.engine.modules[0].fail = {"reject": 1}
+    doc["system"]["web_port"] = 9443
+    assert c.post("/api/config/validate", json={"config": doc}).json()["errors"] == [
+        {"path": "firewall", "message": "sintaxe inválida"}]
+    assert c.post("/api/backup/restore", json={"config": {"ha": 3}}).status_code == 422
+
+
+def test_backup_node_is_read_only(ready):
+    ready.engine.apply(config("ha", ha={"enabled": True, "secret": "s" * 40, "nodes": {
+        n: {"name": f"fw-{n}", "sync_address": "172.31.0.1"} for n in "ab"}}), "x", "", confirm=False)
+    ready.ctx.state["ha_role"] = "backup"
+    got = ready.admin.get("/api/config").json()
+    assert not got["writable"] and "fw-b" in got["writable_reason"] and "s" * 40 not in json.dumps(got)
+    body = {"base_revision": 2, "config": got["config"]}
+    assert ready.admin.post("/api/config/apply", json=body).status_code == 409
+    assert ready.admin.post("/api/revisions/1/restore").status_code == 409
+    ready.ctx.state["ha_role"] = "master"
+    assert ready.admin.post("/api/config/apply", json=body).status_code == 200
+
+
+def test_first_access(s, monkeypatch):
+    monkeypatch.setattr(api, "devices", lambda: [])
+    c, token = s.client(), s.engine.etc / "setup.token"
+    body = {"token": "abc", "username": "chefe", "password": PW, "answers": {"site_name": "x", "node": "b"}}
+    assert c.get("/api/session").json()["setup_needed"] is True
+    assert c.post("/api/setup", json=body, headers=X).status_code == 403      # no token file, no setup
+    token.write_text("abc\n")
+    assert c.post("/api/setup", json={**body, "token": ""}, headers=X).status_code == 403
+    assert c.get("/api/system/devices", headers={"X-Argos-Token": "no"}).status_code == 403
+    assert c.get("/api/system/devices", headers={"X-Argos-Token": "abc"}).status_code == 200
+    assert c.get("/api/config", headers={"X-Argos-Token": "abc"}).status_code == 401
+    r = c.post("/api/setup/preview", json={"token": "abc", "answers": {"bad": 1}}, headers=X).json()
+    assert r["errors"][0]["message"] == "resposta ruim"
+    assert c.post("/api/setup/preview", json={"token": "abc", "answers": {}}, headers=X).json()["ok"] is False
+    assert c.post("/api/setup", json={**body, "password": "123"}, headers=X).status_code == 422
+    assert c.post("/api/setup", json={**body, "answers": None}, headers=X).status_code == 422
+    assert c.post("/api/setup", json=body, headers=X).json() == {"revision": 1}
+    assert s.ctx.node == s.engine.node == "b" and not token.exists()
+    token.write_text("abc")
+    assert c.post("/api/setup", json=body, headers=X).status_code == 409
+    assert c.get("/api/system/devices", headers={"X-Argos-Token": "abc"}).status_code == 409
+    assert c.post("/api/login", json={"username": "chefe", "password": PW}, headers=X).status_code == 200
+
+
+def test_first_access_after_the_terminal_wizard(s):
+    s.engine.apply(Config.parse_obj({"system": {"site_name": "terminal"}}), "setup", "")
+    (s.engine.etc / "setup.token").write_text("abc")
+    s.client().post("/api/setup", json={"token": "abc", "username": "chefe", "password": PW}, headers=X)
+    system = s.engine.current()[1].system
+    assert system.site_name == "terminal" and system.users[0].role == "admin"
+
+
+def test_live_data(ready):
+    ready.ctx.state["gateways"] = {"wan1": {"up": False}}
+    st = ready.viewer.get("/api/status").json()
+    assert st["cpu_pct"] == 1.0 and st["dns"] == {"queries_24h": 3, "domains_blocked": 0}
+    assert st["warnings"] == ["O serviço argos-unbound falhou", "O link wan1 está fora do ar", "aviso de firewall",
+                              "aviso de dns", "aviso de dhcp"]
+    assert ready.viewer.get("/api/logs/fw?rule=r1&limit=99999").json() == [{"limit": 1000, "rule": "r1"}]
+    assert ready.viewer.get("/api/logs/outro").status_code == 422
+    assert ready.viewer.get("/api/dns/check?domain=Exemplo.COM&client=10.0.0.1").json()["reason"] == "exemplo.com"
+    assert ready.viewer.get("/api/dns/check?domain=a b").status_code == 422
+
+
+@pytest.mark.parametrize("tool,target", [("ping", "-f"), ("ping", "a;b"), ("dns", "@8.8.8.8"), ("traceroute", "*.x.com"),
+                                         ("connections", "x.com"), ("ping", ""), ("ping", "a\nb"), ("dns", "--help")])
+def test_tools_refuse_options(ready, tool, target, monkeypatch):
+    monkeypatch.setattr(api, "_run", lambda *a, **k: pytest.fail("ran"))
+    assert ready.admin.post(f"/api/tools/{tool}", json={"target": target}).status_code == 422
+
+
+def test_traceroute(ready, monkeypatch):
+    def run(*a, **k):
+        ttl = int(a[a.index("-t") + 1])
+        return ({"ok": False, "output": f"From 10.0.0.{ttl} icmp_seq=1 Time to live exceeded"} if ttl < 3 else
+                {"ok": True, "output": "64 bytes from 1.1.1.1: icmp_seq=1 ttl=5 time=9.1 ms"})
+    monkeypatch.setattr(api, "_run", run)
+    r = ready.admin.post("/api/tools/traceroute", json={"target": "1.1.1.1"}).json()
+    assert r == {"ok": True, "output": " 1  10.0.0.1\n 2  10.0.0.2\n 3  1.1.1.1  9.1 ms"}
+
+
+def test_stream(ready):
+    """Driven as raw ASGI: the test client cannot read an endless response."""
+    token = ready.admin.cookies["argos_session"]
+
+    async def go():
+        out, done = [], asyncio.Event()
+
+        async def receive():
+            await done.wait()
+            return {"type": "http.disconnect"}
+
+        async def send(m):
+            out.append(m.get("body", b"").decode())
+            if len(out) == 2:
+                ready.engine.store.callback("fw", {"rule": "r1"})
+            if "event: fw" in out[-1]:
+                ready.app.state.auth.logout(token)   # the stream must end with the session
+
+        scope = {"type": "http", "method": "GET", "path": "/api/stream", "raw_path": b"/api/stream", "query_string": b"",
+                 "root_path": "", "scheme": "https", "http_version": "1.1", "server": ("argos", 443), "client": ("1.2.3.4", 5),
+                 "headers": [(b"cookie", f"argos_session={token}".encode())]}
+        await asyncio.wait_for(ready.app(scope, receive, send), 8)
+        return "".join(out)
+    text = asyncio.run(go())
+    assert "event: status\ndata: {" in text and 'event: fw\ndata: {"rule": "r1"}' in text

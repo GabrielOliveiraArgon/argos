@@ -1,0 +1,548 @@
+"""The HTTP interface. Guard is the one place that decides who may call what: a new route is closed by default."""
+import asyncio
+import ipaddress
+import json
+import logging
+import re
+import subprocess
+import threading
+import time
+from concurrent.futures import ThreadPoolExecutor
+from http.cookies import CookieError, SimpleCookie
+from pathlib import Path
+from typing import Any, Dict, List, Literal, Optional
+
+from fastapi import FastAPI, HTTPException, Request
+from fastapi.exceptions import RequestValidationError
+from fastapi.responses import JSONResponse, Response, StreamingResponse
+from fastapi.staticfiles import StaticFiles
+from pydantic import BaseModel, Extra, Field
+from starlette.exceptions import HTTPException as StarletteHTTPException
+
+from . import __version__
+from .auth import SESSION_S, Auth, Denied, hash_password, keep_identity, mask, unmask, unresolved
+from .contracts import Context
+from .engine import ApplyError, Engine, as_dict, explain
+from .model import Config, norm_domain
+
+log = logging.getLogger("argos.api")
+COOKIE = "argos_session"
+PUBLIC = {("GET", "/api/session"), ("POST", "/api/login"), ("POST", "/api/setup"), ("POST", "/api/setup/preview")}
+SETUP_DEVICES = "/api/system/devices"                # also open to the first-access page, with the installer's code
+ADMIN_GET = {"/api/ha/token"}                        # reads that give power away
+MAX_BODY, MAX_PUBLIC_BODY = 16 << 20, 64 << 10
+STATUS_S = 2
+UNITS = ("argos-unbound", "argos-dnsmasq", "argos-keepalived", "argos-conntrackd", "argos-ulogd")
+# No HSTS: with a self-signed certificate it would turn the browser warning into a dead end.
+HEADERS = [(k.encode(), v.encode()) for k, v in {
+    "content-security-policy": "default-src 'none'; script-src 'self'; style-src 'self'; font-src 'self'; "
+                               "img-src 'self' data:; connect-src 'self'; form-action 'self'; base-uri 'none'; "
+                               "frame-ancestors 'none'",
+    "x-content-type-options": "nosniff",
+    "x-frame-options": "DENY",
+    "referrer-policy": "no-referrer",
+}.items()]
+CODES = {400: "bad_request", 401: "unauthorized", 403: "forbidden", 404: "not_found", 405: "method_not_allowed",
+         409: "conflict", 411: "length_required", 413: "too_large", 422: "invalid", 429: "throttled", 503: "unavailable"}
+PT = {"Not Found": "não encontrado", "Method Not Allowed": "método não permitido"}
+
+
+def failure(status: int, message: str, code: str = "", **extra) -> JSONResponse:
+    return JSONResponse({"error": {"code": code or CODES.get(status, "error"), "message": message, **extra}}, status)
+
+
+class Guard:
+    """Plain ASGI, so that the event stream is not buffered."""
+
+    def __init__(self, app, auth: Auth):
+        self.app, self.auth = app, auth
+
+    async def __call__(self, scope, receive, send):
+        if scope["type"] != "http":
+            return await self.app(scope, receive, send)
+        api = scope["path"] == "/api" or scope["path"].startswith("/api/")
+
+        async def with_headers(message):
+            if message["type"] == "http.response.start":
+                cache = b"no-store" if api else b"no-cache"
+                message = {**message, "headers": [*message["headers"], *HEADERS, (b"cache-control", cache)]}
+            await send(message)
+
+        if scope.get("client"):                      # the dual-stack socket shows IPv4 as ::ffff:a.b.c.d
+            scope = {**scope, "client": (scope["client"][0].replace("::ffff:", ""), scope["client"][1])}
+        refused = self._decide(scope, api)
+        await (refused or self.app)(scope, receive, with_headers)
+
+    def _decide(self, scope, api: bool) -> Optional[Response]:
+        method, path = scope["method"], scope["path"]
+        head = {k.decode("latin1").lower(): v.decode("latin1") for k, v in scope["headers"]}
+        public = (method, path) in PUBLIC
+        length = head.get("content-length", "0")
+        if "transfer-encoding" in head or not length.isdigit():
+            return failure(411, "envie o tamanho do conteúdo")
+        if int(length) > (MAX_PUBLIC_BODY if public else MAX_BODY):
+            return failure(413, "conteúdo grande demais")
+        if not api:
+            return None                              # static files, and /ha/* which carries its own HMAC
+        write = method not in ("GET", "HEAD")
+        if write and head.get("x-argos") != "1":     # another site cannot set this header
+            return failure(403, "requisição recusada por segurança", "csrf")
+        scope["argos_token"] = token = _cookie(head.get("cookie", ""))
+        scope["argos_user"] = user = self.auth.user(token)
+        if public:
+            return None
+        if not user:
+            if (method, path) == ("GET", SETUP_DEVICES) and "x-argos-token" in head:
+                try:
+                    self.auth.check_setup(scope["client"][0], head["x-argos-token"])
+                    return None
+                except Denied as e:
+                    return failure(e.status, e.message, e.code)
+            return failure(401, "entre para continuar")
+        if (write and path != "/api/logout" or path in ADMIN_GET) and user[1] != "admin":
+            return failure(403, "apenas administradores podem fazer isso")
+        return None
+
+
+def _cookie(header: str) -> str:
+    try:
+        c = SimpleCookie(header).get(COOKIE)
+    except CookieError:
+        return ""
+    return c.value if c else ""
+
+
+class Hub:
+    """Fans store items out to the open event streams. A slow browser loses items, never memory."""
+
+    def __init__(self):
+        self.queues: Dict[asyncio.Queue, asyncio.AbstractEventLoop] = {}
+
+    def publish(self, kind: str, item: Any) -> None:  # any thread
+        for q, loop in list(self.queues.items()):
+            try:
+                loop.call_soon_threadsafe(self._put, q, (kind, item))
+            except RuntimeError:                     # that loop has just closed
+                self.queues.pop(q, None)
+
+    @staticmethod
+    def _put(q: asyncio.Queue, x) -> None:
+        if not q.full():
+            q.put_nowait(x)
+
+
+class B(BaseModel):
+    class Config:
+        extra = Extra.forbid
+
+
+class LoginIn(B):
+    username: str = Field(..., max_length=64)
+    password: str = Field(..., max_length=200)
+    totp: str = Field("", max_length=10)
+
+
+class PreviewIn(B):
+    token: str = Field(..., max_length=200)
+    answers: Dict[str, Any]
+
+
+class SetupIn(B):
+    token: str = Field(..., max_length=200)
+    username: str = Field(..., max_length=64)
+    password: str = Field(..., max_length=200)
+    answers: Optional[Dict[str, Any]] = None         # None: the terminal wizard already made the configuration
+
+
+class ConfigIn(B):
+    config: Dict[str, Any]
+
+
+class ApplyIn(ConfigIn):
+    base_revision: int
+    comment: str = Field("", max_length=200)
+
+
+class ToolIn(B):
+    target: str = Field(..., max_length=253)
+    type: Literal["A", "AAAA", "CNAME", "MX", "NS", "PTR", "SOA", "SRV", "TXT"] = "A"   # dns only
+
+
+# ---------- diagnostics ----------
+def _run(*args: str, timeout: int = 20) -> Dict[str, Any]:
+    try:
+        r = subprocess.run(args, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL,
+                           timeout=timeout, env={"PATH": "/usr/sbin:/usr/bin:/sbin:/bin", "LC_ALL": "C"})
+    except FileNotFoundError:
+        return {"ok": False, "output": f"{args[0]} não está instalado"}
+    except subprocess.TimeoutExpired:
+        return {"ok": False, "output": "tempo esgotado"}
+    return {"ok": r.returncode == 0, "output": r.stdout.decode(errors="replace")}
+
+
+def _host(target: str) -> str:
+    """An address or a name; never something a command could take for an option."""
+    try:
+        return str(ipaddress.ip_address(target.strip()))
+    except ValueError:
+        name = norm_domain(target)
+        if "*" in name:
+            raise ValueError("curinga não é permitido aqui")
+        return name
+
+
+def tool_ping(x: ToolIn):
+    return _run("ping", "-n", "-c", "4", "-W", "2", "-w", "10", "--", _host(x.target))
+
+
+def tool_traceroute(x: ToolIn):
+    """One ping per TTL, all at once: no extra package."""
+    host = _host(x.target)
+    with ThreadPoolExecutor(20) as pool:
+        hops = list(pool.map(lambda ttl: _run("ping", "-n", "-c", "1", "-W", "2", "-t", str(ttl), "--", host), range(1, 21)))
+    lines = []
+    for ttl, hop in enumerate(hops, 1):
+        who = re.search(r"\b[Ff]rom ([0-9a-fA-F.:]+?):? ", hop["output"])
+        ms = re.search(r"time=([\d.]+)", hop["output"])
+        lines.append(f"{ttl:2}  {who.group(1) if who else '*'}" + (f"  {ms.group(1)} ms" if ms else ""))
+        if hop["ok"]:
+            return {"ok": True, "output": "\n".join(lines)}
+    return {"ok": False, "output": "\n".join(lines) + "\ndestino não alcançado"}
+
+
+def tool_dns(x: ToolIn):
+    return _run("dig", "+time=3", "+tries=1", "@127.0.0.1", "-t", x.type, "-q", _host(x.target))
+
+
+def tool_connections(x: ToolIn):
+    ip = ipaddress.ip_address(x.target.strip())
+    family = "ipv6" if ip.version == 6 else "ipv4"
+    got = [_run("conntrack", "-L", "-f", family, side, str(ip)) for side in ("-s", "-d")]
+    lines = [l for g in got for l in g["output"].splitlines() if not l.startswith("conntrack v")]
+    return {"ok": all(g["ok"] for g in got), "output": "\n".join(dict.fromkeys(lines[:1000]))}
+
+
+TOOLS = {"ping": tool_ping, "traceroute": tool_traceroute, "dns": tool_dns, "connections": tool_connections}
+
+
+def devices() -> List[Dict[str, Any]]:
+    links = json.loads(_run("ip", "-j", "addr")["output"])
+    return [{"device": l["ifname"], "mac": l.get("address"), "up": "LOWER_UP" in l["flags"],
+             "addresses": [f"{a['local']}/{a['prefixlen']}" for a in l["addr_info"] if a.get("scope") == "global"]}
+            for l in links if l.get("link_type") == "ether"]
+
+
+def services() -> Dict[str, str]:
+    out = _run("systemctl", "is-active", *UNITS)["output"].split()
+    return dict(zip(UNITS, out)) if len(out) == len(UNITS) else {}
+
+
+# ---------- application ----------
+def create_app(engine: Engine, ctx: Context, *, metrics, wizard, sync, web: Optional[Path] = None) -> FastAPI:
+    app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)
+    auth = Auth(lambda: engine.current()[1], engine.etc / "setup.token")
+    hub, store = Hub(), ctx.store
+    store.subscribe(hub.publish)
+    mods = {m.name: m for m in engine.modules}
+    app.add_middleware(Guard, auth=auth)
+    app.state.auth = auth
+
+    @app.exception_handler(Denied)
+    async def _denied(_, e: Denied):
+        return failure(e.status, e.message, e.code)
+
+    @app.exception_handler(ApplyError)
+    async def _apply_error(_, e: ApplyError):
+        status = {"stale": 409, "pending": 409, "busy": 503}.get(e.code, 422)
+        return failure(status, str(e)[:500], e.code, errors=e.errors)
+
+    @app.exception_handler(StarletteHTTPException)
+    async def _http(_, e: StarletteHTTPException):
+        return failure(e.status_code, PT.get(e.detail, e.detail))
+
+    @app.exception_handler(RequestValidationError)
+    async def _request(_, e: RequestValidationError):
+        errors = [{**x, "path": re.sub(r"^(body|query|path)\.?", "", x["path"])} for x in explain(e)]
+        return failure(422, "dados inválidos", errors=errors)
+
+    @app.exception_handler(Exception)
+    async def _crash(_, e: Exception):               # starlette logs the traceback
+        return failure(500, "erro interno, veja os registros do sistema", "internal")
+
+    def who(request: Request) -> str:
+        return request.scope["argos_user"][0]
+
+    def need_writable() -> None:
+        ok, reason = sync.writable(ctx)
+        if not ok:
+            raise HTTPException(409, reason)
+
+    def parse(doc: Dict[str, Any]) -> Config:
+        errors = unmask(doc, engine.current()[1])
+        try:
+            cfg = Config.parse_obj(doc)
+        except ValueError as e:
+            errors += explain(e)
+        else:
+            if not errors and unresolved(cfg):
+                errors = [{"path": "", "message": "há um segredo sem valor guardado, informe-o de novo"}]
+        if errors:
+            raise ApplyError(errors)
+        return cfg
+
+    def apply(request: Request, cfg: Config, comment: str, base: Optional[int]) -> Dict[str, Any]:
+        need_writable()
+        n = engine.apply(cfg, who(request), comment, base=base)
+        return {"revision": n, "confirm_by": (engine.pending() or {}).get("expires_at")}
+
+    # ----- session -----
+    @app.get("/api/session")
+    def session(request: Request):
+        user = request.scope["argos_user"]
+        return {"setup_needed": auth.setup_needed(), "user": user and user[0], "role": user and user[1],
+                "version": __version__}
+
+    @app.post("/api/login")
+    def login(x: LoginIn, request: Request):
+        ip = request.client.host
+        try:
+            token = auth.login(ip, x.username, x.password, x.totp)
+        except Denied as e:
+            if e.code in ("bad_login", "bad_totp"):  # no name in the log: people type passwords in that field
+                store.event("warn", "auth", f"Tentativa de acesso recusada, vinda de {ip}")
+            raise
+        store.event("info", "auth", f"{x.username} entrou, vindo de {ip}")
+        r = JSONResponse({"ok": True})
+        r.set_cookie(COOKIE, token, max_age=SESSION_S, secure=True, httponly=True, samesite="strict")
+        return r
+
+    @app.post("/api/logout")
+    def logout(request: Request):
+        auth.logout(request.scope["argos_token"])
+        r = JSONResponse({"ok": True})
+        r.delete_cookie(COOKIE, secure=True, httponly=True, samesite="strict")
+        return r
+
+    # ----- first access -----
+    def build(answers: Dict[str, Any]) -> Config:
+        try:
+            return wizard.build(answers)
+        except ValueError as e:
+            raise ApplyError(explain(e))
+        except (KeyError, TypeError, AttributeError) as e:
+            raise ApplyError([{"path": "answers", "message": f"resposta ausente ou inválida: {e}"}])
+
+    @app.post("/api/setup/preview")
+    def preview(x: PreviewIn, request: Request):
+        auth.check_setup(request.client.host, x.token)
+        try:
+            return {"ok": True, "errors": [], "config": mask(build(x.answers))}
+        except ApplyError as e:
+            return {"ok": False, "errors": e.errors, "config": None}
+
+    @app.post("/api/setup")
+    def setup(x: SetupIn, request: Request):
+        auth.check_setup(request.client.host, x.token)
+        rev, cfg, _ = engine.current()
+        if x.answers is not None:
+            cfg = build(x.answers)
+        elif rev == 0:
+            raise ApplyError([{"path": "answers", "message": "responda às perguntas da instalação"}])
+        doc = as_dict(cfg)
+        try:
+            doc["system"]["users"] = [{"username": x.username, "password_hash": hash_password(x.password), "role": "admin"}]
+            cfg = Config.parse_obj(doc)
+            if x.answers and "node" in x.answers:
+                engine.set_node(x.answers["node"])
+                ctx.node = engine.node
+        except ValueError as e:
+            raise ApplyError(explain(e))
+        # Not a timed change: the address of this very page may move with it.
+        n = engine.apply(cfg, x.username, "Primeiro acesso", confirm=False, base=rev)
+        auth.finish_setup()
+        return {"revision": n}
+
+    # ----- configuration -----
+    @app.get("/api/config")
+    def get_config():
+        rev, cfg, _ = engine.current()
+        ok, reason = sync.writable(ctx)
+        return {"revision": rev, "config": mask(cfg), "pending": engine.pending(),
+                "writable": ok, "writable_reason": None if ok else reason}
+
+    @app.post("/api/config/validate")
+    def validate(x: ConfigIn):
+        try:
+            errors = engine.validate(parse(x.config))
+        except ApplyError as e:
+            errors = e.errors
+        return {"ok": not errors, "errors": errors}
+
+    @app.post("/api/config/apply")
+    def apply_config(x: ApplyIn, request: Request):
+        return apply(request, parse(x.config), x.comment, x.base_revision)
+
+    @app.post("/api/config/confirm")
+    def confirm():
+        n = engine.confirm()
+        if n is None:
+            raise HTTPException(409, "não há alteração aguardando confirmação, ela pode ter sido desfeita")
+        return {"revision": n}
+
+    @app.post("/api/config/rollback")
+    def rollback():
+        if not engine.rollback():
+            raise HTTPException(409, "não há alteração aguardando confirmação")
+        return {"revision": engine.current()[0]}
+
+    @app.get("/api/revisions")
+    def revisions():
+        return engine.revisions()
+
+    def old(n: int) -> Config:
+        cfg = engine.revision(n)
+        if not cfg:
+            raise HTTPException(404, "revisão não encontrada")
+        return cfg
+
+    @app.get("/api/revisions/{n}")
+    def revision(n: int):
+        return {"config": mask(old(n))}
+
+    @app.post("/api/revisions/{n}/restore")
+    def restore(n: int, request: Request):
+        rev, cur, _ = engine.current()
+        return apply(request, parse(keep_identity(as_dict(old(n)), cur)), f"Restaura a revisão {n}", rev)
+
+    @app.get("/api/backup")
+    def backup():
+        rev, cfg, _ = engine.current()
+        name = time.strftime(f"argos-r{rev}-%Y-%m-%d.json")
+        return JSONResponse({"revision": rev, "ts": time.time(), "config": mask(cfg)},
+                            headers={"Content-Disposition": f'attachment; filename="{name}"'})
+
+    @app.post("/api/backup/restore")
+    def restore_backup(x: ConfigIn, request: Request):
+        rev, cur, _ = engine.current()
+        for part in ("system", "ha"):
+            if not isinstance(x.config.setdefault(part, {}), dict):
+                raise ApplyError([{"path": part, "message": "informe um objeto"}])
+        return apply(request, parse(keep_identity(x.config, cur)), "Restaura um backup", rev)
+
+    # ----- live state -----
+    cache = {"at": -1e9, "value": {}}
+    cache_lock = threading.Lock()
+
+    def status() -> Dict[str, Any]:
+        """Shared by every open page, so its cost does not grow with them."""
+        with cache_lock:
+            if time.monotonic() - cache["at"] < STATUS_S * 0.9:
+                return cache["value"]
+            cfg, state, units = engine.running_config(), ctx.state, services()
+            peer = state.get("peer")
+            warnings = [f"O serviço {u} falhou" for u, s in units.items() if s == "failed"]
+            warnings += [f"O link {g} está fora do ar" for g, x in (state.get("gateways") or {}).items() if not x["up"]]
+            if cfg.ha.enabled and not (peer or {}).get("reachable"):
+                warnings.append("O outro firewall não responde")
+            elif cfg.ha.enabled and not peer.get("in_sync", True):
+                warnings.append("A configuração dos dois firewalls está diferente")
+            live = metrics.snapshot(ctx)
+            for m in engine.modules:
+                try:
+                    st = m.status()
+                    warnings += st.get("warnings", [])
+                    if m.name == "dns":
+                        live["dns"] = {**live.get("dns", {}), "domains_blocked": st.get("domains_blocked", 0)}
+                except Exception:
+                    log.exception("status %s", m.name)
+                    warnings.append(f"Sem informações do módulo {m.name}")
+            value = {"node": ctx.node, "name": cfg.ha.nodes[ctx.node].name if ctx.node in cfg.ha.nodes else "argos",
+                     "uptime_s": int(float(Path("/proc/uptime").read_text().split()[0])), "time": time.time(),
+                     "version": __version__, "ha_role": state.get("ha_role", "standalone"), "peer": peer,
+                     "gateways": state.get("gateways") or {}, "services": units, "warnings": warnings, **live}
+            cache.update(at=time.monotonic(), value=value)
+            return value
+
+    app.get("/api/status")(status)
+
+    @app.get("/api/stream")
+    async def stream(request: Request):
+        token, loop = request.scope["argos_token"], asyncio.get_running_loop()
+
+        async def items():
+            q: asyncio.Queue = asyncio.Queue(500)
+            hub.queues[q] = loop
+            try:
+                while auth.user(token):              # ends with the session
+                    value = await loop.run_in_executor(None, status)
+                    yield f"event: status\ndata: {json.dumps(value)}\n\n"
+                    end = loop.time() + STATUS_S
+                    while (left := end - loop.time()) > 0:
+                        try:
+                            kind, item = await asyncio.wait_for(q.get(), left)
+                        except asyncio.TimeoutError:
+                            break
+                        yield f"event: {kind}\ndata: {json.dumps(item)}\n\n"
+            finally:
+                hub.queues.pop(q, None)
+
+        return StreamingResponse(items(), media_type="text/event-stream")
+
+    @app.get("/api/metrics/{name}")
+    def series(name: str, label: str = "", since: Optional[float] = None, until: Optional[float] = None,
+               points: int = 300):
+        until = until or time.time()
+        since = until - 3600 if since is None else since
+        return {"points": store.series(name, label, since, until, max(1, min(points, 2000)))}
+
+    @app.get("/api/logs/{kind}")
+    def logs(kind: Literal["events", "dns", "fw"], q: Optional[str] = None, status: Optional[str] = None,
+             client: Optional[str] = None, rule: Optional[str] = None, before: Optional[int] = None, limit: int = 100):
+        given = {"q": q, "status": status, "client": client, "rule": rule, "before": before}
+        return getattr(store, kind)(limit=max(1, min(limit, 1000)), **{k: v for k, v in given.items() if v is not None})
+
+    @app.get("/api/top/{kind}")
+    def top(kind: Literal["domains", "blocked", "clients", "fw_sources", "fw_ports"], hours: int = 24, limit: int = 10):
+        return store.top(kind, max(1, min(hours, 24 * 365)), max(1, min(limit, 100)))
+
+    @app.get("/api/rules/counters")
+    def counters():
+        return mods["firewall"].counters()
+
+    @app.get("/api/dns/services")
+    def dns_services():
+        return mods["dns"].services()
+
+    @app.get("/api/dns/lists")
+    def dns_lists():
+        return mods["dns"].lists_status()
+
+    @app.post("/api/dns/lists/update")
+    def dns_update():
+        mods["dns"].update_lists()
+        return {"ok": True}
+
+    @app.get("/api/dns/check")
+    def dns_check(domain: str, client: str = ""):
+        try:
+            return mods["dns"].check_domain(_host(domain), client and str(ipaddress.ip_address(client)))
+        except ValueError:
+            raise HTTPException(422, "domínio ou endereço inválido")
+
+    @app.get("/api/dhcp/leases")
+    def leases():
+        return mods["dhcp"].leases()
+
+    app.get(SETUP_DEVICES)(devices)
+
+    @app.post("/api/tools/{name}")
+    def tool(name: Literal["ping", "traceroute", "dns", "connections"], x: ToolIn):
+        try:
+            return TOOLS[name](x)
+        except ValueError:
+            raise HTTPException(422, "endereço inválido" if name == "connections" else "endereço ou nome inválido")
+
+    app.include_router(sync.router(engine, ctx))
+    if web and web.is_dir():
+        app.mount("/", StaticFiles(directory=web, html=True))
+    return app
