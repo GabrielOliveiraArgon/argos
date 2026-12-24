@@ -143,6 +143,22 @@ T0=$(now); lab link "$LAB" fw1 wan0 off; wait_event 'Link 1 caiu' 20 >/dev/null;
 w=$(client 'python3 /root/c.py spread'); [[ "$w" == 10.10.2.1[01]? ]]; check "traffic leaves by the DHCP link ($w)" $?
 lab link "$LAB" fw1 wan0 on
 
+echo "== MAC address and link aggregation"
+r=$(apply failover); own=$(fw 'cat /sys/class/net/wan0/address'); [ "$r" = ok ] && [ -n "$own" ]; check "back to fixed addresses ($r)" $?
+fw 'ip netns add sw; for n in 0 1; do ip link add la$n type veth peer name lb$n netns sw; done; ip netns exec sw sh -c "
+  ip link add sw0 type bond mode 802.3ad miimon 100 lacp_rate fast; for n in 0 1; do ip link set lb\$n down; ip link set lb\$n master sw0; done
+  ip addr add 172.30.0.2/24 dev sw0; ip link set sw0 up; ip link set lb0 up; ip link set lb1 up"'
+r=$(apply lacp); [ "$r" = ok ]; check "apply ($r)" $?
+fw 'grep -qx 02:aa:00:00:00:01 /sys/class/net/wan0/address && grep -qx 02:aa:00:00:00:02 /sys/class/net/bond1/address'; check "card and bond use the chosen MAC" $?
+fw 'ping -c2 -W1 10.10.1.1 >/dev/null' && lab ssh "$LAB" isp 'ip neigh show 10.10.1.2 | grep -q 02:aa:00:00:00:01'; check "the provider sees the new MAC and answers" $?
+fw 'for i in $(seq 75); do [ "$(cat /sys/class/net/bond1/bonding/ad_num_ports)" = 2 ] && break; sleep .2; done; [ "$(cat /sys/class/net/bond1/bonding/ad_num_ports)" = 2 ] && ping -c2 -W1 172.30.0.2 >/dev/null'; check "LACP with the switch, two ports in the group" $?
+fw 'ip netns exec sw ip link set lb0 down; sleep 1; ping -c3 -W1 172.30.0.2 >/dev/null; r=$?; ip netns exec sw ip link set lb0 up; exit $r'; check "one port out, the other carries the traffic" $?
+fw '! grep -q "não aceitou" /run/net.json; r=$?; ip netns exec sw ip link set lb1 nomaster; ip netns exec sw ip link set lb1 up
+  for i in $(seq 60); do grep -q "não aceitou no grupo a porta la1" /run/net.json && exit $r; sleep .5; done; cat /run/net.json; exit 1'; check "warns about a port the switch left out" $?
+r=$(apply xor); [ "$r" = ok ] && fw 'for i in $(seq 25); do [ $(ip -o link show master bond1 | wc -l) = 2 ] && break; sleep .2; done; grep -q balance-xor /sys/class/net/bond1/bonding/mode && [ $(ip -o link show master bond1 | wc -l) = 2 ] && ip a show bond1 | grep -q 172.30.0.1/24'; check "changing the mode recreates the bond with its ports ($r)" $?
+r=$(apply failover); [ "$r" = ok ] && [ "$(fw 'cat /sys/class/net/wan0/address')" = "$own" ] && fw '! ip link show bond1 >/dev/null 2>&1 && ping -c2 -W1 10.10.1.1 >/dev/null'; check "card has its own MAC back, bond gone ($r)" $?
+fw 'ip link del la0; ip link del la1; ip netns del sw'
+
 echo "== bridge, bond, PPPoE, IPv6"
 fw 'systemctl stop drv'
 lab push "$LAB" fw1 packaging/units/ /root/units/; fw 'cp /root/units/argos-pppoe@.service /etc/systemd/system/; systemctl daemon-reload'

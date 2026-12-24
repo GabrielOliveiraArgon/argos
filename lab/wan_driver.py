@@ -38,6 +38,12 @@ def conf(kind):
         ifs.append({**st("sync0", "172.31.0.1/30"), "device": "bond0", "kind": "bond", "members": ["sync0"]})
     if kind == "ifupdown":
         ifs = ifs[:2] + [st("sync0", "172.31.0.1/30", "172.31.0.9/30")]
+        ifs[0]["mac_address"] = {"a": "02:aa:00:00:00:03"}
+    if kind in ("lacp", "xor"):                      # la0 and la1 go to a switch made of a network namespace
+        ifs[1]["mac_address"] = {"a": "02:aa:00:00:00:01", "b": "02:aa:00:00:00:11"}
+        ifs.append({"id": "agg", "device": "bond1", "role": "opt", "mode": "static", "kind": "bond", "members": ["la0", "la1"],
+                    "bond_mode": "802.3ad" if kind == "lacp" else "balance-xor", "mac_address": {"a": "02:aa:00:00:00:02"},
+                    "addresses": {"a": ["172.30.0.1/24"]}})
     if kind == "dhcp":
         ifs[2] = {"id": "wan1", "device": "wan1", "role": "wan", "mode": "dhcp"}
     if kind in ("failover", "balance"):
@@ -83,13 +89,14 @@ async def run():
             tasks = tasks or [asyncio.create_task(m.run(ctx)) for m in MODS]
         ctx.state["ha_role"] = Path("/run/role").read_text().strip() if Path("/run/role").exists() else "standalone"
         STATE.write_text(json.dumps(ctx.state.get("gateways", {})))
+        Path("/run/net.json").write_text(json.dumps(network.module.status(), ensure_ascii=False))
         await asyncio.sleep(0.1)
 
 if sys.argv[1] == "conf":
     conf(sys.argv[2])
 elif sys.argv[1] == "unload":                        # a first installation that fails: apply, then undo
     def look():
-        out = subprocess.run("ip -br -4 a | sed 's/ metric [0-9]*//g' | awk '{$1=$1;print}'; ip rule; ip route show default; ls /etc/systemd/network", shell=True, capture_output=True, text=True)
+        out = subprocess.run("ip -br -4 a | sed 's/ metric [0-9]*//g' | awk '{$1=$1;print}'; ip -br link | awk '{print $1, $3}'; ip rule; ip route show default; ls /etc/systemd/network", shell=True, capture_output=True, text=True)
         return out.stdout
     before = look()
     apply(Config.parse_raw(CONF.read_text()))

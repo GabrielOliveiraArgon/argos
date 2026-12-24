@@ -27,6 +27,7 @@ NETWORKD = Path("/etc/systemd/network")
 DROPIN = Path("/etc/systemd/networkd.conf.d/argos.conf")
 IFUPDOWN = Path("/etc/default/networking")
 PREFIX = "05-argos-"                # sorts before netplan's 10-*, so ours wins
+SYS = Path("/sys/class/net")
 PROTO = "240"                       # marks our static routes in the kernel
 # The gateway module owns rules and default routes: networkd must not clean them up.
 DROPIN_TEXT = "[Network]\nManageForeignRoutes=no\nManageForeignRoutingPolicyRules=no\n"
@@ -41,14 +42,19 @@ def owned(cfg):
     return {d for i in managed(cfg) for d in (i.device, *i.members)}
 
 
-def _netdev(iface):
+def _netdev(iface, node):
     """Virtual devices to create; None for a physical card."""
+    mac = f"MACAddress={iface.mac_address[node]}\n" if iface.mac_address.get(node) else ""
     if iface.vlan_parent:
         return f"[NetDev]\nName={iface.device}\nKind=vlan\n\n[VLAN]\nId={iface.vlan_id}\n"
     if iface.kind == "bridge":               # spanning tree: a wrong cable must not take the office down
-        return f"[NetDev]\nName={iface.device}\nKind=bridge\n\n[Bridge]\nSTP=yes\nForwardDelaySec=2\n"
+        return f"[NetDev]\nName={iface.device}\nKind=bridge\n{mac}\n[Bridge]\nSTP=yes\nForwardDelaySec=2\n"
     if iface.kind == "bond":                 # active-backup is the mode that works with any switch
-        return f"[NetDev]\nName={iface.device}\nKind=bond\n\n[Bond]\nMode=active-backup\nMIIMonitorSec=100ms\n"
+        more = "" if iface.bond_mode == "active-backup" else "TransmitHashPolicy=layer3+4\n"
+        if iface.bond_mode == "802.3ad":     # fast: a port that went silent leaves in 3 s, not 90
+            more += "LACPTransmitRate=fast\n"
+        return (f"[NetDev]\nName={iface.device}\nKind=bond\n{mac}\n[Bond]\nMode={iface.bond_mode}\n{more}"
+                "MIIMonitorSec=100ms\n")
     return None
 
 
@@ -71,6 +77,8 @@ def _network(iface, node, vlans):
     out = ["[Match]", f"Name={iface.device}", "", "[Link]", "RequiredForOnline=no"]
     if iface.mtu:
         out.append(f"MTUBytes={iface.mtu}")
+    if iface.kind == "port" and iface.mac_address.get(node):     # a bridge or bond has it in its .netdev
+        out.append(f"MACAddress={iface.mac_address[node]}")
     # KeepConfiguration=static: do not remove the virtual IPs keepalived put here.
     auto6 = iface.ipv6 == "auto" and iface.mode != "pppoe"
     out += ["", "[Network]", f"IPv6AcceptRA={'yes' if auto6 else 'no'}", "KeepConfiguration=static"]
@@ -184,6 +192,16 @@ def _addresses(text):
     return {l[8:] for l in text.splitlines() if l.startswith("Address=")}
 
 
+def _macs(files):
+    """device -> MAC address our files give to a card"""
+    return {n[len(PREFIX):-len(".network")]: m.group(1) for n, t in files.items()
+            if n.endswith(".network") and (m := re.search(r"^MACAddress=(.+)$", t, re.M))}
+
+
+def _links():
+    return {l["ifname"]: l for l in json.loads(cmd("ip", "-j", "link")) if "ifname" in l}
+
+
 def _fixed_now():
     """device -> addresses that did not come from a lease or an announcement"""
     return {l["ifname"]: {f"{a['local']}/{a['prefixlen']}" for a in l.get("addr_info", [])
@@ -199,17 +217,21 @@ class Network:
         self.warnings = []
         self.auto = Auto()
         self.before = {}                     # device -> fixed addresses it had when ARGOS first took it
+        self.macs = {}                       # device -> MAC address, likewise
+        self.refused = set()                 # bond ports outside the group at the last look
 
     def render(self, cfg, node):
         for i in cfg.interfaces:
             if i.enabled and i.mode == "unmanaged" and (i.ipv6 == "auto" or i.ipv6_from):
                 raise ValueError(f"Interface {i.id}: o IPv6 automático precisa que o ARGOS cuide da placa (modo estático, DHCP ou PPPoE).")
+            if i.enabled and i.mode == "unmanaged" and i.mac_address:
+                raise ValueError(f"Interface {i.id}: trocar o MAC precisa que o ARGOS cuide da placa (modo estático, DHCP ou PPPoE).")
         files, vlans = {}, {}
         for i in managed(cfg):
             if i.vlan_parent:
                 vlans.setdefault(i.vlan_parent, []).append(i.device)
-            if _netdev(i):
-                files[f"{i.device}.netdev"] = _netdev(i)
+            if _netdev(i, node):
+                files[f"{i.device}.netdev"] = _netdev(i, node)
             for m in i.members:
                 files[f"{m}.network"] = (f"[Match]\nName={m}\n\n[Link]\nRequiredForOnline=no\n\n[Network]\n"
                                          f"LinkLocalAddressing=no\n{i.kind.capitalize()}={i.device}\n")
@@ -271,14 +293,14 @@ class Network:
         if old:
             self._load(set(), {}, old)
         DROPIN.unlink(missing_ok=True)
-        self.cfg, self.before = None, {}
+        self.cfg, self.before, self.macs = None, {}, {}
 
     def _load(self, devices, want, old):
-        for name, text in old.items():       # networkd neither changes nor removes a device it created
-            if name.endswith(".netdev") and want.get(name) != text:
-                cmd("ip", "link", "del", name[len(PREFIX):-len(".netdev")], check=False)
         if not old:
-            self.before = _fixed_now()
+            self.before, self.macs = _fixed_now(), {d: l.get("address") for d, l in _links().items()}
+        made = [n[len(PREFIX):-len(".netdev")] for n, t in old.items() if n.endswith(".netdev") and want.get(n) != t]
+        for dev in made:                     # networkd neither changes nor removes a device it created
+            cmd("ip", "link", "del", dev, check=False)
         released = self._ifupdown(devices)
         NETWORKD.mkdir(parents=True, exist_ok=True)
         for name in set(old) - set(want):
@@ -292,6 +314,7 @@ class Network:
             dev = name[len(PREFIX):-len(".network")]
             for a in _addresses(text) - _addresses(want.get(name, "")) - (set() if want else self.before.get(dev, set())):
                 cmd("ip", "addr", "del", a, "dev", dev, check=False)
+        self._change_macs(_macs(old), _macs(want), undo=not want)
         fresh = not DROPIN.exists() or DROPIN.read_text() != DROPIN_TEXT
         if fresh:
             DROPIN.parent.mkdir(parents=True, exist_ok=True)
@@ -304,11 +327,37 @@ class Network:
             cmd("systemctl", "restart", "systemd-networkd")
         else:
             cmd("networkctl", "reload")
+        for name, text in want.items():      # their own files did not change, so networkd would leave them out
+            if old.get(name) == text and set(re.findall(r"^(?:Bond|Bridge|VLAN)=(.+)$", text, re.M)) & set(made):
+                cmd("networkctl", "reconfigure", name[len(PREFIX):-len(".network")], check=False)
         for dev in released:
             cmd("ip", "addr", "flush", "dev", dev, "scope", "global", check=False)
             cmd("ifup", dev, check=False)
         if not want:
             self._give_back({n[len(PREFIX):-len(".network")] for n in old if n.endswith(".network")} - released)
+
+    def _change_macs(self, old, want, undo):
+        """Done here, before networkd reloads, because it never gives a card its own address back, and so that
+        the next DHCP request already carries the new one. The files keep it for the next boot."""
+        links = _links()
+        for dev in sorted(set(old) | set(want)):
+            if old.get(dev) == want.get(dev) or dev not in links:
+                continue
+            # "permaddr" is there only while the card uses another address
+            mac = want.get(dev) or (undo and self.macs.get(dev)) or links[dev].get("permaddr")
+            if not mac or mac == links[dev].get("address"):
+                continue
+            notify = Path(f"/proc/sys/net/ipv4/conf/{dev}/arp_notify")
+            if notify.exists():
+                notify.write_text("1")       # tell the neighbours, who still have the old one
+            try:
+                cmd("ip", "link", "set", "dev", dev, "address", mac)
+            except RuntimeError:             # some drivers only take it with the card down
+                cmd("ip", "link", "set", "dev", dev, "down")
+                try:
+                    cmd("ip", "link", "set", "dev", dev, "address", mac)
+                finally:
+                    cmd("ip", "link", "set", "dev", dev, "up", check=False)
 
     def _give_back(self, devices):
         """The previous addresses return even when no file describes them. networkd may still be letting go
@@ -363,7 +412,7 @@ class Network:
             links = json.loads(cmd("ip", "-j", "addr"))
             have = {(l["ifname"], f"{a['local']}/{a['prefixlen']}") for l in links if "ifname" in l
                     for a in l.get("addr_info", []) if "local" in a}
-            present = {l.get("ifname") for l in links} | {i.device for i in managed(cfg) if _netdev(i)}
+            present = {l.get("ifname") for l in links} | {i.device for i in managed(cfg) if _netdev(i, node)}
             missing = {x for x in want - have if x[0] in present}   # an absent card must not block the rest
             if not missing:
                 return
@@ -408,6 +457,28 @@ class Network:
                             for net, lan in inside if net.version == got.version and net.overlaps(got)]
         return out
 
+    def _outside_bond(self, cfg):
+        """LACP ports with a cable that the switch did not take into the group. Two looks in a row: the talk takes seconds."""
+        def read(p):
+            try:
+                return p.read_text().strip()
+            except OSError:
+                return ""
+        found = {}
+        for i in managed(cfg):
+            if i.kind != "bond" or i.bond_mode != "802.3ad":
+                continue
+            bond = SYS / i.device / "bonding"
+            group, alone = read(bond / "ad_aggregator"), not read(bond / "ad_partner_mac").strip("0:")
+            for m in i.members:
+                port = SYS / m / "bonding_slave"
+                if read(port / "mii_status") == "up" and (alone or read(port / "ad_aggregator_id") != group):
+                    found[m] = i.id
+        out = [f"Agregação {id_}: o switch não aceitou no grupo a porta {m}. Ligue LACP (802.3ad) nessa porta do switch."
+               for m, id_ in found.items() if m in self.refused]
+        self.refused = set(found)
+        return out
+
     async def run(self, ctx):
         """Repair static routes after an interface went down and up, look for clashes, announce IPv6."""
         announcer, repair_at, failing = Announcer(), 0.0, None
@@ -427,7 +498,7 @@ class Network:
                     if now >= repair_at:
                         repair_at = now + 5
                         await asyncio.to_thread(self._routes, cfg, False)
-                        self.warnings = await asyncio.to_thread(self._overlaps, cfg, ctx.node) + self.auto.warnings
+                        self.warnings = await asyncio.to_thread(self._overlaps, cfg, ctx.node) + self._outside_bond(cfg) + self.auto.warnings
                     failing = None
                 except Exception as e:
                     if str(e) != failing:
