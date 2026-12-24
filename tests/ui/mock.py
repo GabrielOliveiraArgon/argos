@@ -533,7 +533,7 @@ def counters():
 @app.get("/api/feeds/lists")
 def feeds():
     t = time.time()
-    return [{"id": a.id, "entries": 11873 if n else 8421, "updated": t - 7200, "error": "O servidor da lista não respondeu." if a.kind == "url" and a.id not in S.get("fed", {}) else None,
+    return [{"id": a.id, "entries": 11873 if n else 8421, "updated": t - 7200, "error": "o nome portal.example.gov não resolve" if a.kind == "host" and MODE.get("unresolved") else "O servidor da lista não respondeu." if a.kind == "url" and a.id not in S.get("fed", {}) else None,
              "updating": t < S.get("fed", {}).get(a.id, 0)} for n, a in enumerate(x for x in S["cfg"].firewall.aliases if x.kind in ("url", "country", "host"))]
 
 
