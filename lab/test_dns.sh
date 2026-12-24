@@ -301,16 +301,19 @@ BIG=; BIGID=
 
 echo "--- internet: DNSSEC, public DoT, recursion"
 if lab ssh "$N" fw1 "ip route replace default via 10.0.2.2 dev mgmt0; timeout 5 bash -c '</dev/tcp/1.1.1.1/853'" 2>/dev/null; then
-  for mode in forward_tls recursive; do
-    # Some networks let nobody but their own resolver use port 53.
-    if [ $mode = recursive ] && ! lab ssh "$N" fw1 "dig +time=3 +tries=2 +norec @198.41.0.4 com NS | grep -q gtld-servers"; then
-      echo "SKIP recursive: this network does not reach the root servers"; continue
-    fi
-    echo "{$IFACES,\"dns\":{\"upstream_mode\":\"$mode\"}}" | put; apply
-    echo "first answer: $(lab ssh "$N" fw1 "dig +time=20 +tries=1 @127.0.0.1 cloudflare.com | grep -E 'status|Query time|no servers' | tr '\n' ' '")"
-    is "$mode: signed name validates" "$(lab ssh "$N" client "dig +time=10 -b $D @192.168.50.2 cloudflare.com" | grep -o 'flags: [a-z ]*')" "*ad*"
-    is "$mode: broken signature is refused" "$(ask $D dnssec-failed.org)" "SERVFAIL"
-  done
+  check() {
+    is "$1: signed name validates" "$(lab ssh "$N" client "dig +time=10 -b $D @192.168.50.2 cloudflare.com" | grep -o 'flags: [a-z ]*')" "*ad*"
+    is "$1: broken signature is refused" "$(ask $D dnssec-failed.org)" "SERVFAIL"
+  }
+  echo "{$IFACES}" | put; apply; check "public DoT"
+  echo "{$IFACES,\"dns\":{\"upstream_mode\":\"recursive\",\"dnssec\":false}}" | put; apply
+  is "recursion without DNSSEC" "$(lab ssh "$N" client "dig +time=15 -b $D @192.168.50.2 cloudflare.com" | grep -o 'status: [A-Z]*')" "status: NOERROR"
+  # The root keys do not fit in one UDP answer. Some providers block TCP to port 53, and there nothing can validate.
+  if lab ssh "$N" fw1 "dig +tcp +time=4 +tries=2 +norec @198.41.0.4 com NS | grep -q gtld-servers"; then
+    echo "{$IFACES,\"dns\":{\"upstream_mode\":\"recursive\"}}" | put; apply; check "recursion"
+  else
+    echo "SKIP recursion with DNSSEC: this network blocks TCP port 53"
+  fi
 else
   echo "SKIP no internet in the lab"
 fi
