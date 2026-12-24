@@ -12,7 +12,7 @@ lab() { "${PYTHON:-python3}" "$ROOT/lab/lab.py" "$@"; }
 on() { lab ssh "$L" "$@" </dev/null; }
 finish() { rm -rf "$T"; [ -n "${KEEP:-}" ] || lab down "$L"; }
 trap finish EXIT
-ok() { if [ "$1" = 0 ]; then echo "PASS $2"; else echo "FAIL $2${3:+ -- got: ${3:0:400}}"; FAILED=1; fi; }
+ok() { if [ "$1" = 0 ]; then echo "PASS $2"; else echo "FAIL $2${3:+ -- got: $(tail -c 400 <<<"$3")}"; FAILED=1; fi; }
 yes() { local t=$1 out; shift; out=$("$@" 2>&1); ok $? "$t" "$out"; }
 no() { local t=$1 out; shift; out=$("$@" 2>&1); [ $? != 0 ]; ok $? "$t" "$out"; }
 within() { # SECONDS TEXT COMMAND...: retry until true
@@ -50,6 +50,13 @@ install -m 644 *.service units/*.service /etc/systemd/system/
 install -m 644 argos.tmpfiles /etc/tmpfiles.d/argos.conf; systemd-tmpfiles --create /etc/tmpfiles.d/argos.conf
 for f in journald@*.conf; do install -m 644 "$f" /etc/systemd/; done
 printf '#!/bin/sh\nPYTHONPATH=/opt/argos/current exec /usr/bin/python3 -P -m argos "$@"\n' >/usr/local/bin/argos; chmod 755 /usr/local/bin/argos
+# As the installer does: unbound may read ARGOS's files, and nothing else holds port 53.
+for f in apparmor/*; do
+    p=/etc/apparmor.d/${f#apparmor/}; [ -f "$p" ] || continue
+    cat "$f" >>"/etc/apparmor.d/local/${f#apparmor/}"; apparmor_parser -r "$p"
+done
+mkdir -p /etc/systemd/resolved.conf.d; printf '[Resolve]\nDNSStubListener=no\n' >/etc/systemd/resolved.conf.d/argos.conf
+if systemctl is-active -q systemd-resolved; then systemctl restart systemd-resolved; ln -sf /run/systemd/resolve/resolv.conf /etc/resolv.conf; fi
 systemctl daemon-reload
 systemctl enable -q argos argos-firewall argos-unbound
 systemctl mask -q miniupnpd igmpproxy frr freeradius

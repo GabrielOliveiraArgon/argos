@@ -12,7 +12,7 @@ lab() { "${PYTHON:-python3}" "$ROOT/lab/lab.py" "$@"; }
 on() { lab ssh "$L" "$@" </dev/null; }
 finish() { rm -rf "$T"; [ -n "${KEEP:-}" ] || lab down "$L"; }
 trap finish EXIT
-ok() { if [ "$1" = 0 ]; then echo "PASS $2"; else echo "FAIL $2${3:+ -- got: ${3:0:300}}"; FAILED=1; fi; }
+ok() { if [ "$1" = 0 ]; then echo "PASS $2"; else echo "FAIL $2${3:+ -- got: $(tail -c 300 <<<"$3")}"; FAILED=1; fi; }
 same() { [ "$2" = "$3" ]; ok $? "$1" "$2"; }                 # TEXT GOT WANT
 within() { # SECONDS TEXT COMMAND...: retry until true
     local end=$((SECONDS + $1)) text=$2; shift 2
@@ -78,6 +78,13 @@ cat >/root/link-local.sh <<'LL'
 for d in lan0.20 wan0; do ip -6 addr replace fe80::1/64 dev $d nodad; done
 ip -6 route replace default via fd00:1::1 dev wan0
 LL
+# As the installer does: unbound may read ARGOS's files, and nothing else holds port 53.
+for f in apparmor/*; do
+    p=/etc/apparmor.d/${f#apparmor/}; [ -f "$p" ] || continue
+    cat "$f" >>"/etc/apparmor.d/local/${f#apparmor/}"; apparmor_parser -r "$p"
+done
+mkdir -p /etc/systemd/resolved.conf.d; printf '[Resolve]\nDNSStubListener=no\n' >/etc/systemd/resolved.conf.d/argos.conf
+if systemctl is-active -q systemd-resolved; then systemctl restart systemd-resolved; ln -sf /run/systemd/resolve/resolv.conf /etc/resolv.conf; fi
 systemctl daemon-reload
 systemctl enable -q argos argos-firewall argos-unbound
 SH
