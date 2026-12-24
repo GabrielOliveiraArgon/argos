@@ -1,79 +1,79 @@
 feature,area,priority,original,clone,notes
-Stateful firewall rules in order,firewall,must,yes,no,module firewall
-Block and allow by port,firewall,must,yes,no,module firewall
-Aliases for addresses and ports,firewall,must,yes,no,module firewall
-Port forward with reflection,nat,must,yes,no,module firewall
-Outbound NAT automatic and manual,nat,must,yes,no,module firewall
-Rule schedules,firewall,must,yes,no,module firewall
-Block sites by domain with subdomains,dns,must,yes,no,module dns
-Subscribed blocklists with automatic update,dns,must,yes,no,module dns
-Allowlist that beats the lists,dns,must,yes,no,module dns
-Policies by client group,dns,must,yes,no,module dns
-Block whole services,dns,must,yes,no,module dns
-Safe search,dns,must,yes,no,module dns
-Encrypted upstream DNS and DNSSEC,dns,must,yes,no,module dns
-Own DNS records,dns,must,yes,no,module dns
-Stop clients from bypassing the DNS,dns,must,yes,no,module dns
-DHCP server with reservations,dhcp,must,yes,no,module dns
-Virtual IP shared by two firewalls,ha,must,yes,no,module ha
-Configuration replicated between firewalls,ha,must,yes,no,module ha
-Open connections survive failover,ha,must,yes,no,module ha
-Link failover by priority,wan,must,yes,no,module wan
-Load balancing between links,wan,must,yes,no,module wan
-Policy routing by rule,wan,must,yes,no,module wan
-Firewall and DNS and event logs,logs,must,yes,no,module logs
-Metrics with history,metrics,must,yes,no,module logs
-Interactive dashboard,dashboard,must,yes,no,module ui
-Users with roles and two-factor login,system,must,yes,no,module core
-Backup restore and revision history,system,must,yes,no,module core
-Automatic rollback of unconfirmed changes,system,must,no,no,module core; ours
-Installer from one link,install,must,yes,no,module installer
-Diagnostics ping traceroute dns connections,tools,must,yes,no,module core
-VLAN interfaces,network,must,yes,no,module wan
-Remote syslog,logs,must,yes,no,module logs
-WireGuard VPN,vpn,must,yes,no,module vpn
-OpenVPN and IPsec,vpn,must,yes,no,module vpn
-Traffic shaping,qos,must,yes,no,module qos
-Intrusion detection,ids,must,yes,no,module ids
-Captive portal,portal,must,yes,no,module portal
-Dynamic DNS,services,must,yes,no,module services
-Block by country and address reputation lists,firewall,must,yes,no,module feeds
-1:1 NAT,nat,must,yes,no,module firewall
-Aliases fed from a URL,firewall,must,yes,no,module feeds
-Limit connections per source,firewall,must,yes,no,module firewall
-Site-to-site VPN with other brands,vpn,must,yes,no,module vpn
-VPN profiles with QR code,vpn,must,yes,no,module vpn
-Limits per client,qos,must,yes,no,module qos
-PPPoE links,wan,must,yes,no,module wan
-Bridge and link aggregation,network,must,yes,no,module wan
-IPv6 router advertisements,network,must,yes,no,module wan
-IPv6 automatic address and delegated prefix,network,must,yes,no,module wan; contract in INTERFACES.md
-Conditional forwarding by domain,dns,must,yes,no,module dns
-Wildcard own records,dns,must,yes,no,module dns
-Encrypted DNS server for clients,dns,must,yes,no,module dns
-Choose who may use the DNS,dns,must,yes,no,module dns
-Filter schedules,dns,must,yes,no,module dns
-Query log privacy,dns,must,yes,no,module dns
-DNS statistics and rankings,dns,must,yes,no,module logs
-Encrypted backup and restore,system,must,yes,no,module core
-Directory login (LDAP),system,must,yes,no,module core
-Package system,system,must,yes,no,module packages
-Automatic signed updates with rollback,system,must,yes,no,module packages
-Alerts by e-mail and Telegram and daily report,services,must,yes,no,module services
-Time server,services,must,yes,no,module services
-Certificates from Let's Encrypt,services,must,yes,no,module services
-Discovery between networks (mDNS),services,must,yes,no,module services
-SNMP,services,must,yes,no,module services
-LLDP,services,must,yes,no,module services
-UPS,services,must,yes,no,module services
-Inbound load balancer,services,must,yes,no,module services
-Packet capture and port test,tools,must,yes,no,module core
-Wake on LAN,tools,must,yes,no,module core
-ARP table and new device alert,tools,must,yes,no,module logs
-UPnP and NAT-PMP,firewall,must,yes,no,module extras
-IGMP proxy,network,must,yes,no,module extras
-Dynamic routing OSPF and BGP,routing,must,yes,no,module extras
-RADIUS server,services,must,yes,no,module extras
+Stateful firewall rules in order,firewall,must,yes,yes,module firewall
+Block and allow by port,firewall,must,yes,yes,module firewall
+Aliases for addresses and ports,firewall,must,yes,yes,module firewall
+Port forward with reflection,nat,must,yes,yes,module firewall
+Outbound NAT automatic and manual,nat,must,yes,yes,module firewall
+Rule schedules,firewall,must,yes,yes,module firewall
+Block sites by domain with subdomains,dns,must,yes,yes,module dns
+Subscribed blocklists with automatic update,dns,must,yes,yes,module dns
+Allowlist that beats the lists,dns,must,yes,yes,module dns
+Policies by client group,dns,must,yes,yes,module dns
+Block whole services,dns,must,yes,yes,module dns
+Safe search,dns,must,yes,yes,module dns
+Encrypted upstream DNS and DNSSEC,dns,must,yes,yes,module dns
+Own DNS records,dns,must,yes,yes,module dns
+Stop clients from bypassing the DNS,dns,must,yes,yes,module dns
+DHCP server with reservations,dhcp,must,yes,partial,"module dns; built, VM test on Debian 13 pending"
+Virtual IP shared by two firewalls,ha,must,yes,yes,module ha
+Configuration replicated between firewalls,ha,must,yes,yes,module ha
+Open connections survive failover,ha,must,yes,yes,module ha
+Link failover by priority,wan,must,yes,yes,module wan
+Load balancing between links,wan,must,yes,yes,module wan
+Policy routing by rule,wan,must,yes,yes,module wan
+Firewall and DNS and event logs,logs,must,yes,yes,module logs
+Metrics with history,metrics,must,yes,yes,module logs
+Interactive dashboard,dashboard,must,yes,yes,module ui
+Users with roles and two-factor login,system,must,yes,yes,module core
+Backup restore and revision history,system,must,yes,yes,module core
+Automatic rollback of unconfirmed changes,system,must,no,yes,module core; ours
+Installer from one link,install,must,yes,yes,module installer
+Diagnostics ping traceroute dns connections,tools,must,yes,yes,module core
+VLAN interfaces,network,must,yes,yes,module wan
+Remote syslog,logs,must,yes,partial,"module logs; built, VM test on Debian 13 pending"
+WireGuard VPN,vpn,must,yes,partial,"module vpn; built, VM test on Debian 13 pending"
+OpenVPN and IPsec,vpn,must,yes,partial,"module vpn; built, VM test on Debian 13 pending"
+Traffic shaping,qos,must,yes,partial,"module qos; built, VM test on Debian 13 pending"
+Intrusion detection,ids,must,yes,partial,"module ids; built, VM test on Debian 13 pending"
+Captive portal,portal,must,yes,partial,"module portal; built, VM test on Debian 13 pending"
+Dynamic DNS,services,must,yes,partial,"module services; built, VM test on Debian 13 pending"
+Block by country and address reputation lists,firewall,must,yes,partial,"module feeds; built, VM test on Debian 13 pending"
+1:1 NAT,nat,must,yes,yes,module firewall
+Aliases fed from a URL,firewall,must,yes,partial,"module feeds; built, VM test on Debian 13 pending"
+Limit connections per source,firewall,must,yes,yes,module firewall
+Site-to-site VPN with other brands,vpn,must,yes,partial,"module vpn; built, VM test on Debian 13 pending"
+VPN profiles with QR code,vpn,must,yes,partial,"module vpn; built, VM test on Debian 13 pending"
+Limits per client,qos,must,yes,partial,"module qos; built, VM test on Debian 13 pending"
+PPPoE links,wan,must,yes,yes,module wan
+Bridge and link aggregation,network,must,yes,yes,module wan
+IPv6 router advertisements,network,must,yes,partial,"module wan; built, VM test on Debian 13 pending"
+IPv6 automatic address and delegated prefix,network,must,yes,partial,"module wan; contract in INTERFACES.md; built, VM test on Debian 13 pending"
+Conditional forwarding by domain,dns,must,yes,yes,module dns
+Wildcard own records,dns,must,yes,yes,module dns
+Encrypted DNS server for clients,dns,must,yes,yes,module dns
+Choose who may use the DNS,dns,must,yes,yes,module dns
+Filter schedules,dns,must,yes,yes,module dns
+Query log privacy,dns,must,yes,yes,module dns
+DNS statistics and rankings,dns,must,yes,yes,module logs
+Encrypted backup and restore,system,must,yes,yes,module core
+Directory login (LDAP),system,must,yes,yes,module core
+Package system,system,must,yes,yes,module packages
+Automatic signed updates with rollback,system,must,yes,yes,module packages
+Alerts by e-mail and Telegram and daily report,services,must,yes,partial,"module services; built, VM test on Debian 13 pending"
+Time server,services,must,yes,partial,"module services; built, VM test on Debian 13 pending"
+Certificates from Let's Encrypt,services,must,yes,partial,"module services; built, VM test on Debian 13 pending"
+Discovery between networks (mDNS),services,must,yes,partial,"module services; built, VM test on Debian 13 pending"
+SNMP,services,must,yes,partial,"module services; built, VM test on Debian 13 pending"
+LLDP,services,must,yes,partial,"module services; built, VM test on Debian 13 pending"
+UPS,services,must,yes,partial,"module services; built, VM test on Debian 13 pending"
+Inbound load balancer,services,must,yes,partial,"module services; built, VM test on Debian 13 pending"
+Packet capture and port test,tools,must,yes,yes,module core
+Wake on LAN,tools,must,yes,yes,module core
+ARP table and new device alert,tools,must,yes,yes,module logs
+UPnP and NAT-PMP,firewall,must,yes,partial,"module extras; built, VM test on Debian 13 pending"
+IGMP proxy,network,must,yes,partial,"module extras; built, VM test on Debian 13 pending"
+Dynamic routing OSPF and BGP,routing,must,yes,partial,"module extras; built, VM test on Debian 13 pending"
+RADIUS server,services,must,yes,partial,"module extras; built, VM test on Debian 13 pending"
 L2TP VPN,vpn,could,yes,skip,"weak and obsolete; WireGuard, OpenVPN and IPsec cover it"
 Web proxy (Squid),proxy,could,yes,skip,pfSense itself deprecated it for unfixed security holes
 Regex DNS blocking,dns,could,yes,skip,the resolver has no regex; domain with subdomains and services cover it
@@ -84,3 +84,26 @@ Front panel display (LCDproc),system,could,yes,skip,hardware of specific applian
 Arbitrary third-party packages,system,could,yes,skip,"closed catalog, for safety"
 FTP proxy,nat,could,yes,skip,passive FTP works without it; active FTP and FTP servers need their own rules
 Vendor cloud wizards and firmware,system,could,yes,skip,belong to Netgate hardware and services
+DNS rebinding protection,dns,should,yes,no,"pfSense; refuse public names that answer with an inside address, with exceptions; proposed for this version"
+Pause all filtering for some minutes,dns,should,yes,no,AdGuard Home and Pi-hole; today only a device's internet can be paused; proposed for this version
+Own TXT MX and SRV records,dns,should,yes,no,today A AAAA and CNAME; proposed for this version
+Alias by host name,firewall,should,yes,no,"pfSense resolves names in aliases; today only addresses, countries and URL lists; proposed for this version"
+Change the MAC address of a card,wan,should,yes,no,pfSense; some providers tie the line to a MAC; proposed for this version
+Extra DHCP options and network boot,dhcp,should,yes,no,pfSense; IP phones and PXE; proposed for this version
+Restart and power off from the panel,core,should,yes,no,pfSense Diagnostics; proposed for this version
+LACP and other bond modes,wan,should,yes,no,today only active-backup; proposed for this version
+Export records to a file,logs,should,yes,no,CSV; proposed for this version
+DHCP relay,dhcp,could,yes,no,needs a separate DHCP server; for later
+DHCP only for known devices,dhcp,could,yes,no,device approval already holds unknown devices; for later
+Upstream DNS per client,dns,could,yes,no,AdGuard Home; forwarding by domain exists; for later
+DNS rate limit per client,dns,could,yes,no,AdGuard Home and Pi-hole; for later
+Subscribed allowlists,dns,could,yes,no,AdGuard Home; today allowed names are typed or pasted; for later
+Permissions page by page,core,could,yes,no,today administrator and viewer; for later
+Own certificate for the panel,core,could,yes,no,today self-signed or Let's Encrypt; for later
+GRE and GIF tunnels,vpn,could,yes,no,WireGuard and IPsec cover it; for later
+QinQ,wan,could,yes,no,operators' networks; for later
+IPv6 prefix translation (NPt),firewall,could,yes,no,for later
+Traffic flows export and ntopng,logs,could,yes,no,use per device exists; for later
+Zabbix agent,services,could,yes,no,"NRPE, SNMP and Prometheus exist; for later"
+iperf server,core,could,yes,no,for later
+"SIP proxy, TFTP server, stunnel, Tinc",services,could,yes,no,rare in an office; for later

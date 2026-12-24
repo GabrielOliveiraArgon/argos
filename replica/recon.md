@@ -10,6 +10,9 @@ Public documentation only. No source code, artwork or text of the originals was 
 | 2 | pfSense docs, high availability | https://docs.netgate.com/pfsense/en/latest/highavailability/index.html |
 | 3 | AdGuard Home README | https://github.com/AdguardTeam/AdGuardHome |
 | 4 | Pi-hole README | https://github.com/pi-hole/pi-hole |
+| 5 | pfSense packages | https://docs.netgate.com/pfsense/en/latest/packages/list.html |
+| 6 | AdGuard Home settings | https://github.com/AdguardTeam/AdGuardHome/wiki/Configuration |
+| 7 | Pi-hole settings | https://docs.pi-hole.net/ftldns/configfile/ |
 
 ## Core loop
 See what the network is doing, block or allow something in a few clicks, and trust that the
