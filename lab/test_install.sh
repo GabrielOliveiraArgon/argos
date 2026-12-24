@@ -82,7 +82,7 @@ lab ssh "$LABNAME" fw1 "$internet
 A="|Cartorio de Teste||wan0|wan1|lan0|sync0"                 # firewall 1, name, state, ports
 A="$A|Fibra|2|10.10.1.2/24|10.10.1.1||1"                    # WAN1 static, WAN2 DHCP
 A="$A|192.168.50.1/24|s|||172.31.0.1/30||n"                 # LAN, two firewalls, sync
-A="$A||||||$PASSWORD|$PASSWORD"                             # DHCP, confirm, user, password
+A="$A||||||||$PASSWORD|$PASSWORD"                             # DHCP, filter, confirm, user, password
 lab ssh "$LABNAME" fw1 "systemd-run -q sh -c $(printf %q "python3 /root/push/drive.py '$A' 'cat /root/push/install.sh | bash -s -- --source /root/push/argos.tar.gz' >/root/inst.log 2>&1; echo \$? >/root/inst.rc")"
 check "instala do zero respondendo às perguntas" wait_job inst 200
 lab ssh "$LABNAME" fw1 true >/dev/null 2>&1 && echo "note: the management port still answers"

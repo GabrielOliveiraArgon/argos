@@ -213,7 +213,23 @@ def ask_first(devs: List[Dict[str, Any]], site: str, state: str) -> Dict[str, An
         inside = lambda v: _addr(v) in ip.network or _raise(f"Precisa estar na rede {ip.network}.")
         a["dhcp"]["start"] = ask("Primeiro IP da faixa", str(ipaddress.IPv4Address(base + size * 100 // 256)), inside)
         a["dhcp"]["end"] = ask("Último IP da faixa", str(ipaddress.IPv4Address(base + size * 200 // 256)), inside)
+    a["filter"] = ask_filter(ip.network)
     return a
+
+
+def ask_filter(net: ipaddress.IPv4Network) -> Dict[str, Any]:
+    print("\n--- Filtro de sites ---")
+    print("  1) Bloquear tudo, menos o liberado (sites de cartório, governo e outros de trabalho)")
+    print("  2) Liberar tudo, menos o bloqueado (anúncios e golpes)")
+    mode = ask("Modo", "1", lambda v: v in ("1", "2") or _raise("Digite 1 ou 2."))
+
+    def check(v: str):
+        for x in v.replace(",", " ").split():
+            if x != "nenhum" and _addr(x) not in net:
+                raise ValueError(f"{x} está fora da rede {net}.")
+    exempt = ask("IPs sem filtro, separados por espaço", "nenhum", check)
+    return {"mode": "deny" if mode == "1" else "allow",
+            "exempt": [x for x in exempt.replace(",", " ").split() if x != "nenhum"]}
 
 
 def ask_second(devs: List[Dict[str, Any]]) -> Dict[str, Any]:
@@ -237,7 +253,9 @@ def summary(c: Config) -> None:
         print(f"  IP virtual {v.interface.upper()}: {v.address}")
     for d in c.dhcp:
         print(f"  DHCP: {d.range_start} até {d.range_end}")
-    print("  Entrada pela internet bloqueada, saída liberada, filtro de sites ligado.")
+    print("  Entrada pela internet bloqueada, saída pela rede interna liberada.")
+    print("  Sites: " + ("só os liberados." if c.dns.policies[0].default_action == "deny" else "todos, menos os bloqueados.")
+          + "".join(f" Sem filtro: {', '.join(p.clients)}." for p in c.dns.policies if not p.filtering))
     print("  Sites de cartório (gov.br, CRC, e-Notariado, ONR, CENPROT...) sempre liberados.")
     via = os.environ.get("SSH_CONNECTION", "").split()
     if len(via) == 4:

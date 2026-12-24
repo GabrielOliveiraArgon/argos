@@ -55,10 +55,13 @@ def test_single_node_one_wan():
 
 def test_notary_profile():
     def policy(state):
-        return build(changed("state", state)).dns.policies[0]
+        return build({**changed("state", state), "filter": {"mode": "allow"}}).dns.policies[0]
     p = policy(None)
     assert {"gov.br", "jus.br", "registrocivil.org.br"} <= set(p.allowed_domains) and p.blocklists == ["anuncios", "phishing"]
     assert not {"org.br", "amazonaws.com", "arpensp.org.br"} & set(p.allowed_domains)
+    strict = build(FULL).dns
+    assert strict.policies[0].default_action == "deny" and {"gov.br", "org.br"} <= set(strict.policies[0].allowed_domains)
+    assert {x.id: x.beats_allowed for x in strict.blocklists} == {"anuncios": False, "phishing": True}
     assert "arpensp.org.br" in policy("sp").allowed_domains and "arpensp.org.br" not in policy("MG").allowed_domains
 
 
@@ -84,6 +87,8 @@ def test_pppoe():
     ("dhcp.start", "192.168.1.100", "dhcp.start"),
     ("dhcp.start", "192.168.0.3", "dhcp.start"),
     ("dhcp.end", "192.168.0.50", "dhcp.end"),
+    ("filter", {"mode": "x"}, "filter.mode"),
+    ("filter", {"exempt": ["10.0.0.1"]}, "filter.exempt"),
     ("ha.peer_lan", "192.168.0.2/24", "ha.peer_lan"),
     ("ha.lan_vip", "192.168.5.1/24", "ha.lan_vip"),
     ("ha.wans.0.vip", "203.0.113.1/29", "ha.wans.0.vip"),
@@ -117,19 +122,21 @@ def test_terminal_ha_mostly_enter(monkeypatch):
     left = typed(monkeypatch, "", "", "", "",                 # ports in order
                  "", "1", "Radio", "2", "203.0.113.2/29", "203.0.113.1",
                  "192.168.0.1/24", "", "", "", "", "", "n",   # LAN, two firewalls, addresses, no WAN virtual address
-                 "", "", "")                                  # DHCP
+                 "", "", "",                                  # DHCP
+                 "", "192.168.9.9", "192.168.0.10, 192.168.0.11")   # site filter
     a = setup_cli.ask_first(PORTS, "Exemplo", "SP")
     assert next(left, None) is None
     assert a["lan"] == {"device": "eth2", "address": "192.168.0.2/24"}
     assert (a["dhcp"]["start"], a["dhcp"]["end"]) == ("192.168.0.100", "192.168.0.200")
     c = build(a)
+    assert c.dns.policies[0].default_action == "deny" and c.dns.policies[1].clients == ["192.168.0.10", "192.168.0.11"]
     assert c.ha.virtual_ips[0].address == "192.168.0.1/24"
     assert c.ha.nodes["b"].sync_address == "172.31.255.2"
     assert [i.device for i in c.interfaces] == ["eth2", "eth0", "eth1", "eth3"]
 
 
 def test_terminal_two_ports_asks_again_on_error(monkeypatch):
-    typed(monkeypatch, "", "eth0", "9", "", "", "4", "", "10.0.0.1", "10.0.0.1/24", "n")
+    typed(monkeypatch, "", "eth0", "9", "", "", "4", "", "10.0.0.1", "10.0.0.1/24", "n", "2", "")
     c = build(setup_cli.ask_first(PORTS[:2], "Exemplo", "SP"))
     assert [(i.id, i.device) for i in c.interfaces] == [("lan", "eth1"), ("wan1", "eth0")] and not c.dhcp
 

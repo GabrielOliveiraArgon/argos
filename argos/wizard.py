@@ -3,6 +3,7 @@
 `build` changes nothing on the machine. Its only variable output is ha.secret, which is random.
 The answers format is in docs/ARCHITECTURE.md. A link in mode "pppoe" also has pppoe_user and pppoe_password.
 "state" ("SP") is optional and opens the sites of that state's notary bodies.
+"filter" is optional: {"mode": "deny" | "allow", "exempt": ["192.168.0.10"]}. deny, the default, opens only what is allowed.
 """
 import ipaddress
 import json
@@ -195,10 +196,19 @@ def build(answers: Dict[str, Any]) -> Config:
 
     # The notary profile: what every office needs open, whatever a blocklist says. Its meaning is in docs/CARTORIO.md.
     profile = json.loads((DATA / "cartorio.json").read_text())
-    lists = [{k: x[k] for k in ("id", "name", "url")} for x in json.loads((DATA / "blocklists.json").read_text())
+    filter_ = _section(a.get("filter") or {}, "filter")
+    mode = filter_.get("mode", "deny")
+    if mode not in ("deny", "allow"):
+        _fail("filter.mode", "Escolha deny (só o liberado) ou allow (tudo, menos o bloqueado).")
+    exempt = [str(address(x, "filter.exempt")) for x in filter_.get("exempt") or []]
+    for x in exempt:
+        if ipaddress.IPv4Address(x) not in lan_ip.network:
+            _fail("filter.exempt", f"{x} está fora da rede interna {lan_ip.network}.")
+    lists = [{**{k: x[k] for k in ("id", "name", "url")}, "beats_allowed": x["id"] in ("phishing", "ameacas")} for x in json.loads((DATA / "blocklists.json").read_text())
              if x["id"] in profile["block"]["blocklists"]]
     state = str(a.get("state") or "").strip().upper()
-    allowed = [d for g in profile["allow"] if not g["strict_only"] and (g["default"] or state in g.get("states", []))
+    # strict_only groups are broad, such as amazonaws.com: open to all only where everything else is closed
+    allowed = [d for g in profile["allow"] if (mode == "deny" or not g["strict_only"]) and (g["default"] or state in g.get("states", []))
                for d in g["domains"]]
     doc = {
         "interfaces": interfaces,
@@ -214,7 +224,8 @@ def build(answers: Dict[str, Any]) -> Config:
             **profile["block"]["dns"],
             "blocklists": lists,
             "policies": [{"id": "default", "name": "Todos", "blocklists": [x["id"] for x in lists],
-                          "allowed_domains": allowed}],
+                          "default_action": mode, "allowed_domains": allowed},
+                         *([{"id": "isentos", "name": "Sem filtro", "clients": exempt, "filtering": False}] if exempt else [])],
         },
         "dhcp": dhcp,
         "ha": {"enabled": ha_on, "nodes": nodes, "virtual_ips": vips,

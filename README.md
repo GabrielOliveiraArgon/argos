@@ -20,6 +20,7 @@ sugerido. Ele pergunta:
 - o IP que os computadores usam como gateway;
 - se vai existir um segundo firewall e os IPs próprios de cada um;
 - se o ARGOS distribui IP (DHCP) e a faixa;
+- se os sites ficam todos bloqueados, menos os liberados, ou o contrário, e quais IPs ficam sem filtro;
 - o usuário e a senha do painel.
 
 Nada é aplicado antes da confirmação no resumo. No fim aparece o endereço do painel, por exemplo
