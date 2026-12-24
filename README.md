@@ -1,10 +1,10 @@
 # ARGOS
 
-Firewall, filtro de sites e alta disponibilidade para Debian 12, com painel web.
+Firewall, filtro de sites e alta disponibilidade para Debian 13, com painel web.
 
 ## Instalar
 
-Em um Debian 12 sem ambiente gráfico, com pelo menos duas placas de rede e 2 GB de memória:
+Em um Debian 13 sem ambiente gráfico, com pelo menos duas placas de rede e 2 GB de memória:
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/GabrielOliveiraArgon/argos/main/install.sh | sudo bash
