@@ -94,6 +94,19 @@ def ready(s):
     return s
 
 
+def use_modules(ready, *more):
+    """The same system with more modules in the API; the engine does not run them."""
+    engine = ready.engine
+    kept, engine.modules = engine.modules, engine.modules + list(more)
+    app = api.create_app(engine, ready.ctx, metrics=None, wizard=None, setup_cli=None,
+                         sync=SimpleNamespace(router=sync_router, writable=writable))
+    engine.modules = kept
+    for c, name in ((ready.admin, "admin"), (ready.viewer, "ver")):
+        c.app = c._transport.app = app
+        c.post("/api/login", json={"username": name, "password": PW})
+    return ready.admin
+
+
 def routes(app):
     for r in app.routes:
         for m in getattr(r, "methods", None) or ():
@@ -326,6 +339,36 @@ def test_tools_refuse_options(ready, tool, target, monkeypatch):
     assert ready.admin.post(f"/api/tools/{tool}", json={"target": target}).status_code == 422
 
 
+def test_no_one_blocks_the_computer_in_use(ready):
+    """Apply, restore of a revision or backup and undo all ask first; the automatic undo does not."""
+    c, asked = ready.admin, []
+    phrase = {"passphrase": "uma frase bem longa"}
+    saved = c.post("/api/backup", json=phrase).text
+    guard = SimpleNamespace(name="devices", locks_out=lambda cfg, ip: asked.append(ip) or (
+        "é o seu aparelho" if cfg.system.site_name == "um" else None))
+    c = use_modules(ready, guard)
+    now = c.get("/api/config").json()
+
+    def change(site, query=""):
+        now["config"]["system"]["site_name"] = site
+        return c.post("/api/config/apply" + query, json={"config": now["config"], "base_revision": c.get("/api/config").json()["revision"]})
+    r = change("um")
+    assert (r.status_code, r.json()["error"]["code"], r.json()["error"]["message"]) == (409, "self_lockout", "é o seu aparelho")
+    assert ready.engine.pending() is None and asked == ["testclient"]
+    assert change("um", "?allow_lockout=1").status_code == 409          # only the exact word
+    assert change("dois").status_code == 200                            # over a revision that would lock out
+    assert c.post("/api/config/rollback").json()["error"]["code"] == "self_lockout" and ready.engine.pending()
+    assert c.post("/api/config/rollback?allow_lockout=true").status_code == 200
+    change("dois")
+    ready.engine._deadline = 0
+    ready.engine.tick()
+    assert ready.engine.pending() is None and ready.engine.running_config().system.site_name == "um"
+    for path, body in (("/api/revisions/1/restore", None), ("/api/backup/restore", {"file": saved, **phrase})):
+        assert c.post(path, json=body).json()["error"]["code"] == "self_lockout" and not ready.engine.pending()
+        assert c.post(path + "?allow_lockout=true", json=body).status_code == 200
+        c.post("/api/config/rollback?allow_lockout=true")
+
+
 def test_feeds(ready):
     assert ready.viewer.get("/api/feeds/lists").json() == []                 # module not installed
     assert ready.admin.post("/api/feeds/ruins/update").status_code == 404
@@ -337,12 +380,7 @@ def test_feeds(ready):
         asked.append(alias_id)
     feeds = Mod("feeds", [])
     feeds.status, feeds.update = lambda: {"lists": lists, "warnings": []}, update
-    ready.engine.modules.append(feeds)
-    app = api.create_app(ready.engine, ready.ctx, metrics=None, wizard=None, setup_cli=None,
-                         sync=SimpleNamespace(router=sync_router, writable=writable))
-    for c, name in ((ready.admin, "admin"), (ready.viewer, "ver")):
-        c.app = c._transport.app = app
-        c.post("/api/login", json={"username": name, "password": PW})
+    use_modules(ready, feeds)
     assert ready.viewer.get("/api/feeds/lists").json() == lists
     assert ready.viewer.post("/api/feeds/ruins/update").status_code == 403 and not asked
     assert ready.admin.post("/api/feeds/ruins/update").json() == {"ok": True} and asked == ["ruins"]

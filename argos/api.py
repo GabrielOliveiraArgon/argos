@@ -379,8 +379,15 @@ def create_app(engine: Engine, ctx: Context, *, metrics, wizard, setup_cli, sync
             raise ApplyError(errors)
         return cfg
 
+    def keep_access(request: Request, cfg: Config) -> None:
+        """Refuses what would cut off the computer in use, unless the request says ?allow_lockout=true."""
+        why = "devices" in mods and mods["devices"].locks_out(cfg, request.client.host)
+        if why and request.query_params.get("allow_lockout") != "true":
+            raise Denied(409, "self_lockout", why)
+
     def apply(request: Request, cfg: Config, comment: str, base: Optional[int]) -> Dict[str, Any]:
         need_writable()
+        keep_access(request, cfg)
         n = engine.apply(cfg, who(request), comment, base=base)
         return {"revision": n, "confirm_by": (engine.pending() or {}).get("expires_at")}
 
@@ -506,7 +513,9 @@ def create_app(engine: Engine, ctx: Context, *, metrics, wizard, setup_cli, sync
         return {"revision": n}
 
     @app.post("/api/config/rollback")
-    def rollback():
+    def rollback(request: Request):                  # the one at the end of the 60 s never asks: it is the way back in
+        if engine.pending():
+            keep_access(request, engine.current()[1])
         if not engine.rollback():
             raise HTTPException(409, "não há alteração aguardando confirmação")
         return {"revision": engine.current()[0]}
