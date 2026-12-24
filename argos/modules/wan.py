@@ -173,6 +173,7 @@ class Wan:
     def __init__(self):
         self.links, self.socks = [], {}
         self.loaded = False
+        self.stale = set()                   # links that went down and still have their connections
         self.before = {}                     # default routes found on the first apply, for unload()
         self.lock = threading.Lock()         # apply runs in the engine's thread
 
@@ -289,7 +290,11 @@ class Wan:
     def _change(self, down):
         with self.lock:
             self._sync()
-        for l in down:                       # their packets now need a fresh route and a fresh NAT
+        # Packets of a lost link need a fresh route and a fresh NAT, once there is another link to take them. Until then
+        # its connections stay: dropping them here also drops the other firewall's copy, right before it takes over.
+        self.stale = {l for l in self.stale.union(down) if not l.up}
+        for l in [l for l in self.stale if any(x.up and x.hop and x.v6 == l.v6 for x in self.links)]:
+            self.stale.remove(l)
             cmd("conntrack", "-D", "-f", "ipv6" if l.v6 else "ipv4", "--mark", f"{0x100 + l.n:#x}/0xfff", check=False)
 
     # ---------- probes ----------

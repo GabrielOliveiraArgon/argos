@@ -7,7 +7,7 @@ lab() { "${PYTHON:-python3}" "$ROOT/lab/lab.py" "$@"; }
 finish() { rm -rf "$T"; [ -n "${KEEP:-}" ] || lab down "$L"; }
 trap finish EXIT
 ok() { if [ "$1" = 0 ]; then echo "PASS $2"; else echo "FAIL $2"; FAILS=$((FAILS + 1)); fi; }
-phase() { echo "== $* ($(date +%T))"; lab ssh "$L" client "python3 /root/all_client.py $*" || FAILS=$((FAILS + 1)); }
+phase() { echo "== $* ($(date +%T))"; lab ssh "$L" client "python3 /root/all_client.py $(printf '%q ' "$@")" || FAILS=$((FAILS + 1)); }
 KEY="ssh -n -i /root/id_lab -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o LogLevel=ERROR -o ConnectTimeout=4 -o BatchMode=yes"
 fw() { lab ssh "$L" client "$KEY root@192.168.50.$(($1 + 1)) $(printf %q "$2")"; }
 isp() { lab ssh "$L" isp "$@"; }
@@ -29,6 +29,8 @@ cat >"$T/push/answers.json" <<'J'
 J
 lab push "$L" client "$ARGOS_LAB_DIR/id_lab" /root/id_lab
 lab push "$L" client "$ROOT/lab/all_client.py" /root/all_client.py
+lab ssh "$L" client 'ip link set lan0 promisc on; ip netns add pc2; ip link add m1 link lan0 address 02:00:00:00:01:01 type macvlan mode bridge; ip link set m1 netns pc2
+    ip -n pc2 link set lo up; ip -n pc2 addr add 192.168.50.101/24 dev m1; ip -n pc2 link set m1 up; ip -n pc2 route add default via 192.168.50.1'
 
 # ---------- the internet: two providers, names, web, long downloads ----------
 isp 'cat >/root/isp.py' <<'P'
@@ -91,22 +93,27 @@ for a in "10.10.1.2", "10.10.1.3", "10.10.1.4":
 P'); [ -z "$open" ]; ok $? "nada aberto do lado da internet $open"
 phase devices; phase more; phase state
 
+stream() { lab ssh "$L" client 'systemctl stop stream 2>/dev/null; rm -f /tmp/gap; systemd-run -q --collect --unit=stream python3 /root/all_client.py stream; sleep 4'; }
 # ---------- failures, with one download running through all of them ----------
-lab ssh "$L" client 'systemd-run -q --unit=stream python3 /root/all_client.py stream'; sleep 3
+stream
 phase gap começo 2
-lab link "$L" fw1 wan0 off; phase link 10.10.2; lab link "$L" fw1 wan0 on; phase link 10.10.1; phase gap "link principal desligado e de volta" 90
+lab link "$L" fw1 wan0 off; phase link 10.10.2; phase role 1 master
+lab link "$L" fw2 wan0 off; sleep 8; phase link 10.10.2; phase role 1 master      # the modem is off: both lose the card
+lab link "$L" fw1 wan0 on; lab link "$L" fw2 wan0 on; phase link 10.10.1
+stream   # the address seen by the server changed with the link: that download ended, as in any firewall
+phase gap "de volta ao link principal" 2
 phase ghost
 # What is in the kernel before the daemon starts, written at the next boot.
 fw 1 "printf '[Unit]\nAfter=argos-firewall.service\nBefore=argos.service\n[Service]\nType=oneshot\nExecStart=/bin/sh -c \"nft list ruleset >/root/boot.nft\"\n[Install]\nWantedBy=multi-user.target\n' >/etc/systemd/system/lab-boot.service; systemctl enable -q lab-boot; rm -f /root/boot.nft; sync"
 lab kill "$L" fw1; phase role 2 master; phase gap "firewall 1 desligado na força" 8
 phase link 10.10.1
-lab up "$L" fw1 >/dev/null; sleep 20; phase role 2 master; phase role 1 backup; phase gap "firewall 1 de volta" 5
+lab up "$L" fw1 >/dev/null; phase role 1 master; phase gap "firewall 1 de volta" 5
 fw 1 'grep -q "table inet argos {" /root/boot.nft && grep -q 02:00:00:00:00:99 /root/boot.nft'; ok $? "ao ligar, as regras e o aparelho bloqueado entram antes do serviço"
 lab link "$L" fw1 sync0 off; sleep 15
-both=$(for n in 1 2; do fw $n "cat /run/argos/ha.state"; done | grep -c master); [ "$both" = 1 ]; ok $? "cabo SYNC cortado: só um ativo ($both)"
+both=$(for n in 1 2; do fw $n "cat /run/argos/ha.state"; done | grep -ci master); [ "$both" = 1 ]; ok $? "cabo SYNC cortado: só um ativo ($both)"
 phase gap "cabo SYNC cortado" 5; lab link "$L" fw1 sync0 on; sleep 5
-lab link "$L" fw2 wan0 off; lab link "$L" fw2 wan1 off; phase role 1 master; phase link 10.10.1; phase gap "os dois links do ativo caem" 30
-lab link "$L" fw2 wan0 on; lab link "$L" fw2 wan1 on
+lab link "$L" fw1 wan1 off; lab link "$L" fw2 wan1 off; sleep 5; lab link "$L" fw1 wan0 off; phase role 2 master; phase link 10.10.1; phase gap "o ativo fica sem nenhum link" 5
+for n in fw1 fw2; do lab link "$L" $n wan0 on; lab link "$L" $n wan1 on; done; phase role 1 master
 fw 1 'systemctl kill -s KILL argos; nft list table inet argos | grep -q "hook forward"'; ok $? "serviço ARGOS morto: as regras ficam"
 phase gap "serviço ARGOS morto" 3; phase state
 

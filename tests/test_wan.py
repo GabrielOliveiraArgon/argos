@@ -276,6 +276,32 @@ def test_apply_is_idempotent_and_unload_restores(monkeypatch):
     assert kernel.rules == {} and kernel.routes == before
 
 
+def test_connections_of_a_lost_link_wait_for_another_one(monkeypatch):
+    ran = []
+    monkeypatch.setattr(wan, "cmd", lambda *a, **k: ran.append(a[5]) or "")
+    w = wan.Wan()
+    monkeypatch.setattr(w, "_sync", lambda: None)
+    a, b = link(1), link(2)
+    for l in a, b:
+        l.up, l.hop = True, "x"
+    w.links = [a, b]
+    a.up = False
+    w._change([a])
+    assert ran == ["0x101/0xfff"]                    # the other link takes them now
+    b.up = False
+    w._change([b])
+    assert len(ran) == 1                             # nobody can: the other firewall may still save them
+    a.up = True
+    w._change([])
+    w._change([])
+    assert ran[1:] == ["0x102/0xfff"]
+    a.up = False
+    w._change([a])
+    a.up = True
+    w._change([])
+    assert len(ran) == 2                             # the same link came back: its connections go on
+
+
 def test_ipv6_over_pppoe_uses_the_session_as_next_hop(tmp_path, monkeypatch):
     monkeypatch.setattr(wan, "SYS", tmp_path)
     for dev in "ppp_w1", "eth1":

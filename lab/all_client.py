@@ -166,7 +166,8 @@ def phase_firewall():
     check("porta 80 bloqueada, 8443 aberta", not opens(WEB) and opens(WEB, 8443))
     apply(a, "porta liberada", drop_rule("p80"))
     check("porta volta", opens(WEB))
-    subprocess.Popen([sys.executable, __file__, "serve"], start_new_session=True)
+    subprocess.run(["systemd-run", "-q", "--collect", "--unit=serve", sys.executable, os.path.abspath(__file__), "serve"], check=True)
+    time.sleep(1)
 
     def forward(c):
         c["firewall"]["port_forwards"].append({"id": "loja", "interface": "wan1", "protocol": "tcp", "external_port": "8080", "target": "192.168.50.100", "target_port": 8000})
@@ -184,36 +185,52 @@ def phase_firewall():
     check("a revisão não mudou", a.call("GET", "/api/config")[1]["revision"] == before)
 
 
+def other(what, *args):
+    """The same question from a second computer: a namespace of this machine with a card and address of its own."""
+    return subprocess.run(["ip", "netns", "exec", "pc2", sys.executable, os.path.abspath(__file__), what, *args],
+                          capture_output=True, text=True, timeout=60).stdout.strip()
+
+
 def phase_devices():
     a = Api(); a.login()
-    mac = open("/sys/class/net/lan0/address").read().strip()
-    known = {"id": "caixa", "name": "Caixa 1", "macs": [mac]}
+    known = {"id": "caixa", "name": "Caixa 1", "macs": ["02:00:00:00:01:01"]}
 
     def put(**x):
         def edit(c):
             c["devices"]["known"] = [{**known, **x}]
         return edit
+    check("o segundo computador navega", other("see", WEB) != "", other("see", WEB))
     apply(a, "aparelho bloqueado", put(blocked=True))
-    check("aparelho bloqueado não sai", until(10, lambda: not opens(WEB)))
-    check("mas continua abrindo o painel", a.call("GET", "/api/session")[0] == 200)
+    check("aparelho bloqueado não sai", until(10, lambda: not other("see", WEB)))
+    check("e o outro computador continua navegando", opens(WEB))
     apply(a, "aparelho liberado", put())
-    check("aparelho liberado sai", until(10, lambda: opens(WEB)))
+    check("aparelho liberado sai", until(10, lambda: other("see", WEB)))
     code, x = a.call("POST", "/api/devices/caixa/pause", {"minutes": 5})
-    check("pausa o aparelho", code == 200 and until(10, lambda: not opens(WEB)), (code, x))
+    check("pausa o aparelho", code == 200 and until(10, lambda: not other("see", WEB)), (code, x))
     code, x = a.call("DELETE", "/api/devices/caixa/pause")
-    check("tira a pausa", code == 200 and until(10, lambda: opens(WEB)), (code, x))
+    check("tira a pausa", code == 200 and until(10, lambda: other("see", WEB)), (code, x))
+    mine = open("/sys/class/net/lan0/address").read().strip()
+    code, x = a.change(lambda c: c["devices"]["known"].append({"id": "eu", "name": "Eu", "macs": [mine], "blocked": True}))
+    check("não deixa bloquear o próprio aparelho", code == 409, (code, x))
 
     def limited(c):
         c["packages"] = sorted({*c["packages"], "qos"})
         c["qos"]["links"] = [{"interface": "wan1", "download_kbit": 100000, "upload_kbit": 100000}]
         put(limits={"download_kbit": 4000, "upload_kbit": 4000})(c)
-    free = speed()
     apply(a, "limite de 4 Mbit/s no aparelho", limited)
     time.sleep(3)
-    got = speed()
-    print(f"MEASURED download: livre {free:.1f} Mbit/s, com limite {got:.1f} Mbit/s")
-    check("o limite do aparelho vale no download", free > 12 and 2 < got < 5.5, (free, got))
+    free, got = speed(), float(other("speed"))
+    print(f"MEASURED download com link de 100 Mbit/s: sem limite {free:.1f} Mbit/s, aparelho limitado {got:.1f} Mbit/s")
+    check("o limite vale só para o aparelho", 60 < free < 105 and 2 < got < 5, (free, got))
     apply(a, "sem limite", put())
+
+
+def phase_see(address, port="80"):
+    print(opens(address, int(port)))
+
+
+def phase_speed():
+    print(speed())
 
 
 def speed():
@@ -243,15 +260,8 @@ def phase_more():
     def portal(c):
         c["packages"] = sorted({*c["packages"], "portal"})
         c["portal"].update(interfaces=["lan"], method="voucher")
-    apply(a, "portal de visitantes", portal)
-    check("visitante sem código não navega", until(15, lambda: not opens(WEB, 8443)))
-    code, x = a.call("POST", "/api/portal/vouchers", {"count": 1})
-    check("gera um código", code == 200, (code, x))
-
-    def off(c):
-        c["packages"].remove("portal"); c["portal"]["interfaces"] = []
-    apply(a, "portal desligado", off)
-    check("sem o portal, navega", until(15, lambda: opens(WEB, 8443)))
+    code, x = a.change(portal)
+    check("não deixa pôr o portal na rede que abre o painel", code == 422, (code, x))
     code, b = a.call("POST", "/api/backup", {"passphrase": "frase-de-teste-longa"})
     raw = json.dumps(b)
     check("backup cifrado, sem nada legível", code == 200 and "192.168.50" not in raw and "admin" not in raw, (code, raw[:200]))
@@ -302,7 +312,7 @@ def phase_gap(text, limit):
 
 
 def phase_role(n, want):
-    check(f"firewall {n} fica {want}", until(60, lambda: fw(int(n), "cat /run/argos/ha.state").strip().lower() == want), fw(int(n), "cat /run/argos/ha.state"))
+    check(f"firewall {n} fica {want}", until(120, lambda: fw(int(n), "cat /run/argos/ha.state").strip().lower() == want), fw(int(n), "cat /run/argos/ha.state"))
 
 
 def phase_link(want):

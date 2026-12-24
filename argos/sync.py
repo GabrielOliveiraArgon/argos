@@ -180,7 +180,7 @@ class Peer:
         # addresses over because of it, and a node that has just joined knows nothing yet.
         proven = any(g["up"] and g.get("latency_ms") is not None for g in (st.get("gateways") or {}).values())
         return {"node": self.engine.node, "name": cfg.ha.nodes[self.engine.node].name, "version": __version__,
-                "revision": rev, "sha256": sha, "role": st.get("ha_role", "backup"), "wan_up": proven,
+                "revision": rev, "sha256": sha, "role": st.get("ha_role", "backup"), "wan_up": proven, "ports_down": st.get("ports_down"),
                 "yielding": st.get("ha_yielding", False), "released": RELEASED.exists()}
 
     def _mark(self, rev: int, sha: str) -> None:
@@ -288,7 +288,7 @@ class Peer:
 
     def _publish(self, peer: Dict[str, Any], reachable: bool, in_sync: bool, err: Optional[SyncError]) -> None:
         old = self.ctx.state.get("peer") or {}
-        self.ctx.state["peer"] = {**{k: peer.get(k) for k in ("name", "version", "revision", "role", "wan_up", "yielding", "released")},
+        self.ctx.state["peer"] = {**{k: peer.get(k) for k in ("name", "version", "revision", "role", "wan_up", "ports_down", "yielding", "released")},
                                   "reachable": reachable, "in_sync": in_sync,
                                   "updating": bool(err and err.code == "updating"), "error": str(err) if err else None}
         if reachable and old.get("reachable") is False:

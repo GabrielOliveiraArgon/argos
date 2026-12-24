@@ -104,6 +104,25 @@ def test_yield_only_to_a_peer_that_can_serve():
         assert not y(c, True, down, bad)
 
 
+def test_a_dead_link_card_does_not_stop_the_office(tmp_path, monkeypatch):
+    lines = [x for x in files(config(), "a")["keepalived.conf"].content.splitlines() if " dev " in x and " lo" not in x]
+    assert lines and all(x.endswith(" no_track") for x in lines)
+    d = config().dict()
+    d["interfaces"].append({"id": "dmz", "device": "opt9", "role": "opt"})
+    d["ha"]["virtual_ips"].append({"id": "v3", "interface": "dmz", "address": "10.9.0.1/24", "vrid": 12})
+    c, up, ok = Config.parse_obj(d), {"g": {"up": True}}, {"reachable": True, "role": "backup", "wan_up": True}
+    for dev, word in ("opt9", "0"), ("wan0", "0"), ("lan0", "0"):
+        (tmp_path / dev).mkdir()
+        (tmp_path / dev / "carrier").write_text(word)
+    monkeypatch.setattr(ha, "Path", lambda p: tmp_path / p.split("/")[4] / "carrier")
+    assert ha.ports_down(c) == 1                                   # the link and the LAN have their own rules
+    (tmp_path / "opt9" / "carrier").write_text("1\n")
+    assert ha.ports_down(c) == 0
+    assert ha.should_yield(c, False, up, {**ok, "ports_down": 0}, 1)
+    assert not ha.should_yield(c, False, up, {**ok, "ports_down": 1}, 1)   # the switch is off for both: stay
+    assert not ha.should_yield(c, False, up, ok, 1)                        # a peer of an older version says nothing
+
+
 def test_unload_stops_both_and_clears_the_state(tmp_path, monkeypatch):
     calls = []
     monkeypatch.setattr(ha, "_ctl", lambda *a: calls.append(a))

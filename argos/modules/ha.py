@@ -55,7 +55,9 @@ def _keepalived(cfg: Config, node: str) -> str:
     ha, me = cfg.ha, cfg.ha.nodes[node]
     beats = _beats(cfg)
     vrid = next((v.vrid for v in cfg.vips_on(beats[0].id)), 51)
-    vips = [f"        {v.address} dev {i.device}" for i in cfg.interfaces if i.enabled for v in cfg.vips_on(i.id)]
+    # no_track: on its own keepalived stops serving when any card with a virtual address loses its cable. With the modem
+    # off, both nodes would stop and the other link would be of no use. Only the LANs below decide.
+    vips = [f"        {v.address} dev {i.device} no_track" for i in cfg.interfaces if i.enabled for v in cfg.vips_on(i.id)]
     out = [
         "global_defs {", f"    router_id {me.name}", "    enable_script_security", "    script_user root",
         "    vrrp_version 3", "    vrrp_garp_master_refresh 60", "}",
@@ -75,6 +77,18 @@ def _keepalived(cfg: Config, node: str) -> str:
     return "\n".join(out) + "\n"
 
 
+def ports_down(cfg: Config) -> int:
+    """Extra networks served here whose card has no cable. LANs are keepalived's, and links have their own failover."""
+    def dead(dev: str) -> bool:
+        try:
+            return Path(f"/sys/class/net/{dev}/carrier").read_text().strip() != "1"
+        except OSError:                              # no such card, or it is down
+            return True
+    lans = {i.id for i in _beats(cfg)}
+    return sum(dead(i.device) for i in cfg.interfaces
+               if i.enabled and i.role != "wan" and i.id not in lans and cfg.vips_on(i.id))
+
+
 def _conntrackd(cfg: Config, node: str) -> str:
     ha = cfg.ha
     mine, peer = ha.nodes[node].sync_address, ha.nodes[sync.other(node)].sync_address
@@ -85,7 +99,7 @@ def _conntrackd(cfg: Config, node: str) -> str:
     own |= {a.split("/")[0] for i in cfg.interfaces for lst in i.addresses.values() for a in lst}
     ignore = [f"            IPv{6 if ':' in a else 4}_address {a}" for a in sorted(own)]
     return "\n".join([
-        "Sync {", "    Mode FTFW {", "    }", "    UDP {",
+        "Sync {", "    Mode FTFW {", "        StartupResync yes", "    }", "    UDP {",
         f"        {fam}_address {mine}", f"        {fam}_Destination_Address {peer}",
         "        Port 3780", f"        Interface {dev}",
         "        SndSocketBuffer 4194304", "        RcvSocketBuffer 4194304", "        Checksum on", "    }", "}",
@@ -113,13 +127,15 @@ def _ctl(*args: str) -> None:
         raise RuntimeError(f"systemctl {' '.join(args)}: {r.stderr.strip()[-400:]}")
 
 
-def should_yield(cfg: Config, released: bool, gateways: dict, peer: dict) -> bool:
+def should_yield(cfg: Config, released: bool, gateways: dict, peer: dict, dead_ports: int = 0) -> bool:
     """Give the addresses up only to a peer that can really take them, or nobody would serve."""
     if not peer.get("reachable") or peer.get("role") == "fault":
         return False
     if peer.get("yielding"):
         return False
     lost = bool(gateways) and not any(g["up"] for g in gateways.values())
+    if peer.get("ports_down") is not None and dead_ports > peer["ports_down"]:
+        return True
     return released or (cfg.ha.failover_on_wan_loss and lost and bool(peer.get("wan_up")))
 
 
@@ -129,6 +145,7 @@ class Ha:
     def __init__(self) -> None:
         self._ctx: Any = None
         self._both = 0                               # half seconds with two masters
+        self._cable = 0                              # half seconds with an extra network without cable
 
     def render(self, cfg: Config, node: str) -> List[File]:
         if not cfg.ha.enabled:
@@ -204,7 +221,10 @@ class Ha:
             peer = st.get("peer") or {}
             if peer.get("released") and role != "master":
                 RELEASED.unlink(missing_ok=True)     # the newest switchover wins
-            want = should_yield(cfg, RELEASED.exists(), st.get("gateways") or {}, peer)
+            st["ports_down"] = ports_down(cfg)
+            # Five seconds: when a switch goes off for both nodes, each has to hear it from the other first.
+            self._cable = self._cable + 1 if st["ports_down"] else 0
+            want = should_yield(cfg, RELEASED.exists(), st.get("gateways") or {}, peer, st["ports_down"] if self._cable > 10 else 0)
             if want != self._yielding():
                 _put(YIELD, f"{int(want)}\n")
                 ctx.store.event("warn", "ha", "Cedendo os IPs virtuais ao outro firewall." if want
