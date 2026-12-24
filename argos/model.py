@@ -314,7 +314,7 @@ class Firewall(M):
     aliases: List[Alias] = []
     rules: List[Rule] = []
     port_forwards: List[PortForward] = []
-    outbound_mode: Literal["automatic", "manual"] = "automatic"  # automatic: masquerade LAN on every WAN
+    outbound_mode: Literal["automatic", "manual"] = "automatic"   # automatic: ARGOS does the WANs; `outbound` still counts elsewhere (VPN links)
     outbound: List[OutboundNat] = []
     log_default_drop: bool = True
     ping_wan: bool = False
