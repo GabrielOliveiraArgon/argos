@@ -17,12 +17,12 @@ UNITS=/etc/systemd/system
 JOURNAL=/etc/systemd/journald@argos-dns.conf
 TMPFILES=/etc/tmpfiles.d/argos.conf
 RESOLV_OLD=/etc/resolv.conf.before-argos
-APPARMOR=/etc/apparmor.d/local/usr.sbin.unbound
-PACKAGES="nftables unbound dns-root-data keepalived conntrackd conntrack dnsmasq-base ulogd2
+APPARMOR=/etc/apparmor.d/local
+PACKAGES="nftables unbound dns-root-data keepalived conntrackd conntrack dnsmasq-base ulogd2 chrony
 python3-fastapi python3-uvicorn python3-pydantic python3-httpx python3-cryptography python3-ldap3 iproute2 iputils-ping iputils-arping
 traceroute bind9-dnsutils tcpdump ethtool ppp curl ca-certificates openssl openssh-client"
 # ARGOS runs these programs with its own units. Debian's nftables.service flushes every rule when it stops.
-DISTRO_UNITS="nftables unbound unbound-resolvconf keepalived conntrackd ulogd2"
+DISTRO_UNITS="nftables unbound unbound-resolvconf keepalived conntrackd ulogd2 chrony"
 
 say() { printf '\033[1;34m==>\033[0m %s\n' "$*"; }
 die() { printf '\033[1;31mErro:\033[0m %s\n' "$*" >&2; exit 1; }
@@ -39,7 +39,10 @@ uninstall() {
     sysctl -qw net.ipv4.ip_forward=0
     nft list tables 2>/dev/null | awk '$3 ~ /^argos/ { print "delete", $0 }' | nft -f - || true
     rm -rf "$DEST" /usr/local/bin/argos /run/argos "$JOURNAL" "$TMPFILES"
-    if [ -f "$APPARMOR" ]; then sed -i '/# BEGIN ARGOS/,/# END ARGOS/d' "$APPARMOR"; fi
+    for u in unbound chronyd; do
+        if [ -f "$APPARMOR/usr.sbin.$u" ]; then sed -i '/# BEGIN ARGOS/,/# END ARGOS/d' "$APPARMOR/usr.sbin.$u"; fi
+        if command -v apparmor_parser >/dev/null; then apparmor_parser -r "/etc/apparmor.d/usr.sbin.$u" 2>/dev/null || true; fi
+    done
     if [ -e "$RESOLV_OLD" ] || [ -L "$RESOLV_OLD" ]; then
         mv -f "$RESOLV_OLD" /etc/resolv.conf
         case $(readlink /etc/resolv.conf) in */systemd/resolve/*) systemctl enable --now systemd-resolved >/dev/null 2>&1 ;; esac
@@ -52,6 +55,8 @@ uninstall() {
     if [ -f /etc/default/networking ]; then sed -i '/^# ARGOS$/,/^EXCLUDE_INTERFACES=/d' /etc/default/networking; fi
     for u in $DISTRO_UNITS; do systemctl unmask "$u.service" >/dev/null 2>&1 || true; done
     systemctl daemon-reload
+    # apt took systemd-timesyncd out when chrony came in, so Debian's own chrony keeps the clock from here on.
+    systemctl enable --now chrony >/dev/null 2>&1 || true
     if [ -n "$1" ]; then
         rm -rf /etc/argos /var/lib/argos
         say "ARGOS removido, com configuração e registros."
@@ -136,19 +141,26 @@ place_files() {
     printf '#!/bin/sh\nPYTHONPATH=/opt/argos/current exec /usr/bin/python3 -P -m argos "$@"\n' >/usr/local/bin/argos
     chmod 755 /usr/local/bin/argos
     systemctl daemon-reload
-    if [ -d /etc/apparmor.d/local ]; then
-        touch "$APPARMOR"
-        sed -i '/# BEGIN ARGOS/,/# END ARGOS/d' "$APPARMOR"
-        { echo "# BEGIN ARGOS"; cat "$DEST/current/packaging/apparmor-unbound"; echo "# END ARGOS"; } >>"$APPARMOR"
-        if [ -f /etc/apparmor.d/usr.sbin.unbound ] && command -v apparmor_parser >/dev/null; then
-            apparmor_parser -r /etc/apparmor.d/usr.sbin.unbound || true
-        fi
-    fi
+    local add profile
+    for add in "$DEST"/current/packaging/apparmor/*; do
+        profile=$(basename "$add")
+        [ -f "/etc/apparmor.d/$profile" ] || continue
+        touch "$APPARMOR/$profile"
+        sed -i '/# BEGIN ARGOS/,/# END ARGOS/d' "$APPARMOR/$profile"
+        { echo "# BEGIN ARGOS"; cat "$add"; echo "# END ARGOS"; } >>"$APPARMOR/$profile"
+        if command -v apparmor_parser >/dev/null; then apparmor_parser -r "/etc/apparmor.d/$profile" || true; fi
+    done
 }
 
 # argos-dnsmasq and argos-ulogd stay out: ARGOS starts them, DHCP only on the active firewall.
 enable_units() {
     systemctl enable argos-firewall argos argos-unbound argos-conntrackd argos-keepalived >/dev/null 2>&1
+    # chrony took the place of systemd-timesyncd: one of the two must always be setting the clock.
+    if [ -e "$UNITS/argos-chrony.service" ]; then
+        systemctl enable argos-chrony >/dev/null 2>&1
+    else
+        systemctl unmask chrony >/dev/null 2>&1 && systemctl enable --now chrony >/dev/null 2>&1
+    fi
 }
 
 # ARGOS answers on port 53. The machine itself asks ARGOS first and a public server if it is off.
