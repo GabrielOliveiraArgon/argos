@@ -59,7 +59,7 @@ Ele espera a vez na fila, cria as máquinas `argoslab-vpn-*`, mostra `PASS` ou `
 
 ## VPN do monitoramento
 
-Há dois jeitos, com o mesmo resultado: importar o arquivo ou preencher à mão os campos de `openvpn_links` (servidor, porta, protocolo, certificados, chave, chave TLS, usuário e senha, redes, compressão).
+Há dois jeitos, com o mesmo resultado: importar o arquivo ou preencher à mão os campos de `openvpn_links` (servidor, porta, protocolo, certificados, chave, chave TLS, usuário e senha, redes, resumo `auth`, cifra antiga `fallback_cipher`, compressão). `auth` precisa ser igual ao do servidor: no pfSense o padrão é SHA256, aqui é SHA1.
 
 `POST /api/vpn/openvpn/import`, só para administrador:
 
@@ -78,7 +78,6 @@ A resposta traz `id`, `replaces`, `server`, `port`, `protocol`, `networks`, `fil
 - O arquivo precisa ter os certificados dentro dele (no pfSense, "Inline Configurations").
 - Só opções conhecidas são aceitas. As que executam programas ou leem outros arquivos fazem o arquivo ser recusado.
 - Rotas enviadas pelo servidor são ignoradas. As do arquivo só aparecem em `file_networks`; para usá-las, envie em `networks`. A internet inteira e a rede do cartório são recusadas.
-- Chave `tls-auth` com resumo diferente de SHA1 ainda é recusada: falta um campo no contrato.
 
 ## Compressão no OpenVPN como cliente
 

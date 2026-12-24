@@ -372,6 +372,9 @@ def test_reads_an_ovpn_file(pki):
     assert "networks" not in f and about["file_networks"] == ["10.9.9.0/24", "0.0.0.0/0"]
     assert "comp-lzo" in files(alone(oc=[dict(f, id="monitor")]))["oc_monitor.conf"]
     f, about = vpn.read_ovpn(ovpn(pki, "auth-user-pass", "auth SHA256", "compress lz4-v2", tls_crypt=STATIC, drop=["tls-auth"]).replace("comp-lzo adaptive", "proto tcp"))
+    assert f["auth"] == "SHA256" and f["fallback_cipher"] == "AES-256-CBC"
+    text = files(alone(oc=[dict(f, id="monitor", username="u", password="p")]))["oc_monitor.conf"]
+    assert "\nauth SHA256\ndata-ciphers " + vpn.MODERN + ":AES-256-CBC\ndata-ciphers-fallback AES-256-CBC\n" in text
     assert "tls_crypt" in f and not f["legacy_lzo"] and about["needs_login"] and any("LZ4" in n for n in about["notes"])
 
 
@@ -379,7 +382,7 @@ def test_reads_an_ovpn_file(pki):
     *((f"{x} /tmp/x", x.split()[0]) for x in ("up", "down", "route-up", "tls-verify", "plugin", "script-security 2", "config", "management", "--up",
                                               "setenv A b", "log", "crl-verify", "pkcs12", "client-connect", "askpass", "iproute")),
     ("whatever 1", "não é uma opção conhecida"), ("<up>\n/bin/sh\n</up>", "não aceita"), ("<ca>\nx\n</ca>", "não aceita"), ("dev tap0", "tap"),
-    ("secret x", "compartilhada"), ("tls-crypt-v2 x", "não aceita"), ("auth SHA256", "SHA1"), ("<connection>\nremote a 1\n</connection>", "não aceita"),
+    ("secret x", "compartilhada"), ("tls-crypt-v2 x", "não aceita"), ("auth MD5", "SHA256"), ("auth none", "SHA256"), ("<connection>\nremote a 1\n</connection>", "não aceita"),
     ("tls-crypt chave.key", "Falta a chave TLS")])
 def test_refuses_what_is_not_only_a_connection(pki, lines, words):
     with pytest.raises(vpn.Refused) as e:

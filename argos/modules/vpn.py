@@ -28,7 +28,7 @@ from pathlib import Path
 from typing import List
 
 from ..contracts import RENDERED, RUN, File
-from ..model import ID, PEM, VPN_ID, ip
+from ..model import ID, PEM, VPN_ID, OvpnLink, ip
 
 log = logging.getLogger("argos.vpn")
 OUT = RENDERED / "vpn"
@@ -45,6 +45,7 @@ RULES = 1400
 SETTLE_S, STATUS_S = 3, 10
 HANDSHAKE_S = 180                                # WireGuard renews the session every 2 minutes while there is traffic
 MODERN = "AES-256-GCM:AES-128-GCM:CHACHA20-POLY1305"
+DIGESTS, OLD_CIPHERS = (OvpnLink.__fields__[n].type_.__args__ for n in ("auth", "fallback_cipher"))
 
 
 def ready(package):
@@ -222,11 +223,10 @@ def _link(cfg, t):
     # pushes compression is refused. legacy_lzo is for one that compresses and does not push it: set by
     # mistake (or missing) the tunnel connects and carries nothing.
     out.append("allow-compression asym")
-    if t.legacy_lzo:                             # an old server, so CBC too
-        out += ["comp-lzo", f"data-ciphers {MODERN}:AES-256-CBC:AES-128-CBC",
-                "data-ciphers-fallback AES-256-CBC"]
-    else:
-        out.append(f"data-ciphers {MODERN}")
+    if t.legacy_lzo:
+        out.append("comp-lzo")
+    old = [t.fallback_cipher] if t.fallback_cipher else ["AES-256-CBC", "AES-128-CBC"] if t.legacy_lzo else []    # LZO: an old server
+    out += [f"auth {t.auth}", f"data-ciphers {':'.join([MODERN, *old])}", *(f"data-ciphers-fallback {c}" for c in old[:1])]
     files = []
     if t.username:
         files = [File(f"{OUT}/{dev}.login", f"{t.username}\n{t.password}\n", 0o600)]
@@ -537,12 +537,11 @@ def read_ovpn(text):
         direction = last("key-direction")
         f["tls_auth_direction"] = int(direction) if direction in ("0", "1") else None
     digest = last("auth", "SHA1").upper().replace("-", "")
-    if "tls-auth" in blocks and digest != "SHA1":
-        raise Refused(f"O servidor assina com {digest[:10]} e esta versão do ARGOS só faz isso com SHA1.")
-
-    ciphers = ":".join(last(o) for o in ("data-ciphers", "ncp-ciphers", "cipher") if o in options).upper()
-    if ciphers and "GCM" not in ciphers and "CHACHA20" not in ciphers:
-        notes.append("O arquivo só cita cifras antigas (CBC). Se o servidor for antigo, a conexão pode não subir.")
+    if digest not in DIGESTS:
+        raise Refused("O arquivo pede um resumo (auth) que o ARGOS não aceita. Use SHA1, SHA256, SHA384 ou SHA512 no servidor.")
+    f["auth"] = digest
+    cipher = last("data-ciphers-fallback", last("cipher")).upper()
+    f["fallback_cipher"] = cipher if cipher in OLD_CIPHERS else None
     packing = "lzo" if "comp-lzo" in options else last("compress", "stub") if "compress" in options else ""
     f["legacy_lzo"] = packing == "lzo"
     if packing.startswith("lz4"):
