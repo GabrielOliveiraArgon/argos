@@ -1,6 +1,6 @@
 # Recon map: pfSense + AdGuard Home + Pi-hole (web, Linux/FreeBSD appliances)
 
-Scope: the gateway, the DNS filter and high availability. For: Gabriel, on Debian 12. Date: 2026-12-23
+Scope: the gateway, the DNS filter and high availability. For: notary offices, on Debian 13. Date: 2026-12-23
 Public documentation only. No source code, artwork or text of the originals was used.
 
 ## Sources

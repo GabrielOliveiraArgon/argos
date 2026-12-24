@@ -1,5 +1,5 @@
 #!/bin/bash
-# Bandwidth control in Debian 12's kernel, tc and nft.   usage: ARGOS_LAB_DIR=... lab/test_qos.sh [lab name]
+# Bandwidth control in Debian 13's kernel, tc and nft.   usage: ARGOS_LAB_DIR=... lab/test_qos.sh [lab name]
 # One VM is enough: lab/qos_netns.py builds the clients and two internet links in namespaces inside it.
 set -u
 cd "$(dirname "$0")/.."

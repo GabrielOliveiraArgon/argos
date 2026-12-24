@@ -1,5 +1,5 @@
 #!/bin/bash
-# Core in a real Debian 12 VM: the real daemon, TLS and CLI over fake modules that load real nftables tables.
+# Core in a real Debian 13 VM: the real daemon, TLS and CLI over fake modules that load real nftables tables.
 #   ARGOS_LAB_DIR=... PYTHON=... lab/test_core.sh LAB
 set -u
 LAB=${1:?lab name}; cd "$(dirname "$0")/.."; PY=${PYTHON:-python3}; bad=0

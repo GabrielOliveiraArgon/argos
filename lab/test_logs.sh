@@ -1,5 +1,5 @@
 #!/bin/bash
-# Firewall log and metrics under load, in Debian 12: lab/test_logs.sh LAB  (needs ARGOS_LAB_DIR; PYTHON with pycdlib)
+# Firewall log and metrics under load, in Debian 13: lab/test_logs.sh LAB  (needs ARGOS_LAB_DIR; PYTHON with pycdlib)
 set -u
 LAB=${1:?lab name}
 cd "$(dirname "$0")/.."

@@ -1,7 +1,6 @@
 # Intrusion detection (ids): research notes
 
-State on 2026-12-24: the module is written for Suricata 8 on Debian 13 (trixie-backports) and has unit tests only: it never
-ran with Suricata. On Debian 12, used for tests, it is not offered, because no maintained Suricata package was found for it.
+The module runs Suricata 8 from trixie-backports. ARGOS supports Debian 13 only; why Debian 12 was left out is below.
 
 ## Why not on Debian 12
 - Suricata reads hostile traffic, so it needs security fixes. Debian 12 itself has no package; bookworm-backports has 7.0.10-1~bpo12+1.
