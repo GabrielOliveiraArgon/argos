@@ -1,0 +1,30 @@
+[Unit]
+Description=ARGOS: firewall, filtro de DNS e alta disponibilidade
+After=network.target argos-firewall.service
+Wants=network.target
+
+[Service]
+Environment=PYTHONPATH=/opt/argos PYTHONUNBUFFERED=1
+ExecStart=/usr/bin/python3 -P -m argos daemon
+Restart=always
+RestartSec=2
+RuntimeDirectory=argos
+RuntimeDirectoryPreserve=yes
+StateDirectory=argos
+StateDirectoryMode=0711
+ConfigurationDirectory=argos
+ConfigurationDirectoryMode=0711
+CapabilityBoundingSet=CAP_NET_ADMIN CAP_NET_RAW CAP_NET_BIND_SERVICE CAP_CHOWN CAP_FOWNER CAP_DAC_OVERRIDE CAP_SETUID CAP_SETGID CAP_KILL
+NoNewPrivileges=yes
+ProtectSystem=full
+ProtectHome=yes
+PrivateTmp=yes
+ProtectClock=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+LockPersonality=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+
+[Install]
+WantedBy=multi-user.target

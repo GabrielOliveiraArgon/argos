@@ -1,0 +1,10 @@
+[Unit]
+Description=ARGOS: DHCP
+After=network.target argos-firewall.service
+ConditionPathExists=/etc/argos/rendered/dnsmasq.conf
+
+[Service]
+ExecStart=/usr/sbin/dnsmasq -k -C /etc/argos/rendered/dnsmasq.conf
+ExecReload=/bin/kill -HUP $MAINPID
+Restart=on-failure
+RestartSec=2

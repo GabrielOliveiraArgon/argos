@@ -1,0 +1,86 @@
+import copy
+
+import pytest
+
+from argos.wizard import AnswerError, build
+
+FULL = {
+    "site_name": "1o Oficio de Exemplo", "node": "a",
+    "lan": {"device": "eth2", "address": "192.168.0.2/24"},
+    "wans": [{"device": "eth0", "mode": "static", "address": "203.0.113.2/29", "gateway": "203.0.113.1", "name": "Fibra"},
+             {"device": "eth1", "mode": "dhcp"}],
+    "sync": {"device": "eth3", "address": "172.31.255.1/30"},
+    "dhcp": {"enabled": True, "start": "192.168.0.100", "end": "192.168.0.200"},
+    "ha": {"enabled": True, "lan_vip": "192.168.0.1/24", "peer_lan": "192.168.0.3/24", "peer_sync": "172.31.255.2/30",
+           "wans": [{"vip": "203.0.113.4/29", "peer_address": "203.0.113.3/29"}, None]},
+}
+
+
+def changed(path, value):
+    a = copy.deepcopy(FULL)
+    *head, last = [int(k) if k.isdigit() else k for k in path.split(".")]
+    cur = a
+    for k in head:
+        cur = cur[k]
+    cur[last] = value
+    return a
+
+
+def test_full_ha():
+    c = build(FULL)
+    assert [(i.id, i.device, i.mode) for i in c.interfaces] == [
+        ("lan", "eth2", "static"), ("wan1", "eth0", "static"), ("wan2", "eth1", "dhcp"), ("sync", "eth3", "static")]
+    assert c.iface("lan").addresses == {"a": ["192.168.0.2/24"], "b": ["192.168.0.3/24"]}
+    assert [(g.address, g.tier) for g in c.gateways] == [("203.0.113.1", 1), ("dhcp", 2)]
+    assert c.ha.nodes["b"].sync_address == "172.31.255.2"
+    assert len({v.vrid for v in c.ha.virtual_ips}) == 2
+    assert [(o.interface, o.to) for o in c.firewall.outbound] == [("wan1", "203.0.113.4"), ("wan2", None)]
+    assert build(FULL).ha.secret != c.ha.secret
+
+
+def test_node_b_mirrors_addresses():
+    c = build(changed("node", "b"))
+    assert c.iface("lan").addresses == {"b": ["192.168.0.2/24"], "a": ["192.168.0.3/24"]}
+    assert c.ha.nodes["b"].sync_address == "172.31.255.1"
+
+
+def test_single_node_one_wan():
+    c = build({"site_name": "X", "lan": {"device": "eth1", "address": "10.0.0.1/24"},
+               "wans": [{"device": "eth0", "mode": "keep", "gateway": "10.9.9.1"}]})
+    assert not c.ha.enabled and not c.dhcp and c.firewall.outbound_mode == "automatic"
+    assert c.iface("wan1").mode == "unmanaged"
+    assert [r.id for r in c.firewall.rules] == ["lan_out"] and c.firewall.rules[0].out_interfaces == ["wan1"]
+
+
+@pytest.mark.parametrize("path,value,where", [
+    ("site_name", " ", "site_name"),
+    ("lan.address", "192.168.0.2", "lan.address"),
+    ("lan.address", "192.168.0.0/24", "lan.address"),
+    ("lan.address", "192.168.0.2/32", "lan.address"),
+    ("lan.device", "eth0", ""),
+    ("lan.device", "eth0;reboot", "interfaces.0.device"),
+    ("lan", None, "lan"),
+    ("wans", [], "wans"),
+    ("wans.0.gateway", "198.51.100.1", "wans.0.gateway"),
+    ("wans.0.mode", "pppoe", "wans.0.mode"),
+    ("sync", None, "sync"),
+    ("sync.address", "192.168.0.9/24", "ha.peer_sync"),
+    ("dhcp.start", "192.168.1.100", "dhcp.start"),
+    ("dhcp.start", "192.168.0.3", "dhcp.start"),
+    ("dhcp.end", "192.168.0.50", "dhcp.end"),
+    ("ha.peer_lan", "192.168.0.2/24", "ha.peer_lan"),
+    ("ha.lan_vip", "192.168.5.1/24", "ha.lan_vip"),
+    ("ha.wans.0.vip", "203.0.113.1/29", "ha.wans.0.vip"),
+    ("ha.wans.1", {"vip": "203.0.113.4/29"}, "ha.wans.1.vip"),
+])
+def test_rejects(path, value, where):
+    with pytest.raises(AnswerError) as e:
+        build(changed(path, value))
+    assert e.value.errors[0]["path"] == where
+
+
+def test_overlapping_networks():
+    a = changed("wans.0", {"device": "eth0", "mode": "static", "address": "192.168.0.50/24", "gateway": "192.168.0.254"})
+    a["ha"]["wans"] = []
+    with pytest.raises(AnswerError, match="se mistura"):
+        build(a)

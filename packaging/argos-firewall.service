@@ -1,0 +1,17 @@
+[Unit]
+Description=ARGOS: regras de firewall no boot
+DefaultDependencies=no
+Wants=network-pre.target
+Before=network-pre.target shutdown.target
+After=local-fs.target systemd-sysctl.service systemd-modules-load.service
+Conflicts=shutdown.target
+# No configuration yet: the first-run wizard has to be reachable.
+ConditionPathExists=/etc/argos/config.json
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/opt/argos/packaging/argos-firewall-load
+
+[Install]
+WantedBy=sysinit.target

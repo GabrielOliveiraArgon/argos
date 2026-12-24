@@ -1,0 +1,3 @@
+/etc/argos/rendered/** r,
+/var/lib/argos/** r,
+/run/argos/** rw,

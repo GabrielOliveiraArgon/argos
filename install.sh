@@ -1,0 +1,185 @@
+#!/bin/bash
+# ARGOS installer for Debian 12. The same line installs and updates:
+#   curl -fsSL https://raw.githubusercontent.com/GabrielOliveiraArgon/argos/main/install.sh | sudo bash
+#
+# Options (after "bash -s --"):
+#   --answers FILE   answers in JSON, no questions
+#   --source PATH    local directory or .tar.gz instead of GitHub
+#   --ref NAME       branch or tag to download (default: main)
+#   --uninstall      remove ARGOS and keep its configuration
+#   --purge          with --uninstall, delete configuration and logs too
+set -euo pipefail
+
+REPO=GabrielOliveiraArgon/argos
+DEST=/opt/argos
+UNITS=/etc/systemd/system
+JOURNAL=/etc/systemd/journald@argos-dns.conf
+APPARMOR=/etc/apparmor.d/local/usr.sbin.unbound
+PACKAGES="nftables unbound dns-root-data keepalived conntrackd conntrack dnsmasq-base ulogd2
+python3-fastapi python3-uvicorn python3-pydantic python3-httpx iproute2 iputils-ping iputils-arping
+traceroute dnsutils ethtool curl ca-certificates openssl"
+# ARGOS runs these programs with its own units. Debian's nftables.service flushes every rule when it stops.
+DISTRO_UNITS="nftables unbound unbound-resolvconf keepalived conntrackd ulogd2"
+
+say() { printf '\033[1;34m==>\033[0m %s\n' "$*"; }
+die() { printf '\033[1;31mErro:\033[0m %s\n' "$*" >&2; exit 1; }
+
+uninstall() {
+    say "Removendo o ARGOS"
+    local u
+    for u in "$UNITS"/argos*.service; do
+        [ -e "$u" ] || continue
+        systemctl disable --now "$(basename "$u")" >/dev/null 2>&1 || true
+        rm -f "$u"
+    done
+    sysctl -qw net.ipv4.ip_forward=0
+    nft delete table inet argos 2>/dev/null || true
+    rm -rf "$DEST" "$DEST.old" "$DEST.new" /usr/local/bin/argos /run/argos "$JOURNAL"
+    if [ -f "$APPARMOR" ]; then sed -i '/# BEGIN ARGOS/,/# END ARGOS/d' "$APPARMOR"; fi
+    for u in $DISTRO_UNITS; do systemctl unmask "$u.service" >/dev/null 2>&1 || true; done
+    systemctl daemon-reload
+    if [ -n "$1" ]; then
+        rm -rf /etc/argos /var/lib/argos
+        say "ARGOS removido, com configuração e registros."
+    else
+        say "ARGOS removido. A configuração ficou em /etc/argos e /var/lib/argos."
+    fi
+    say "Esta máquina está sem firewall. Reinicie para a rede voltar à configuração do Debian."
+}
+
+install_packages() {
+    local u p missing=""
+    # Masked first, so that none of them starts with its default configuration during apt.
+    for u in $DISTRO_UNITS; do systemctl mask --now "$u.service" >/dev/null 2>&1 || true; done
+    for p in $PACKAGES; do
+        dpkg-query -W -f='${db:Status-Status}' "$p" 2>/dev/null | grep -qx installed || missing="$missing $p"
+    done
+    [ -n "$missing" ] || return 0
+    say "Instalando os pacotes do Debian:$missing"
+    export DEBIAN_FRONTEND=noninteractive
+    apt-get update -q
+    # shellcheck disable=SC2086
+    apt-get install -yq --no-install-recommends $missing </dev/null
+}
+
+fetch() { # source ref -> $DEST.new
+    local src=$1 tmp=$WORK/src part
+    mkdir "$tmp"
+    if [ -z "$src" ]; then
+        say "Baixando o ARGOS de github.com/$REPO ($2)"
+        src=$WORK/argos.tar.gz
+        curl -fsSL --retry 3 --proto '=https' -o "$src" "https://github.com/$REPO/archive/$2.tar.gz" ||
+            die "Não consegui baixar do GitHub. Confira a internet e tente de novo."
+    fi
+    if [ -d "$src" ]; then
+        tmp=$src
+    else
+        tar -xzf "$src" -C "$tmp" --strip-components=1 --no-same-owner
+    fi
+    [ -f "$tmp/argos/__main__.py" ] || die "Isto não parece ser o ARGOS: falta argos/__main__.py."
+    rm -rf "$DEST.new"
+    mkdir "$DEST.new"
+    for part in argos web packaging install.sh README.md; do
+        if [ -e "$tmp/$part" ]; then cp -r "$tmp/$part" "$DEST.new/"; fi
+    done
+    chown -R root:root "$DEST.new"
+    chmod -R u=rwX,go=rX "$DEST.new"
+    PYTHONPATH=$DEST.new python3 -P -c 'import argos.__main__' || die "Esta versão do ARGOS não abre neste Debian. Nada foi trocado."
+    python3 -m compileall -q "$DEST.new/argos"
+}
+
+place_files() {
+    install -m 644 "$DEST"/packaging/*.service "$UNITS/"
+    install -m 644 "$DEST/packaging/$(basename "$JOURNAL")" "$JOURNAL"
+    # -P: never import from the directory the command is typed in
+    printf '#!/bin/sh\nPYTHONPATH=/opt/argos exec /usr/bin/python3 -P -m argos "$@"\n' >/usr/local/bin/argos
+    chmod 755 /usr/local/bin/argos
+    systemctl daemon-reload
+    if [ -d /etc/apparmor.d/local ]; then
+        touch "$APPARMOR"
+        sed -i '/# BEGIN ARGOS/,/# END ARGOS/d' "$APPARMOR"
+        { echo "# BEGIN ARGOS"; cat "$DEST/packaging/apparmor-unbound"; echo "# END ARGOS"; } >>"$APPARMOR"
+        if [ -f /etc/apparmor.d/usr.sbin.unbound ] && command -v apparmor_parser >/dev/null; then
+            apparmor_parser -r /etc/apparmor.d/usr.sbin.unbound || true
+        fi
+    fi
+}
+
+panel_answers() {
+    local port
+    port=$(grep -oE '"web_port": *[0-9]+' /etc/argos/config.json 2>/dev/null | grep -oE '[0-9]+$' | head -1) || true
+    for _ in $(seq 40); do
+        if curl -ksf -o /dev/null --max-time 2 "https://127.0.0.1:${port:-8443}/api/session"; then return 0; fi
+        sleep 1
+    done
+    return 1
+}
+
+main() {
+    local answers="" source="" ref=main remove="" purge=""
+    while [ $# -gt 0 ]; do
+        case $1 in
+            --answers) answers=${2:?--answers FILE}; shift ;;
+            --source) source=${2:?--source PATH}; shift ;;
+            --ref) ref=${2:?--ref NAME}; shift ;;
+            --uninstall) remove=1 ;;
+            --purge) purge=1 ;;
+            *) die "Opção desconhecida: $1" ;;
+        esac
+        shift
+    done
+    [ "$(id -u)" = 0 ] || die "Rode como administrador: ... | sudo bash"
+    if [ -n "$remove" ]; then uninstall "$purge"; return; fi
+    # shellcheck disable=SC1091
+    [ "$(. /etc/os-release && echo "$ID $VERSION_ID")" = "debian 12" ] || die "O ARGOS precisa do Debian 12."
+    [ -d /run/systemd/system ] || die "O ARGOS precisa do systemd."
+    if [ -n "$answers" ] && [ ! -r "$answers" ]; then die "Não encontrei o arquivo $answers."; fi
+    if [ -n "$source" ] && [ ! -e "$source" ]; then die "Não encontrei $source."; fi
+
+    WORK=$(mktemp -d)
+    trap 'rm -rf "$WORK"' EXIT
+    install_packages
+    fetch "$source" "$ref"
+    install -d -m 711 /etc/argos /var/lib/argos
+    rm -rf "$DEST.old"
+    if [ -d "$DEST" ]; then mv "$DEST" "$DEST.old"; fi
+    mv "$DEST.new" "$DEST"
+    place_files
+
+    if [ -e /etc/argos/config.json ]; then
+        say "Atualizando"
+        systemctl enable argos-firewall argos argos-unbound >/dev/null 2>&1
+        systemctl restart argos
+        if ! panel_answers; then
+            [ -d "$DEST.old" ] || die "O painel não respondeu. Veja: journalctl -u argos"
+            say "A versão nova não respondeu. Voltando para a anterior"
+            rm -rf "$DEST"
+            mv "$DEST.old" "$DEST"
+            place_files
+            systemctl restart argos
+            die "A atualização foi desfeita e a versão anterior voltou. Veja: journalctl -u argos"
+        fi
+        say "ARGOS atualizado."
+        return
+    fi
+
+    if [ -n "$answers" ]; then
+        argos setup --answers "$answers" || die "As respostas não foram aceitas."
+    elif { : </dev/tty; } 2>/dev/null; then
+        argos setup </dev/tty || die "Configuração não concluída. Rode a mesma linha de novo para continuar."
+    else
+        # Nobody to ask: the questions are answered in the browser, with this code.
+        (umask 077 && openssl rand -hex 16 >/etc/argos/setup.token)
+    fi
+    systemctl enable argos-firewall argos argos-unbound >/dev/null 2>&1
+    systemctl start argos-firewall
+    systemctl restart argos
+    panel_answers || die "O painel não respondeu. Veja: journalctl -u argos"
+    if [ -e /etc/argos/setup.token ]; then
+        say "Abra https://$(hostname -I | cut -d' ' -f1):8443 e use este código: $(cat /etc/argos/setup.token)"
+    else
+        say "ARGOS instalado e no ar."
+    fi
+}
+
+main "$@"

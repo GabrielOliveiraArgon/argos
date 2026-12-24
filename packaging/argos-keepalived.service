@@ -1,0 +1,10 @@
+[Unit]
+Description=ARGOS: IP virtual
+After=network.target argos-firewall.service
+ConditionPathExists=/etc/argos/rendered/keepalived.conf
+
+[Service]
+ExecStart=/usr/sbin/keepalived --dont-fork -f /etc/argos/rendered/keepalived.conf
+ExecReload=/bin/kill -HUP $MAINPID
+Restart=on-failure
+RestartSec=2
