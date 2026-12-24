@@ -10,11 +10,14 @@ MODS = [network.module, wan.module]
 NODE = "b" if Path("/etc/hostname").read_text().strip() == "fw2" else "a"
 CONF, DONE, STATE, EVENTS = Path("/root/conf.json"), Path("/run/done"), Path("/run/state.json"), Path("/run/events.log")
 
-def conf6():
+def conf6(ppp):
     """Two nodes, automatic IPv6 on both WANs; the LAN takes its network from the first."""
     def port(n, role, net, **more):
         return {"id": n, "device": n, "role": role, "mode": "static", "addresses": {"a": [f"{net}.2/24"], "b": [f"{net}.3/24"]}, **more}
-    return {"interfaces": [port("lan0", "lan", "192.168.50", ipv6_from="wan0"), port("wan0", "wan", "10.10.1", ipv6="auto"),
+    first = port("wan0", "wan", "10.10.1", ipv6="auto")
+    if ppp:
+        first.update(mode="pppoe", addresses={}, pppoe_user="cartorio@lab", pppoe_password="se#nha'1")
+    return {"interfaces": [port("lan0", "lan", "192.168.50", ipv6_from="wan0"), first,
                            port("wan1", "wan", "10.10.2", ipv6="auto"),
                            {"id": "sync0", "device": "sync0", "role": "sync", "mode": "static",
                             "addresses": {"a": ["172.31.0.1/30"], "b": ["172.31.0.2/30"]}}],
@@ -24,8 +27,8 @@ def conf6():
                    "nodes": {"a": {"name": "fw1", "sync_address": "172.31.0.1"}, "b": {"name": "fw2", "sync_address": "172.31.0.2"}}}}
 
 def conf(kind):
-    if kind == "ipv6":
-        return CONF.write_text(json.dumps(conf6()))
+    if kind in ("ipv6", "ipv6ppp"):
+        return CONF.write_text(json.dumps(conf6(kind == "ipv6ppp")))
     st = lambda i, *a: {"id": i, "device": i, "role": i[:3] if i[:3] in ("lan", "wan") else "sync", "mode": "static", "addresses": {"a": list(a)}}
     ifs = [st("lan0", "192.168.50.2/24", "192.168.50.1/24"), st("wan0", "10.10.1.2/24"), st("wan1", "10.10.2.2/24")]
     if kind == "second":                             # bridge, bond, PPPoE, IPv6 announcements

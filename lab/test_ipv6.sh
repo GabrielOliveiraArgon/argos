@@ -109,6 +109,21 @@ n=$(on isp 'journalctl -u p0 -o cat | grep -o "client=[0-9a-f]*" | sort -u | wc 
 share fw2 fw1; watch /root/g3; lab kill "$LAB" fw2; on fw1 'echo master > /run/role'; sleep 25
 g=$(gap /root/g3); w=$(seen); under "$g" 20 && [[ "$w" == ${P2%::}:* ]]; check "power loss of the active node, outage ${g}s (limit 20) ($w)" $?
 
+echo "== PPPoE"
+lab push "$LAB" fw1 packaging/units/ /root/units/; on fw1 'cp /root/units/argos-pppoe@.service /etc/systemd/system/; systemctl daemon-reload'
+on isp "systemctl stop p0; modprobe pppoe; echo '\"cartorio@lab\" * \"se#nha'\''1\" *' > /etc/ppp/chap-secrets
+  printf 'require-chap\n+ipv6\n' > /etc/ppp/pppoe-server-options
+  echo '{\"wan\": \"2804:14c:3::/64\", \"prefix\": \"2804:14c:dd00::/56\", \"address\": null, \"life\": 600}' > /root/p2.json
+  systemd-run -q --collect --unit=pppoes pppoe-server -F -I wan0 -L 10.20.0.1 -R 10.20.0.100 -N 5"
+on fw1 'rm -f /run/done; python3 /root/drv.py conf ipv6ppp'; until_ok 20 fw1 'grep -qx ok /run/done'; check "apply" $?
+until_ok 30 isp 'ip -6 addr show dev ppp0 | grep -q fe80'; check "IPv6 negotiated inside the PPPoE session" $?
+on isp 'systemd-run -q --unit=p2 -p Environment=PYTHONPATH=/opt/argos-test python3 /root/provider6.py ppp0 /root/p2.json'
+until_ok 30 fw1 'ip -6 addr show dev ppp_wan0 | grep -q 2804:14c:3:'; check "address from the announcement over PPPoE" $?
+until_ok 60 fw1 'ip -6 addr show dev lan0 | grep -q "2804:14c:dd00::1/64"'; check "prefix over PPPoE reaches the LAN" $?
+until_ok 60 fw1 'ip -6 route show default | grep -q "dev ppp_wan0 proto 241"'; check "PPPoE link monitored and in use" $?
+until_ok 15 client 'python3 /root/w.py | grep -q ^2804:14c:dd00:'; w=$(seen); [[ "$w" == 2804:14c:dd00:* ]]; check "client leaves over PPPoE with its own address ($w)" $?
+on fw1 'ip addr show dev ppp_wan0 | grep -q "inet 10.20.0"'; check "IPv4 of the session untouched" $?
+
 echo "== events"; on fw1 'cat /run/events.log'; on isp 'journalctl -u p0 -o cat | tail -15'
 [ $failed = 0 ] && echo "ALL PASS"
 finish
