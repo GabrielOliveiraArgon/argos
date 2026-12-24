@@ -316,8 +316,24 @@ def test_explain_is_portuguese():
     with pytest.raises(ValueError) as err:
         Config.parse_obj({"system": {"web_port": 0, "nada": 1, "ssh_port": "x"}})
     got = {x["path"]: x["message"] for x in eng.explain(err.value)}
-    assert got == {"system.web_port": "fora do limite permitido (1)", "system.nada": "campo desconhecido",
+    assert got == {"system.web_port": "o mínimo é 1", "system.nada": "campo desconhecido",
                    "system.ssh_port": "informe um número inteiro"}
+
+
+@pytest.mark.parametrize("doc,want", [
+    ({"services": {"auto_backup_passphrase": "curta"}}, "use ao menos 12 caracteres"),
+    ({"services": {"auto_backup_passphrase": "x" * 129}}, "use no máximo 128 caracteres"),
+    ({"services": {"auto_backup_passphrase": "uma frase\nem duas linhas"}}, "use uma única linha, sem caracteres de controle"),
+    ({"services": {"ups_driver": "outro"}}, "opção inválida"),
+    ({"system": {"audit_retention_days": 29}}, "o mínimo é 30"),
+    ({"system": {"audit_retention_days": 3651}}, "o máximo é 3650"),
+    ({"devices": {"known": [{"id": "a", "name": "a", "macs": ["00:00:00:00:00:01"] * 21}]}}, "a lista aceita no máximo 20 item(ns)"),
+    ({"devices": {"quarantine_allow": ["{0.x}"]}}, "endereço inválido: '{0.x}'"),
+])
+def test_limits_are_explained(doc, want):
+    with pytest.raises(ValueError) as err:
+        Config.parse_obj(doc)
+    assert [x["message"] for x in eng.explain(err.value)] == [want]
 
 
 # ---------- auth ----------

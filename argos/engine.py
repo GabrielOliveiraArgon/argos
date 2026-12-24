@@ -89,6 +89,13 @@ _PT = {
     "type_error.dict": "informe um objeto",
     "value_error.str.regex": "formato inválido",
     "value_error.const": "opção inválida",
+    "value_error.jsondecode": "JSON inválido",
+    "value_error.any_str.min_length": "use ao menos {} caracteres",
+    "value_error.any_str.max_length": "use no máximo {} caracteres",
+    "value_error.list.min_items": "a lista precisa de ao menos {} item(ns)",
+    "value_error.list.max_items": "a lista aceita no máximo {} item(ns)",
+    "value_error.number.not_ge": "o mínimo é {}",
+    "value_error.number.not_le": "o máximo é {}",
 }
 _NOUNS = {"rule": "regra", "gateway": "link", "route": "rota", "load balancer": "balanceador", "blocklist": "lista de bloqueio",
           "DNS policy": "política de DNS", "DNS record": "registro de DNS", "port forward": "redirecionamento de porta",
@@ -155,11 +162,8 @@ def explain(e: Exception) -> List[Dict[str, str]]:
         return own if isinstance(own, list) else [_err("", str(e))]
     out = []
     for x in e.errors():
-        ctx = x.get("ctx", {})
-        if "limit_value" in ctx:
-            msg = f"fora do limite permitido ({ctx['limit_value']})"
-        else:
-            msg = _PT.get(x["type"]) or _portuguese(x["msg"])
+        known = _PT.get(x["type"])                   # only these are templates: the others may quote what was typed
+        msg = known.format(x.get("ctx", {}).get("limit_value")) if known else _portuguese(x["msg"])
         out.append(_err(".".join(str(p) for p in x["loc"] if p != "__root__"), msg))
     return out
 
