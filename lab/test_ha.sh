@@ -22,7 +22,8 @@ revision() { on "$1" "python3 -c 'import json;print(json.load(open(\"/etc/argos/
 at_revision() { [ "$(revision "$1")" = "$2" ]; }
 save() { on "$1" "cd /opt/argos && python3 lab_node.py save '$2'"; }
 synced() { on "$1" "curl -sk https://127.0.0.1:8443/test/state | grep -q '\"in_sync\":true'"; }
-gap() { # the longest silence since the last call: TCP download, ping to the virtual IP
+gap() { # the longest silence since the last call: TCP download, ping to the virtual IP. A dead download fails.
+    alive; ok $? "$1: the same download goes on"
     local r; r=$(on client "python3 /root/client.py gaps"); echo "MEASURED $1: $r"
     python3 -c "import sys;d=dict(x.split('=') for x in sys.argv[1].split());sys.exit(not float(d['tcp_s'])<=float(sys.argv[2]))" "$r" "$2"
     ok $? "$1: download silent for at most $2 s"
@@ -125,9 +126,12 @@ echo 'd /run/argos 0755 root root' >/etc/tmpfiles.d/argos.conf
 openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes -days 30 -subj /CN=argos -keyout /etc/argos/tls.key -out /etc/argos/tls.crt 2>/dev/null
 printf 'net.ipv4.ip_forward=1\nnet.netfilter.nf_conntrack_tcp_loose=0\n' >/etc/sysctl.d/90-argos.conf
 echo nf_conntrack >/etc/modules-load.d/argos.conf; modprobe nf_conntrack; sysctl -q --system
+# Input from the WAN is dropped, as the firewall module does: a packet that arrives before the mirrored
+# connections are loaded must be ignored. A reset from the kernel would kill the connection.
 # loose=0 and the drop below: a connection that was not mirrored cannot survive by accident
 cat >/etc/argos/lab.nft <<'NFT'
 table inet lab {
+  chain input { type filter hook input priority 0; policy accept; iifname "wan0" ct state established,related accept; iifname "wan0" drop; }
   chain forward { type filter hook forward priority 0; policy drop; ct state established,related accept; iifname "lan0" tcp flags & (syn|ack) == syn ct state new accept; }
   chain post { type nat hook postrouting priority 100; oifname "wan0" ip saddr 192.168.50.0/24 snat ip to 10.10.1.4; }
 }
@@ -172,7 +176,7 @@ save fw1 "from fw1" >/dev/null
 within 10 "a change on fw1 reaches fw2" at_revision fw2 2
 
 on client "systemd-run -q --unit=stream python3 /root/client.py run"; sleep 3
-alive; ok $? "download running through the virtual IPs"; gap "steady state" 1
+gap "steady state" 1
 
 echo "== sync cable cut"
 lab link "$L" fw1 sync0 off; sleep 10
@@ -183,7 +187,6 @@ gap "sync cable cut" 1
 lab link "$L" fw1 sync0 on
 within 20 "cable back: fw2 catches up" at_revision fw2 3
 within 10 "in sync again" synced fw1
-alive; ok $? "the same download goes on"
 sleep 5                                              # conntrackd resends what it could not deliver
 
 echo "== power loss of the master in the middle of the download"
@@ -191,8 +194,7 @@ on client "ss -tnH state established dst 10.10.1.1" | grep -q 9000; ok $? "one e
 lab kill "$L" fw1
 within 15 "fw2 is master" role fw2 MASTER
 vips fw2 yes; ok $? "fw2 holds both virtual IPs"
-sleep 6; alive; ok $? "the same download goes on"
-gap "master power loss" 10
+sleep 6; gap "master power loss" 10
 save fw2 "edited on fw2 alone" >/dev/null
 
 echo "== the failed node returns"
@@ -202,14 +204,13 @@ within 20 "fw1 pulls the revision saved meanwhile" at_revision fw1 4
 role fw2 MASTER; ok $? "fw2 still in command while fw1 catches up"
 within 60 "fw1 takes the command back" role fw1 MASTER
 sleep 3; vips fw1 yes && vips fw2 no; ok $? "virtual IPs back on fw1 only"
-alive; ok $? "the same download goes on"
 gap "return of the node" 3
 
 echo "== planned switchover"
 within 15 "in sync before the switchover" synced fw1
 on fw1 "curl -sk -XPOST -H 'Content-Type: application/json' -d '{\"action\":\"release\"}' https://127.0.0.1:8443/api/ha/role" | grep -q true; ok $? "release accepted"
 within 10 "fw2 is master" role fw2 MASTER
-sleep 3; alive; ok $? "the same download goes on"; gap "planned switchover" 3
+sleep 3; gap "planned switchover" 3
 on fw1 "curl -sk -XPOST -H 'Content-Type: application/json' -d '{\"action\":\"resume\"}' https://127.0.0.1:8443/api/ha/role" >/dev/null
 within 60 "resume: fw1 is master" role fw1 MASTER
 sleep 3; gap "resume" 3
@@ -225,7 +226,7 @@ echo "== LAN cable of the master"
 lab link "$L" fw1 lan0 off
 within 15 "fw2 takes over" role fw2 MASTER
 within 10 "fw1 lets the addresses go" vips fw1 no
-sleep 3; alive; ok $? "the same download goes on"; gap "LAN cable" 10
+sleep 3; gap "LAN cable" 10
 lab link "$L" fw1 lan0 on
 
 echo "== unload"
