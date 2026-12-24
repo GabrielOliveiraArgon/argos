@@ -43,6 +43,8 @@ Complements ARCHITECTURE.md and wins where they differ. Only the integrator edit
 - Mask 0xf00000 is the bandwidth class: n << 20 for class n (1-based index in cfg.qos.classes). The firewall sets it from
   `rule.qos_class`, saves it in the ct mark and restores it both ways; qos only reads it.
 
+- `ip rule` priorities: 1000 to 1399 belong to wan, 1401 to 1499 to vpn (from a link's address to table 100+n). Neither touches the other's.
+
 ## Second stage: model
 - `cfg.all_interfaces()` = declared interfaces + one per VPN (`vpn_<id>`, role "vpn"). `cfg.iface(id)` may return None
   (its package is not installed): skip whatever refers to it. Use `interface.l3_device`, never `device`, wherever IP is
@@ -135,6 +137,7 @@ Based on the design in the project files (`controle-dispositivos/projeto.md`); t
   updates, with the address of the gateway in use, again after a failover.
 - `vpn.openvpn_links` (vpn, device oc_<id>, interface vpn_<id>): ARGOS as client of a remote server. Runs on the active node, ignores pushed
   routes (`networks` says what goes through), reconnects after a WAN failover. Nothing enters from it without a rule or service_inputs.
+  A pfSense link with allow_compression "yes" or "asym" becomes `legacy_lzo: true` with a note: ARGOS reads compressed packets, never sends them.
 
 ## pfSense import (own module, last)
 - `argos/pfsense.py`: `convert(xml: bytes) -> (document, notes)`, pure. Refuses DOCTYPE. Covers interfaces, gateways and tiers, aliases, rules,
