@@ -1,0 +1,453 @@
+"""Simulated ARGOS for the web UI: the API of docs/ARCHITECTURE.md over the real configuration model.
+
+    python tests/ui/mock.py [port]        then open http://127.0.0.1:8099  (admin / argos-demo-1)
+
+Scenarios for tests: POST /mock {"key": value} merges into MODE, POST /mock/reset starts over.
+All data is invented; addresses come from the documentation ranges.
+"""
+import asyncio
+import json
+import math
+import random
+import sys
+import time
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT))
+
+import uvicorn
+from fastapi import FastAPI, Request
+from fastapi.responses import JSONResponse, Response, StreamingResponse
+from fastapi.staticfiles import StaticFiles
+from pydantic import ValidationError
+
+from argos.model import Config
+
+SECRET = "__secret__"
+TOKEN = "ARGOS-DEMO-TOKEN"
+CSP = ("default-src 'none'; script-src 'self'; style-src 'self'; font-src 'self'; img-src 'self' data:; "
+       "connect-src 'self'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'")
+
+
+def demo():
+    return Config.parse_obj({
+        "interfaces": [
+            {"id": "wan1", "device": "eth0", "role": "wan", "mode": "static", "description": "Fibra principal", "addresses": {"a": ["203.0.113.2/29"], "b": ["203.0.113.3/29"]}},
+            {"id": "wan2", "device": "eth1", "role": "wan", "mode": "dhcp", "description": "Link reserva"},
+            {"id": "lan", "device": "eth2", "role": "lan", "mode": "static", "description": "Rede do cartório", "addresses": {"a": ["192.168.0.2/24"], "b": ["192.168.0.3/24"]}},
+            {"id": "sync", "device": "eth3", "role": "sync", "mode": "static", "description": "SYNC", "addresses": {"a": ["172.31.255.1/30"], "b": ["172.31.255.2/30"]}}],
+        "gateways": [
+            {"id": "gw1", "interface": "wan1", "address": "203.0.113.1", "monitor": "1.1.1.1", "description": "Fibra principal", "tier": 1},
+            {"id": "gw2", "interface": "wan2", "address": "dhcp", "monitor": "9.9.9.9", "description": "Link reserva", "tier": 2}],
+        "static_routes": [{"id": "filial", "network": "10.20.0.0/16", "via": "192.168.0.250", "description": "Unidade do centro"}],
+        "firewall": {
+            "aliases": [
+                {"id": "servidores", "kind": "address", "values": ["192.168.0.10", "192.168.0.11"], "description": "Servidores"},
+                {"id": "impressoras", "kind": "address", "values": ["192.168.0.40", "192.168.0.41", "192.168.0.42"], "description": "Impressoras"},
+                {"id": "web", "kind": "port", "values": ["80", "443"], "description": "Navegação"}],
+            "rules": [
+                {"id": "sem_smb", "action": "drop", "interfaces": ["lan"], "out_interfaces": ["wan1", "wan2"], "protocol": "tcp_udp", "destination": {"ports": ["135-139", "445"]}, "log": True, "description": "Compartilhamento do Windows não sai para a internet"},
+                {"id": "sem_smtp", "action": "reject", "interfaces": ["lan"], "protocol": "tcp", "destination": {"ports": ["25"]}, "log": True, "description": "Envio direto de e-mail"},
+                {"id": "impr", "action": "drop", "interfaces": ["lan"], "out_interfaces": ["wan1", "wan2"], "source": {"address_aliases": ["impressoras"]}, "description": "Impressoras sem internet"},
+                {"id": "backup", "action": "allow", "interfaces": ["lan"], "protocol": "tcp", "source": {"address_aliases": ["servidores"]}, "destination": {"ports": ["22"], "addresses": ["198.51.100.40"]}, "gateway": "gw2", "schedule": {"days": [0, 1, 2, 3, 4], "start": "22:00", "end": "05:00"}, "description": "Backup noturno pelo link reserva"},
+                {"id": "rdp", "enabled": False, "action": "allow", "interfaces": ["wan1"], "protocol": "tcp", "source": {"addresses": ["198.51.100.7"]}, "destination": {"addresses": ["192.168.0.10"], "ports": ["3389"]}, "description": "Acesso do suporte (temporário)"},
+                {"id": "lan_sai", "action": "allow", "interfaces": ["lan"], "description": "Rede interna acessa a internet"},
+                {"id": "ping_lan", "direction": "input", "action": "allow", "interfaces": ["lan"], "protocol": "icmp", "description": "Ping no firewall"}],
+            "port_forwards": [
+                {"id": "cam", "interface": "wan1", "external_port": "8443", "target": "192.168.0.30", "target_port": 443, "source": ["198.51.100.0/24"], "description": "Câmeras para a central"}]},
+        "dns": {
+            "blocklists": [
+                {"id": "ameacas", "name": "Golpes e vírus", "url": "https://listas.example.org/ameacas.txt"},
+                {"id": "anuncios", "name": "Anúncios e rastreadores", "url": "https://listas.example.org/anuncios.txt"}],
+            "policies": [
+                {"id": "default", "name": "Todos", "blocklists": ["ameacas", "anuncios"], "blocked_domains": ["apostas.example", "jogos.example.com", "torrent.example.net"], "allowed_domains": ["tj.example.org"], "blocked_services": ["tiktok"], "safe_search": True},
+                {"id": "diretoria", "name": "Diretoria", "clients": ["192.168.0.20", "192.168.0.21"], "blocklists": ["ameacas"]}],
+            "records": [{"id": "srv", "name": "servidor.lan", "value": "192.168.0.10"}, {"id": "arq", "name": "arquivos.lan", "type": "CNAME", "value": "servidor.lan"}]},
+        "dhcp": [{"id": "lan", "interface": "lan", "range_start": "192.168.0.100", "range_end": "192.168.0.200", "reservations": [
+            {"id": "imp1", "mac": "3c:52:82:10:aa:01", "address": "192.168.0.40", "hostname": "impressora-balcao"}]}],
+        "ha": {"enabled": True, "sync_interface": "sync", "secret": "x" * 40,
+               "nodes": {"a": {"name": "argos-a", "sync_address": "172.31.255.1", "priority": 150}, "b": {"name": "argos-b", "sync_address": "172.31.255.2", "priority": 100}},
+               "virtual_ips": [{"id": "vlan", "interface": "lan", "address": "192.168.0.1/24", "vrid": 10, "description": "Gateway da rede"},
+                               {"id": "vwan1", "interface": "wan1", "address": "203.0.113.4/29", "vrid": 11, "description": "Entrada da fibra"}]},
+        "system": {"site_name": "1º Ofício de Exemplo", "users": [
+            {"username": "admin", "password_hash": "h", "role": "admin", "totp_secret": "ABCDEFGHIJKLMNOP"},
+            {"username": "consulta", "password_hash": "h", "role": "viewer"}]},
+    })
+
+
+SERVICES = [("tiktok", "TikTok", "Redes sociais"), ("instagram", "Instagram", "Redes sociais"), ("facebook", "Facebook", "Redes sociais"), ("youtube", "YouTube", "Vídeo e música"),
+            ("netflix", "Netflix", "Vídeo e música"), ("spotify", "Spotify", "Vídeo e música"), ("whatsapp", "WhatsApp", "Mensagens"), ("telegram", "Telegram", "Mensagens"), ("discord", "Discord", "Mensagens"), ("steam", "Steam", "Jogos"), ("roblox", "Roblox", "Jogos")]
+MODE, S = {}, {}
+
+
+def reset(**mode):
+    MODE.clear()
+    MODE.update({"setup": False, "slow": 0, "fail": [], "empty": False, "ha_role": "master", "gw1": True, "confirm_s": 60, "login": True, **mode})
+    cfg = Config() if MODE["empty"] or MODE["setup"] else demo()
+    S.update(rev=42, cfg=cfg, prev=None, pending=None, user=None, boot=time.time() - 912345, revs=[
+        {"revision": 42, "ts": time.time() - 7200, "user": "admin", "comment": "Bloqueio de jogos"}, {"revision": 41, "ts": time.time() - 90000, "user": "admin", "comment": "Link reserva"},
+        {"revision": 40, "ts": time.time() - 400000, "user": "instalador", "comment": "Configuração inicial"}])
+
+
+reset()
+app = FastAPI(openapi_url=None)
+
+
+def err(status, message, code="error", errors=None):
+    return JSONResponse({"error": {"code": code, "message": message, "errors": errors or []}}, status)
+
+
+def masked(cfg):
+    d = json.loads(cfg.json())
+    for u in d["system"]["users"]:
+        u["password_hash"] = SECRET
+        u["totp_secret"] = SECRET if u["totp_secret"] else None
+    d["ha"]["secret"] = SECRET if d["ha"]["secret"] else ""
+    return d
+
+
+def parse(d):
+    """-> (Config, errors), with secrets and passwords resolved the way the daemon does it."""
+    d = json.loads(json.dumps(d))
+    old = {u.username: u for u in S["cfg"].system.users}
+    errors = []
+    for i, u in enumerate(d.get("system", {}).get("users", [])):
+        prev = old.get(u.get("username"))
+        if u.pop("password", None):
+            u["password_hash"] = "new"
+        elif u.get("password_hash") in (SECRET, None, ""):
+            u["password_hash"] = prev.password_hash if prev else None
+        if u.get("totp_secret") == SECRET:
+            u["totp_secret"] = prev.totp_secret if prev else None
+        elif u.get("totp_secret") and u.get("totp_code") != "123456":
+            errors.append({"path": f"system.users.{i}.totp_code", "message": "O código de seis números não confere."})
+        u.pop("totp_code", None)
+    if d.get("ha", {}).get("secret") == SECRET:
+        d["ha"]["secret"] = S["cfg"].ha.secret
+    if d.get("ha", {}).get("enabled") and not d["ha"].get("secret"):
+        d["ha"]["secret"] = "n" * 40
+    try:
+        return Config.parse_obj(d), errors
+    except ValidationError as e:
+        return None, errors + [{"path": ".".join(map(str, x["loc"])), "message": x["msg"]} for x in e.errors()]
+
+
+@app.middleware("http")
+async def guard(request: Request, call_next):
+    path = request.url.path
+    if path.startswith("/api/"):
+        name = path[5:]
+        if S["pending"] and time.time() > S["pending"]["expires_at"]:
+            S.update(cfg=S["prev"], rev=S["rev"] - 1, pending=None)
+        if MODE["slow"]:
+            await asyncio.sleep(MODE["slow"])
+        if any(name.startswith(f) for f in MODE["fail"]):
+            return err(500, "O serviço não respondeu a tempo. Tente de novo em alguns segundos.")
+        free = name in ("session", "login") or name.startswith("setup") or (name == "system/devices" and MODE["setup"])
+        if not free and not S["user"]:
+            return err(401, "Entre de novo para continuar.", "unauthorized")
+        if request.method != "GET":
+            if request.headers.get("x-argos") != "1":
+                return err(403, "Pedido recusado.", "csrf")
+            if not free and name != "logout" and S["user"]["role"] != "admin":
+                return err(403, "Seu usuário só pode consultar.", "forbidden")
+    r = await call_next(request)
+    r.headers["Content-Security-Policy"] = CSP
+    r.headers["Cache-Control"] = "no-store"
+    return r
+
+
+@app.post("/mock")
+async def mock_mode(request: Request):
+    MODE.update(await request.json())
+    return MODE
+
+
+@app.post("/mock/reset")
+async def mock_reset(request: Request):
+    reset(**(await request.json()))
+    return MODE
+
+
+@app.get("/api/session")
+def session():
+    u = S["user"]
+    return {"setup_needed": MODE["setup"], "user": u and u["username"], "role": u and u["role"], "version": "0.1.0"}
+
+
+@app.post("/api/login")
+async def login(request: Request):
+    b = await request.json()
+    u = next((u for u in S["cfg"].system.users if u.username == b.get("username")), None)
+    if not u or b.get("password") != "argos-demo-1":
+        return err(401, "Usuário ou senha incorretos.", "bad_credentials")
+    if MODE.get("totp") and b.get("totp") != "123456":
+        return err(401, "O código não confere." if b.get("totp") else "Informe o código do aplicativo.", "totp_required")
+    S["user"] = {"username": u.username, "role": u.role}
+    return session()
+
+
+@app.post("/api/logout")
+def logout():
+    S["user"] = None
+    return {}
+
+
+@app.post("/api/setup/preview")
+async def setup_preview(request: Request):
+    b = await request.json()
+    if b.get("token") != TOKEN:
+        return err(403, "O código de instalação não confere.", "bad_token")
+    a = b.get("answers") or {}
+    if a.get("lan", {}).get("address", "").startswith("0."):
+        return {"ok": False, "errors": [{"path": "lan.address", "message": "Endereço da rede interna inválido."}], "config": None}
+    return {"ok": True, "errors": [], "config": masked(demo())}
+
+
+@app.post("/api/setup")
+async def setup(request: Request):
+    b = await request.json()
+    if b.get("token") != TOKEN:
+        return err(403, "O código de instalação não confere.", "bad_token")
+    S["answers"] = b["answers"]
+    reset(answered=b["answers"])
+    S["user"] = {"username": b.get("username") or "admin", "role": "admin"}
+    return session()
+
+
+@app.get("/api/system/devices")
+def devices():
+    return [{"device": f"eth{i}", "mac": f"52:54:00:12:34:0{i}", "up": i != 1, "addresses": ["192.168.0.77/24"] if i == 2 else []} for i in range(4)]
+
+
+@app.get("/api/config")
+def config():
+    backup = MODE["ha_role"] == "backup"
+    return {"revision": S["rev"], "config": masked(S["cfg"]), "pending": S["pending"], "writable": not backup,
+            "writable_reason": "Este é o firewall reserva. Faça as alterações no principal, argos-a." if backup else ""}
+
+
+@app.post("/api/config/validate")
+async def validate(request: Request):
+    _, errors = parse((await request.json())["config"])
+    return {"ok": not errors, "errors": errors}
+
+
+@app.post("/api/config/apply")
+async def apply(request: Request):
+    b = await request.json()
+    if b["base_revision"] != S["rev"]:
+        return err(409, "Outra pessoa aplicou uma alteração antes de você.", "stale")
+    cfg, errors = parse(b["config"])
+    if errors:
+        return err(422, "A configuração tem erros.", "invalid", errors)
+    S.update(prev=S["cfg"], cfg=cfg, rev=S["rev"] + 1, pending={"revision": S["rev"] + 1, "expires_at": time.time() + MODE["confirm_s"]}, comment=b.get("comment", ""))
+    return {"revision": S["rev"], "confirm_by": S["pending"]["expires_at"]}
+
+
+@app.post("/api/config/confirm")
+def confirm():
+    S["pending"] = None
+    S["revs"].insert(0, {"revision": S["rev"], "ts": time.time(), "user": S["user"]["username"], "comment": S.get("comment", "")})
+    return {}
+
+
+@app.post("/api/config/rollback")
+def rollback():
+    if S["pending"]:
+        S.update(cfg=S["prev"], rev=S["rev"] - 1, pending=None)
+    return {}
+
+
+@app.get("/api/revisions")
+def revisions():
+    return S["revs"]
+
+
+@app.get("/api/revisions/{n}")
+def revision(n: int):
+    c = masked(S["cfg"])
+    if n < S["rev"]:
+        c["dns"]["policies"][0]["blocked_domains"] = c["dns"]["policies"][0]["blocked_domains"][:1]
+    return {"config": c}
+
+
+@app.post("/api/revisions/{n}/restore")
+@app.post("/api/backup/restore")
+def restore(n: int = 0):
+    S.update(prev=S["cfg"], rev=S["rev"] + 1, pending={"revision": S["rev"] + 1, "expires_at": time.time() + MODE["confirm_s"]}, comment="Restauração")
+    return {"revision": S["rev"], "confirm_by": S["pending"]["expires_at"]}
+
+
+@app.get("/api/backup")
+def backup():
+    return Response(S["cfg"].json(indent=1), media_type="application/json", headers={"Content-Disposition": "attachment; filename=argos.json"})
+
+
+def wave(name, t):
+    seed = sum(map(ord, name))
+    return .5 + .28 * math.sin(t / 900 + seed) + .14 * math.sin(t / 130 + seed * 3) + .08 * math.sin(t / 37 + seed * 7)
+
+
+def value(name, label, t):
+    if label == "gw1" and not MODE["gw1"] and t > time.time() - 540:
+        return {"gw_loss_pct": 100, "gw_latency_ms": None}[name]
+    w = wave(name + label, t)
+    if name == "gw_loss_pct":
+        return 20 if label == "gw2" and 1500 < t % 3600 < 1800 else 0
+    if name.startswith("if_"):
+        return w * {"wan1": 8.4e7, "wan2": 2.1e6, "lan": 8.6e7}.get(label, 6e5) * (1 if "rx" in name else .22)
+    return w * {"gw_latency_ms": 18 if label == "gw1" else 44, "cpu_pct": 32, "mem_pct": 60, "disk_pct": 24, "load1": .9, "temp_c": 74, "conntrack": 7200, "dns_qps": 24, "dns_blocked_pct": 30, "fw_drops_ps": 5}.get(name, 1)
+
+
+@app.get("/api/metrics/{name}")
+def metrics(name: str, since: float, until: float, label: str = "", points: int = 120):
+    if MODE["empty"]:
+        return {"points": []}
+    step = (until - since) / points
+    return {"points": [[since + i * step, value(name, label, since + i * step)] for i in range(points + 1)]}
+
+
+def status_doc():
+    t, up, c, role = time.time(), MODE["gw1"], S["cfg"], MODE["ha_role"]
+    gws = {g.id: {"up": g.id != "gw1" or up, "latency_ms": value("gw_latency_ms", g.id, t), "loss_pct": 0 if g.id != "gw1" or up else 100, "since": t - (540 if g.id == "gw1" and not up else 86400 * 6), "active": g.id == ("gw1" if up else "gw2")} for g in c.gateways}
+    return {"node": "a", "name": "argos-a", "uptime_s": t - S["boot"], "time": t, "version": "0.1.0", "ha_role": role if c.ha.enabled else "standalone",
+            "peer": {"reachable": not MODE.get("peer_down"), "revision": S["rev"], "in_sync": not S["pending"] and not MODE.get("peer_down"), "name": "argos-b"} if c.ha.enabled else None, "gateways": gws,
+            "services": {f"argos-{u}": "active" for u in ("unbound", "dnsmasq", "keepalived", "conntrackd", "ulogd")},
+            "interfaces": [{"id": i.id, "device": i.device, "role": i.role, "up": i.id != "wan1" or up, "addresses": i.addresses.get("a", ["198.51.100.77/24"]), "rx_bps": value("if_rx_bps", i.id, t), "tx_bps": value("if_tx_bps", i.id, t)} for i in c.interfaces],
+            "cpu_pct": value("cpu_pct", "", t), "mem_pct": 31.4, "disk_pct": 12.8, "conntrack": {"count": int(value("conntrack", "", t)), "max": 262144},
+            "dns": {"queries_24h": 0 if MODE["empty"] else 184213, "blocked_24h": 0 if MODE["empty"] else 27114, "domains_blocked": 0 if MODE["empty"] else 412873}, "fw": {"drops_24h": 0 if MODE["empty"] else 9312},
+            "warnings": MODE.get("warnings", [])}
+
+
+@app.get("/api/status")
+def status():
+    return status_doc()
+
+
+NAMES = ["portal.example.gov", "mail.example.com", "cdn.example.net", "anuncios.example.org", "apostas.example", "video.example.com", "tj.example.org", "rastreador.example.net"]
+
+
+def dns_row(i, t):
+    r = random.Random(i)
+    n = r.choice(NAMES)
+    b = n in ("anuncios.example.org", "apostas.example", "rastreador.example.net")
+    return {"id": i, "ts": t, "client": f"192.168.0.{r.randint(100, 118)}", "name": n, "qtype": r.choice(["A", "A", "AAAA", "HTTPS"]), "status": "blocked" if b else r.choice(["allowed", "cached"]),
+            "reason": ("Domínio bloqueado na política" if n == "apostas.example" else "Lista: Anúncios e rastreadores") if b else "", "policy": "default", "ms": 0 if b else r.randint(1, 40)}
+
+
+def fw_row(i, t):
+    r = random.Random(i * 7)
+    rule = r.choice(["default", "default", "sem_smb", "sem_smtp"])
+    inb = rule == "default"
+    return {"id": i, "ts": t, "rule": rule, "action": "reject" if rule == "sem_smtp" else "drop", "iface_in": "wan1" if inb else "lan", "iface_out": "" if inb else "wan1", "proto": r.choice(["tcp", "tcp", "udp"]),
+            "src": f"198.51.100.{r.randint(2, 250)}" if inb else f"192.168.0.{r.randint(100, 118)}", "sport": r.randint(1025, 65000), "dst": "203.0.113.2" if inb else f"198.51.100.{r.randint(2, 250)}",
+            "dport": r.choice([22, 23, 445, 3389, 8080]) if inb else (25 if rule == "sem_smtp" else 445), "length": 60}
+
+
+EVENTS = [("info", "ha", "argos-b recebeu a revisão 42"), ("info", "config", "Revisão 42 confirmada por admin"), ("warn", "wan", "Link reserva com 20% de perda"), ("info", "dns", "Listas atualizadas: 412.873 domínios"),
+          ("error", "wan", "Fibra principal fora do ar"), ("info", "wan", "Fibra principal voltou depois de 4 min"), ("info", "dhcp", "impressora-balcao recebeu 192.168.0.40"), ("critical", "ha", "argos-b ficou sem contato por 12 s")]
+
+
+def event_row(i, t):
+    lv, src, m = EVENTS[i % len(EVENTS)]
+    return {"id": i, "ts": t, "level": lv, "source": src, "message": m, "data": None}
+
+
+@app.get("/api/logs/{kind}")
+def logs(kind: str, q: str = "", status: str = "", client: str = "", rule: str = "", before: int = 1000, limit: int = 100):
+    make, gap = {"dns": (dns_row, 7), "fw": (fw_row, 11), "events": (event_row, 1500)}[kind]
+    out, i = [], before - 1
+    while len(out) < limit and i > 700 and not MODE["empty"]:
+        r = make(i, time.time() - (1000 - i) * gap)
+        st = r.get("status") or r.get("action") or r.get("level")
+        if (not status or st == status) and (not q or q.lower() in json.dumps(r, ensure_ascii=False).lower()) and (not rule or r.get("rule") == rule) and (not client or r.get("client", r.get("src")) == client):
+            out.append(r)
+        i -= 1
+    return out
+
+
+@app.get("/api/top/{kind}")
+def top(kind: str, hours: int = 24, limit: int = 6):
+    keys = {"domains": NAMES, "blocked": ["anuncios.example.org", "rastreador.example.net", "apostas.example", "jogos.example.com"], "clients": [f"192.168.0.{n}" for n in (104, 101, 117, 20, 110, 108)],
+            "fw_sources": [f"198.51.100.{n}" for n in (23, 201, 77, 14, 9)], "fw_ports": ["23", "445", "3389", "22", "8080"]}[kind]
+    return [] if MODE["empty"] else [{"key": k, "count": int(21000 / (i + 1.4))} for i, k in enumerate(keys[:limit])]
+
+
+@app.get("/api/rules/counters")
+def counters():
+    t = int(time.time())
+    return {r.id: {"packets": (n + 1) * 913 + t % 977, "bytes": (n + 1) * 1048576 * 7 + t % 977 * 900} for n, r in enumerate(S["cfg"].firewall.rules)}
+
+
+@app.get("/api/dns/services")
+def services():
+    return [dict(zip(("id", "name", "category"), s)) for s in SERVICES]
+
+
+@app.get("/api/dns/lists")
+def lists():
+    return [{"id": b.id, "entries": [98211, 314662][n % 2], "updated": time.time() - 9000, "error": MODE.get("list_error") if n else None} for n, b in enumerate(S["cfg"].dns.blocklists)]
+
+
+@app.post("/api/dns/lists/update")
+def lists_update():
+    return {}
+
+
+@app.get("/api/dns/check")
+def dns_check(domain: str, client: str = ""):
+    p = S["cfg"].dns.policies[0]
+    hit = next((d for d in p.blocked_domains if domain == d or domain.endswith("." + d)), None)
+    if hit:
+        return {"status": "blocked", "reason": f"Bloqueado na política por {hit}", "policy": "default"}
+    return {"status": "blocked", "reason": "Lista: Anúncios e rastreadores", "policy": "default"} if "anuncio" in domain else {"status": "allowed", "reason": "Nenhum bloqueio se aplica", "policy": "default"}
+
+
+@app.get("/api/dhcp/leases")
+def leases():
+    return [] if MODE["empty"] else [{"mac": f"3c:52:82:10:aa:{n:02x}", "address": f"192.168.0.{100 + n}" if n != 1 else "192.168.0.40", "hostname": h, "expires": time.time() + 3600 * n, "static": n == 1} for n, h in enumerate(["balcao-01", "impressora-balcao", "protocolo-02", "", "notas-01"], 0)]
+
+
+@app.post("/api/tools/{tool}")
+async def tool(tool: str, request: Request):
+    b = await request.json()
+    if " " in b["target"]:
+        return err(422, "Informe um IP ou um nome válido.")
+    return {"ok": True, "output": f"PING {b['target']} 56(84) bytes of data.\n64 bytes: icmp_seq=1 ttl=57 time=12.4 ms\n64 bytes: icmp_seq=2 ttl=57 time=11.9 ms\n\n2 packets transmitted, 2 received, 0% packet loss"}
+
+
+@app.get("/api/ha/token")
+def ha_token():
+    return {"token": "7KQ2-M9XD-4TPA", "expires_at": time.time() + 600}
+
+
+@app.post("/api/ha/pair")
+async def pair(request: Request):
+    return {} if (await request.json())["token"].startswith("7KQ2") else err(403, "O código de pareamento não confere ou expirou.")
+
+
+@app.post("/api/ha/role")
+async def ha_role(request: Request):
+    MODE["ha_role"] = "backup" if (await request.json())["action"] == "release" else "master"
+    return {}
+
+
+@app.get("/api/stream")
+async def stream(request: Request):
+    async def gen():
+        i = 1000
+        while not await request.is_disconnected():
+            yield f"event: status\ndata: {json.dumps(status_doc())}\n\n"
+            if not MODE["empty"]:
+                i += 1
+                yield f"event: dns\ndata: {json.dumps(dns_row(i, time.time()))}\n\nevent: fw\ndata: {json.dumps(fw_row(i, time.time()))}\n\n"
+            await asyncio.sleep(2)
+    return StreamingResponse(gen(), media_type="text/event-stream")
+
+
+app.mount("/", StaticFiles(directory=ROOT / "web", html=True))
+
+if __name__ == "__main__":
+    uvicorn.run(app, host="127.0.0.1", port=int(sys.argv[1]) if len(sys.argv) > 1 else 8099, log_level="warning")
