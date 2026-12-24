@@ -45,6 +45,7 @@ Complements ARCHITECTURE.md and wins where they differ. Only the integrator edit
   (its package is not installed): skip whatever refers to it. Use `interface.l3_device`, never `device`, wherever IP is
   involved: a PPPoE link is `ppp_<id>`.
 - `cfg.service_inputs()` lists the ports ARGOS itself must open; the firewall emits exactly those. Modules never open ports.
+  `interfaces is None` means any; an empty list never appears, and the firewall must raise if it sees one.
 - Aliases of kind "country" and "url" match as addresses. The firewall declares the set `alias_<id>` and does
   `include "/etc/argos/rendered/feeds/<id>.nft"` (always present, maybe empty; a file of `add element` lines written by feeds).
   feeds refreshes a live set in one nft transaction, without reloading the table. A failed download keeps the last good copy.
@@ -76,6 +77,10 @@ Complements ARCHITECTURE.md and wins where they differ. Only the integrator edit
   symlink goes back and the version is not tried again. The packet filter stays loaded all the time.
 - In a pair: the BACKUP first; the MASTER only after the peer is healthy on the new version, handing over the role first. Never both.
 - `GET /api/update`, `POST /api/update/check`, `POST /api/update/install`. Settings: cfg.system.update.
+
+- During the update the two nodes run different versions: `/ha/state` carries `version`; while it differs, sync pauses, edits are
+  refused and the panel says "atualização em andamento". That is not a conflict.
+- Store, send and compare documents with `cfg.document()` and `cfg.digest()` (model.py), nowhere another hash.
 
 ## Backup
 - `POST /api/backup {passphrase}` downloads the document, secrets included, encrypted (scrypt + AES-256-GCM, python3-cryptography);

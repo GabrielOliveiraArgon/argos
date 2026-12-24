@@ -109,3 +109,57 @@ def test_every_secret_is_marked():
                 walk(f.type_)
     walk(Config)
     assert len(seen) > 30
+
+
+EVERY = dict(
+    packages=["wireguard", "openvpn", "ipsec", "portal", "haproxy", "mdns", "snmp", "acme", "upnp", "igmp", "frr", "radius"],
+    dns=dict(serve_dot=True, serve_doh=True),
+    vpn=dict(wireguard=[dict(id="casa", private_key=K, address="10.99.0.1/24")],
+             ipsec=[dict(id="filial", interface="wan1", remote="1.2.3.4", psk="x" * 20, local_networks=["10.0.0.0/24"], remote_networks=["10.1.0.0/24"])]),
+    portal=dict(interfaces=["lan"]),
+    services=dict(acme_domain="a.example", mdns_interfaces=["lan"], snmp_community="c", snmp_clients=["10.0.0.9"],
+                  load_balancers=[dict(id="b", interface="wan1", port=443, servers=[dict(address="10.0.0.5", port=443)])]),
+    routing=dict(upnp=dict(interfaces=["lan"]), igmp=dict(upstream="wan1", downstream=["lan"]),
+                 frr=dict(ospf_interfaces=["lan"], bgp_as=1, bgp_neighbors=[dict(id="n", address="10.0.0.7", remote_as=2)]),
+                 radius=dict(clients=[dict(id="ap", network="10.0.0.8", secret="s" * 12)])))
+
+
+@pytest.mark.parametrize("off", [{"lan"}, {"wan1"}, {"lan", "wan1"}])
+def test_a_disabled_interface_never_turns_into_any(off):
+    ifs = [dict(id="lan", device="lan0", role="lan"), dict(id="wan1", device="wan0", role="wan")]
+    everything = full(interfaces=ifs, **EVERY)
+    assert {i for x in everything.service_inputs() for i in x.interfaces or []} == {"lan", "wan1", "vpn_casa", "vpn_filial"}
+    for x in full(interfaces=[dict(i, enabled=i["id"] not in off) for i in ifs], **EVERY).service_inputs():
+        if x.interfaces is None:
+            assert x.port == 179 and x.sources            # BGP, only from the neighbor
+        else:
+            assert x.interfaces and not off & set(x.interfaces)
+
+
+WG = dict(private_key=K, address="10.99.0.1/24")
+SRV = [dict(address="10.0.0.5", port=1)]
+
+
+@pytest.mark.parametrize("bad", [
+    dict(vpn=dict(wireguard=[dict(WG, id="x"), dict(WG, id="y", address="10.98.0.1/24")])),             # same port
+    dict(vpn=dict(wireguard=[dict(WG, id="x"), dict(WG, id="y", port=51821)])),                         # same network
+    dict(vpn=dict(wireguard=[dict(WG, id="x", port=500)])),
+    dict(services=dict(load_balancers=[dict(id="b", interface="wan1", port=8443, servers=SRV)])),       # the panel
+    dict(services=dict(load_balancers=[dict(id=i, interface="wan1", port=443, servers=SRV) for i in "bc"])),
+    dict(interfaces=[dict(id="lan", device="br0", role="lan", kind="bridge", members=["w0"]), dict(id="wan1", device="w0", role="wan")]),
+    dict(interfaces=[dict(id="lan", device="wg_casa", role="lan")]),
+    dict(qos=dict(classes=[dict(id="a", min_pct=80, max_pct=10)])),
+])
+def test_clashes_are_refused(bad):
+    with pytest.raises(ValueError):
+        full(**{"firewall": {}, **bad})
+
+
+def test_two_tunnels_are_fine_when_apart():
+    full(vpn=dict(wireguard=[dict(WG, id="casa"), dict(WG, id="y", port=51821, address="10.98.0.1/24")]))
+
+
+def test_digest_survives_new_fields():
+    c = full()
+    assert "services" not in c.document() and Config(**c.document()) == c
+    assert Config(**c.document()).digest() == c.digest() != full(packages=[]).digest()

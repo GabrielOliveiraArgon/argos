@@ -23,6 +23,7 @@ LAB = pathlib.Path(os.environ.get("ARGOS_LAB_DIR") or sys.exit("set ARGOS_LAB_DI
 CLOUD = LAB / "debian-12-genericcloud-amd64.qcow2"
 BASE = LAB / "argos-base-v2.vdi"
 KEY = LAB / "id_lab"
+VM_MB = int(os.environ.get("ARGOS_LAB_MEM", 512))
 PACKAGES = ("nftables unbound dns-root-data keepalived conntrackd conntrack dnsmasq-base "
             "python3-fastapi python3-uvicorn python3-pydantic python3-httpx python3-pytest "
             "iproute2 iputils-ping iputils-arping curl ca-certificates openssl git tcpdump "
@@ -194,7 +195,7 @@ def up(name, *vms):
     lab_index(name)
     lock = open(LAB / "up.lock", "w")
     fcntl.flock(lock, fcntl.LOCK_EX)                 # one lab starts at a time
-    need = 1200 + 350 * sum(not running(vmname(name, v)) for v in vms)
+    need = 1200 + max(350, VM_MB - 150) * sum(not running(vmname(name, v)) for v in vms)
     if free_mb() < need:
         sys.exit(f"only {free_mb()} MB of memory available, {need} needed: wait for another lab to go down")
     for vm in vms:
@@ -222,7 +223,7 @@ def up(name, *vms):
             seed(d / "seed.iso", vm, {"version": 2, "ethernets": eth})
             child = d / "disk.vdi"
             vbox("createmedium", "disk", "--filename", child, "--diffparent", BASE, "--format", "VDI", stderr=subprocess.DEVNULL)
-            create(n, d, child, nics, mem=int(os.environ.get("ARGOS_LAB_MEM", 512)))
+            create(n, d, child, nics, mem=VM_MB)
         vbox("startvm", n, "--type", "headless")
     for vm in vms:
         wait_ssh(port(name, vm))
