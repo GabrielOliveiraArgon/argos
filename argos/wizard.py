@@ -204,8 +204,10 @@ def build(answers: Dict[str, Any]) -> Config:
     for x in exempt:
         if ipaddress.IPv4Address(x) not in lan_ip.network:
             _fail("filter.exempt", f"{x} está fora da rede interna {lan_ip.network}.")
-    lists = [{**{k: x[k] for k in ("id", "name", "url")}, "beats_allowed": x["id"] in ("phishing", "ameacas")} for x in json.loads((DATA / "blocklists.json").read_text())
-             if x["id"] in profile["block"]["blocklists"]]
+    on = profile["block"]["blocklists"]       # the suggested ones are created switched off
+    lists = [{**{k: x[k] for k in ("id", "name", "url")}, "beats_allowed": x["id"] in ("phishing", "ameacas"),
+              "enabled": x["id"] in on} for x in json.loads((DATA / "blocklists.json").read_text())
+             if x["id"] in on + profile["block"]["suggested"]["blocklists"]]
     state = str(a.get("state") or "").strip().upper()
     # strict_only groups are broad, such as amazonaws.com: open to all only where everything else is closed
     allowed = [d for g in profile["allow"] if (mode == "deny" or not g["strict_only"]) and (g["default"] or state in g.get("states", []))
@@ -223,7 +225,7 @@ def build(answers: Dict[str, Any]) -> Config:
         "dns": {
             **profile["block"]["dns"],
             "blocklists": lists,
-            "policies": [{"id": "default", "name": "Todos", "blocklists": [x["id"] for x in lists],
+            "policies": [{"id": "default", "name": "Todos", "blocklists": on,
                           "default_action": mode, "allowed_domains": allowed},
                          *([{"id": "isentos", "name": "Sem filtro", "clients": exempt, "filtering": False}] if exempt else [])],
         },

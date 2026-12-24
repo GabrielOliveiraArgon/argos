@@ -61,7 +61,9 @@ def test_notary_profile():
     assert not {"org.br", "amazonaws.com", "arpensp.org.br"} & set(p.allowed_domains)
     strict = build(FULL).dns
     assert strict.policies[0].default_action == "deny" and {"gov.br", "org.br"} <= set(strict.policies[0].allowed_domains)
-    assert {x.id: x.beats_allowed for x in strict.blocklists} == {"anuncios": False, "phishing": True}
+    assert {x.id: (x.enabled, x.beats_allowed) for x in strict.blocklists} == {
+        "anuncios": (True, False), "phishing": (True, True), "adulto": (False, False), "ameacas": (False, True)}
+    assert strict.policies[0].blocklists == ["anuncios", "phishing"]
     assert "arpensp.org.br" in policy("sp").allowed_domains and "arpensp.org.br" not in policy("MG").allowed_domains
 
 
@@ -152,4 +154,4 @@ def test_terminal_second_firewall(monkeypatch):
     typed(monkeypatch, "eth3", "", "", "abc")
     assert setup_cli.ask_second(PORTS) == {
         "node": "b", "sync": {"device": "eth3", "address": "172.31.255.2/30"},
-        "join": {"address": "172.31.255.1", "token": "abc"}}
+        "pair": {"address": "172.31.255.1", "token": "abc"}}

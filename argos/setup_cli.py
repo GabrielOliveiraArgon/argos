@@ -22,6 +22,7 @@ from .model import Config, User
 
 SYS_NET = pathlib.Path("/sys/class/net")
 MIN_PASSWORD = 10
+SYNC_B = "172.31.255.2/30"           # the second firewall, unless told otherwise
 USERNAME = r"[a-z][a-z0-9._-]{0,31}"
 
 
@@ -236,11 +237,11 @@ def ask_second(devs: List[Dict[str, Any]]) -> Dict[str, Any]:
     print("\nNo firewall 1, abra Alta disponibilidade e gere o código de pareamento.")
     show_ports(devs)
     dev = pick_port("SYNC", devs, [], None, False)
-    addr = ask("IP deste firewall na placa SYNC", "172.31.255.2/30", _iface)
+    addr = ask("IP deste firewall na placa SYNC", SYNC_B, _iface)
     same = lambda v: _addr(v) in _iface(addr).network or _raise(f"Precisa estar na rede {_iface(addr).network}.")
     peer = ask("IP do firewall 1 na placa SYNC", next_hosts(_iface(addr), 3)[0].partition("/")[0] or None, same)
     return {"node": "b", "sync": {"device": dev, "address": addr},
-            "join": {"address": peer, "token": ask("Código de pareamento")}}
+            "pair": {"address": peer, "token": ask("Código de pareamento")}}
 
 
 def summary(c: Config) -> None:
@@ -286,11 +287,11 @@ def install_first(answers: Dict[str, Any], admin: User, engine) -> None:
 def install_second(answers: Dict[str, Any], engine) -> None:
     """Bring the SYNC port up by hand, just enough to fetch everything from the first firewall."""
     from . import sync
-    link, join = answers["sync"], answers["join"]
+    link, pair = answers["sync"], answers["pair"]
     subprocess.run(["ip", "link", "set", "dev", link["device"], "up"], check=True)
-    subprocess.run(["ip", "addr", "replace", str(_iface(link["address"])), "dev", link["device"]], check=True)
+    subprocess.run(["ip", "addr", "replace", str(_iface(link.get("address") or SYNC_B)), "dev", link["device"]], check=True)
     try:
-        revision, cfg, node = sync.join(str(_addr(join["address"])), join["token"])
+        revision, cfg, node = sync.join(str(_addr(pair["address"])), pair["token"])
     except sync.SyncError as e:
         raise RuntimeError(str(e))
     ours = {d["device"] for d in devices()}
@@ -327,7 +328,7 @@ def main(argv: List[str]) -> int:
     try:
         if opts.answers:
             answers = json.loads(pathlib.Path(opts.answers).read_text())
-            if answers.get("join"):
+            if answers.get("pair"):
                 install_second(answers, engine)
             else:
                 who = answers.pop("admin", None) or {}
