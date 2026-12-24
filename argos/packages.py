@@ -5,6 +5,7 @@ second firewall, a restored backup or a new version with other needs all catch u
 `units` in the catalog are Debian's own: masked before apt runs, because ARGOS starts those programs itself.
 `backports` names what has to come from there, its dependencies included when stable is too old for them. Each one is asked for by name and
 release: `apt-get -t` would also move other libraries of the system to that origin.
+`at_least` is the lowest major version that serves: an older one, put there by hand, counts as missing.
 `unavailable` says why a package may not be installed on this Debian. One that is already here counts as missing.
 """
 import asyncio
@@ -42,9 +43,9 @@ KEEP_JOBS = 20
 
 # ---------- this machine ----------
 @functools.lru_cache(maxsize=1)
-def _installed(_stamp: Tuple[int, int]) -> frozenset:
-    r = subprocess.run(["dpkg-query", "-W", "-f=${db:Status-Status} ${Package}\n"], capture_output=True, text=True, timeout=30)
-    return frozenset(l.split()[1] for l in r.stdout.splitlines() if l.startswith("installed "))
+def _installed(_stamp: Tuple[int, int]) -> Dict[str, str]:
+    r = subprocess.run(["dpkg-query", "-W", "-f=${db:Status-Status} ${Package} ${Version}\n"], capture_output=True, text=True, timeout=30)
+    return dict(l.split()[1:] for l in r.stdout.splitlines() if l.startswith("installed "))
 
 
 def missing(id_: str) -> List[str]:
@@ -56,7 +57,8 @@ def missing(id_: str) -> List[str]:
     except FileNotFoundError:                        # not Debian: a test machine
         return list(debs)
     have = _installed((s.st_mtime_ns, s.st_size))
-    return [d for d in debs if d not in have]
+    least = CATALOG[id_].get("at_least", {})
+    return [d for d in debs if d not in have or d in least and int(re.match(r"(?:\d+:)?(\d+)", have[d])[1]) < least[d]]
 
 
 def ready(id_: str) -> bool:

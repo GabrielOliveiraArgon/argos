@@ -79,7 +79,7 @@ def finished(c, r):
 def test_catalog_matches_the_model():
     assert list(pk.CATALOG) == list(get_args(PackageId))
     for p in pk.CATALOG.values():
-        assert set(p) - {"backports", "unavailable"} == {"id", "name", "description", "debs", "units", "memory_mb"}
+        assert set(p) - {"backports", "at_least", "unavailable"} == {"id", "name", "description", "debs", "units", "memory_mb"}
         assert not any(u.startswith("argos") for u in p["units"])
 
 
@@ -152,13 +152,23 @@ def test_nothing_happens_while_a_change_waits(s):
 
 
 def test_ready_reads_dpkg(monkeypatch, tmp_path):
-    out = "installed snmpd\nconfig-files haproxy\nnot-installed lldpd\n"
+    out = "installed snmpd 5.9.4-2\nconfig-files haproxy 3.0.1-1\nnot-installed lldpd \n"
     monkeypatch.setattr(pk, "DPKG", tmp_path / "status")
     assert not pk.ready("snmp") and pk.ready("portal")                   # no dpkg here at all
     pk.DPKG.write_text("1")
     monkeypatch.setattr(pk.subprocess, "run", lambda *a, **k: SimpleNamespace(stdout=out))
     pk._installed.cache_clear()
     assert pk.ready("snmp") and not pk.ready("haproxy") and not pk.ready("lldp")
+    pk._installed.cache_clear()
+
+
+@pytest.mark.parametrize("version, ok", [("1:7.0.10-1+deb13u4", False), ("1:8.0.8-1~bpo13+2", True), ("1:10.0.0-1", True), ("8.0.1", True)])
+def test_an_old_suricata_counts_as_missing(monkeypatch, tmp_path, version, ok):
+    monkeypatch.setattr(pk, "DPKG", tmp_path / "status")
+    pk.DPKG.write_text("1")
+    monkeypatch.setattr(pk.subprocess, "run", lambda *a, **k: SimpleNamespace(stdout=f"installed suricata {version}\n"))
+    pk._installed.cache_clear()
+    assert pk.ready("ids") == ok
     pk._installed.cache_clear()
 
 
