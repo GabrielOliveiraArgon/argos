@@ -278,6 +278,17 @@ is "a refreshed list blocks without a reload" "FAILED*" "$(client 203.0.113.10 8
 is "loads with the feed file" "applied in*" "$(apply "$FED")"
 is "and still blocks" "FAILED*" "$(client 203.0.113.10 80)"
 on fw1 "rm -r /etc/argos/rendered/feeds"
+NOT='{"aliases":[{"id":"feed","kind":"url","values":["https://example.com/list.txt"]}],"rules":[{"id":"fed","action":"drop","destination":{"address_aliases":["feed"],"invert":true}}]}'
+is "all but the list: loads without the feed file" "applied in*" "$(apply "$NOT")"
+is "and cuts nothing while there is no list" "10.10.1.2 on 80" "$(client 203.0.113.10 80)"
+on fw1 "mkdir -p /etc/argos/rendered/feeds; printf 'add element inet argos alias_feed { 198.18.0.0/15 }\nadd element inet argos ready_feed { ipv4, ipv6 }\n' >/etc/argos/rendered/feeds/feed.nft; nft -f /etc/argos/rendered/feeds/feed.nft"
+is "the list arrives: the rest is blocked without a reload" "FAILED*" "$(client 203.0.113.10 80)"
+on fw1 "nft flush table inet argos; nft delete table inet argos"
+is "loads again as after a restart" "applied in*" "$(apply "$NOT")"
+is "and blocks at once" "FAILED*" "$(client 203.0.113.10 80)"
+on fw1 "nft add element inet argos alias_feed '{ 203.0.113.0/24 }'"
+is "what is on the list passes" "10.10.1.2 on 80" "$(client 203.0.113.10 80)"
+on fw1 "rm -r /etc/argos/rendered/feeds"
 
 echo "# thin links, bandwidth class, service ports"
 is "loads" "applied in*" "$(apply '{"links":[{"id":"thin","device":"wan0.7","role":"wan","mode":"pppoe","pppoe_user":"u","pppoe_password":"p"}],

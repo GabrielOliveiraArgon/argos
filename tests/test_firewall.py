@@ -293,15 +293,15 @@ def test_apply_loads_only_what_changed(monkeypatch, tmp_path):
     monkeypatch.setattr(firewall, "FORWARDING", [switch])
     nft = Nft()
     monkeypatch.setattr(firewall, "_nft", nft)
-    module.apply(None, "a", [])
+    module.apply(Config.parse_obj(BASE), "a", [])
     assert ("-f", PATH) not in nft.calls and switch.read_text() == "1"
-    module.apply(None, "a", [PATH])
+    module.apply(Config.parse_obj(BASE), "a", [PATH])
     assert ("-f", PATH) in nft.calls
     # Rules refused: routing stays off.
     switch.write_text("0")
     monkeypatch.setattr(firewall, "_nft", Nft(fail=("-f",)))
     with pytest.raises(RuntimeError, match="boom"):
-        module.apply(None, "a", [PATH])
+        module.apply(Config.parse_obj(BASE), "a", [PATH])
     assert switch.read_text() == "0"
 
 
@@ -318,8 +318,8 @@ def test_unload_stops_routing_before_removing_the_rules(monkeypatch, tmp_path):
             return super().__call__(*args)
     monkeypatch.setattr(firewall, "_nft", Watch())
     m = firewall.FirewallModule()
-    m.apply(None, "a", [PATH])
-    m.apply(None, "a", [PATH])
+    m.apply(Config.parse_obj(BASE), "a", [PATH])
+    m.apply(Config.parse_obj(BASE), "a", [PATH])
     assert was_off.read_text() == "1"
     m.unload()
     assert seen == ["0\n"] and was_on.read_text() == "1\n"
@@ -346,6 +346,28 @@ def test_fed_aliases():
     assert "set alias6_br { type ipv6_addr; flags interval; auto-merge; }" in c["text"]
     assert c["text"].rstrip().endswith('include "/etc/argos/rendered/feeds/br.nf[t]"')
     assert ["@alias_br" in x or "@alias6_br" in x for x in lines(c["forward"], "r_x")] == [True, True]
+
+
+def test_inverted_fed_alias_waits_for_its_list(monkeypatch, tmp_path):
+    fw = {"aliases": [{"id": "br", "kind": "country", "values": ["BR"], "description": "Brasil"}, {"id": "off", "kind": "address", "enabled": False}],
+          "rules": [rule(action=a, id=a, source={"address_aliases": ["br"], "invert": True}) for a in ("drop", "allow")]
+          + [rule(id="gone", source={"address_aliases": ["off"], "invert": True})]}
+    c = chains(fw)
+    assert "set ready_br { type nf_proto; }" in c["text"] and not lines(c["forward"], "r_gone")
+    for action in ("drop", "allow"):
+        got = lines(c["forward"], f"counter name r_{action} ")
+        assert len(got) == 2 and all("meta nfproto @ready_br ip" in x for x in got)
+    # A plain use needs no marker: an empty list matches nothing.
+    assert not lines(chains({**fw, "rules": [rule(source={"address_aliases": ["br"]})]})["forward"], "@ready_br")
+
+    out = [""]
+    monkeypatch.setattr(firewall, "_nft", lambda *a: subprocess.CompletedProcess(a, 0, out[0], ""))
+    monkeypatch.setattr(firewall, "FORWARDING", [])
+    m = firewall.FirewallModule()
+    m.apply(Config.parse_obj({**BASE, "firewall": fw}), "a", [])
+    assert [w for w in m.status()["warnings"] if "todos menos Brasil" in w]
+    out[0] = "elements = { ipv4, ipv6 }"
+    assert not [w for w in m.status()["warnings"] if "todos menos" in w]
 
 
 def test_service_inputs(monkeypatch):

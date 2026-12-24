@@ -137,7 +137,12 @@ class _Ruleset:
                   if a in self.aliases and self._filled(self.aliases[a], version)]
         key = f"{FAMILIES[version][1]} {side}addr"
         if ep.invert:
-            return [" ".join(f"{key} != {t}" for t in terms)]
+            # "Everything but this list" is everything while the list is missing. The feeds module fills ready_<id>
+            # together with the list, so the rule starts to count in that moment, without a reload.
+            if any(a not in self.aliases for a in ep.address_aliases):
+                return []
+            ready = [f"meta nfproto @ready_{a}" for a in ep.address_aliases if self.aliases[a].kind in FED]
+            return [" ".join(ready + [f"{key} != {t}" for t in terms])]
         return [f"{key} {t}" for t in terms]
 
     def _portmatch(self, ep: Endpoint, side: str) -> List[str]:
@@ -493,6 +498,8 @@ class _Ruleset:
                     out.append(f"set {name} {{ type {type_}; flags interval; elements = {_set(items)}; }}")
                 elif a.kind in FED:
                     out.append(f"set {name} {{ type {type_}; flags interval; auto-merge; }}")
+            if a.kind in FED:
+                out.append(f"set ready_{a.id} {{ type nf_proto; }}")
         return out
 
     def text(self) -> str:
@@ -536,6 +543,7 @@ class FirewallModule:
 
     def __init__(self):
         self.before: Dict[Path, str] = {}               # forwarding switches as found, for unload()
+        self.inverted: Dict[str, str] = {}              # fed aliases that rules use inverted: id -> name shown
 
     def render(self, cfg: Config, node: str) -> List[File]:
         return [File(PATH, _Ruleset(cfg, node).text())]
@@ -547,6 +555,8 @@ class FirewallModule:
         return [f"Regras de firewall recusadas pelo nftables: {r.stderr.strip()[:500]}"] if r.returncode else []
 
     def apply(self, cfg: Config, node: str, changed: List[str]) -> None:
+        used = {a for r in cfg.firewall.rules if r.enabled for e in (r.source, r.destination) if e.invert for a in e.address_aliases}
+        self.inverted = {a.id: a.description or a.id for a in cfg.firewall.aliases if a.enabled and a.kind in FED and a.id in used}
         # Loading again would zero the counters, so skip it when nothing changed.
         if PATH in changed or _nft("list", "table", "inet", "argos").returncode:
             r = _nft("-f", PATH)
@@ -584,6 +594,9 @@ class FirewallModule:
         warnings = [] if loaded else ["As regras de firewall não estão carregadas."]
         if not _doh():
             warnings.append("A lista de servidores de DNS criptografado não foi encontrada: o DNS por HTTPS não está sendo bloqueado.")
+        for i, name in list(self.inverted.items()) if loaded else []:
+            if "elements" not in _nft("list", "set", "inet", "argos", f"ready_{i}").stdout:
+                warnings.append(f"As regras do tipo \"todos menos {name}\" ainda não valem: a lista não foi baixada.")
         return {"loaded": loaded, "warnings": warnings}
 
 
