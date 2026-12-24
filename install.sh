@@ -18,8 +18,8 @@ TMPFILES=/etc/tmpfiles.d/argos.conf
 RESOLV_OLD=/etc/resolv.conf.before-argos
 APPARMOR=/etc/apparmor.d/local/usr.sbin.unbound
 PACKAGES="nftables unbound dns-root-data keepalived conntrackd conntrack dnsmasq-base ulogd2 ulogd2-json
-python3-fastapi python3-uvicorn python3-pydantic python3-httpx iproute2 iputils-ping iputils-arping
-traceroute dnsutils ethtool curl ca-certificates openssl"
+python3-fastapi python3-uvicorn python3-pydantic python3-httpx python3-cryptography python3-ldap3 iproute2 iputils-ping iputils-arping
+traceroute bind9-dnsutils tcpdump ethtool curl ca-certificates openssl"
 # ARGOS runs these programs with its own units. Debian's nftables.service flushes every rule when it stops.
 DISTRO_UNITS="nftables unbound unbound-resolvconf keepalived conntrackd ulogd2"
 

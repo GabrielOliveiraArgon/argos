@@ -1,3 +1,4 @@
-/etc/argos/rendered/** r,
-/var/lib/argos/** r,
-/run/argos/** rw,
+/etc/argos/rendered/unbound.conf r,
+/etc/argos/tls.* r,
+/var/lib/argos/lists/ r,
+/var/lib/argos/lists/* r,

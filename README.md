@@ -1,0 +1,75 @@
+# ARGOS
+
+Firewall, filtro de sites e alta disponibilidade para Debian 12, com painel web.
+
+## Instalar
+
+Em um Debian 12 sem ambiente gráfico, com pelo menos duas placas de rede:
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/GabrielOliveiraArgon/argos/main/install.sh | sudo bash
+```
+
+O instalador baixa tudo, faz algumas perguntas e coloca o firewall no ar. Enter aceita o valor
+sugerido. Ele pergunta:
+
+- se esta máquina é o firewall 1 ou vai se juntar a outro que já funciona;
+- o nome do cartório;
+- qual placa é WAN1, WAN2, LAN e SYNC (digite `p1` para a luz da placa 1 piscar);
+- se cada link de internet tem IP automático ou fixo;
+- o IP que os computadores usam como gateway;
+- se vai existir um segundo firewall e os IPs próprios de cada um;
+- se o ARGOS distribui IP (DHCP) e a faixa;
+- o usuário e a senha do painel.
+
+Nada é aplicado antes da confirmação no resumo. No fim aparece o endereço do painel, por exemplo
+`https://192.168.0.1:8443`.
+
+Instale pelo console da máquina. Depois da instalação, painel e SSH só respondem pela LAN e pela SYNC:
+uma conexão SSH feita pela internet cai.
+
+## Segundo firewall
+
+1. No painel do firewall 1, abra **Alta disponibilidade** e gere o código de pareamento.
+2. Rode a mesma linha na segunda máquina e responda `2` na primeira pergunta.
+3. Informe a placa SYNC, os IPs e o código. O resto vem do firewall 1.
+
+Use os mesmos passos para trocar um firewall que queimou: o código sai do que ficou no ar.
+As placas precisam ter os mesmos nomes nas duas máquinas.
+
+## Atualizar
+
+Rode a mesma linha de novo. A configuração e os registros não são alterados. Se a versão nova não
+responder, a anterior volta sozinha.
+
+## Remover
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/GabrielOliveiraArgon/argos/main/install.sh | sudo bash -s -- --uninstall
+```
+
+A configuração fica em `/etc/argos`. Para apagar tudo, acrescente `--purge`. Sem o ARGOS a máquina fica
+sem firewall.
+
+## Instalar sem perguntas
+
+```bash
+sudo bash install.sh --answers respostas.json
+```
+
+O formato das respostas está em [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md). Para criar o usuário,
+acrescente `"admin": {"username": "admin", "password": "..."}`; sem senha, o instalador cria uma e
+mostra na tela. Apague o arquivo depois. Para instalar de uma pasta ou de um `.tar.gz`, use
+`--source CAMINHO`.
+
+## Se algo der errado
+
+| Sintoma | O que fazer |
+| --- | --- |
+| Painel não abre | `systemctl status argos` e `journalctl -u argos` |
+| Uma mudança travou o acesso | Espere 60 segundos: sem confirmação, ela é desfeita |
+| Voltar à configuração anterior | `sudo argos rollback` |
+| Esqueci a senha | `sudo argos passwd USUARIO` |
+
+As regras continuam valendo mesmo com o serviço parado e entram antes da rede quando a máquina liga.
+Se o arquivo de regras estiver corrompido, o ARGOS bloqueia tudo.

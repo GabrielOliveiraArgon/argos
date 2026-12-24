@@ -269,13 +269,16 @@ def install_second(answers: Dict[str, Any], engine) -> None:
     link, join = answers["sync"], answers["join"]
     subprocess.run(["ip", "link", "set", "dev", link["device"], "up"], check=True)
     subprocess.run(["ip", "addr", "replace", str(_iface(link["address"])), "dev", link["device"]], check=True)
-    engine.set_node("b")
-    revision, cfg = sync.join(str(_addr(join["address"])), join["token"])
+    try:
+        revision, cfg, node = sync.join(str(_addr(join["address"])), join["token"])
+    except sync.SyncError as e:
+        raise RuntimeError(str(e))
     ours = {d["device"] for d in devices()}
     absent = [i.device for i in cfg.interfaces if i.enabled and not i.vlan_parent and i.device not in ours]
     if absent:
         raise RuntimeError(f"O firewall 1 usa as placas {', '.join(absent)}, que não existem aqui. "
                            "As placas precisam ter os mesmos nomes nos dois firewalls.")
+    engine.set_node(node)                # "a" when this machine replaces a dead first firewall
     _apply(engine, cfg, "Entrada no par", revision)
 
 
@@ -332,7 +335,7 @@ def interactive(engine) -> None:
     devs = devices()
     if len(devs) < 2:
         raise RuntimeError("O firewall precisa de pelo menos duas placas de rede (internet e rede interna).")
-    if ask("Este é o firewall 1 (principal) ou o 2 (reserva)?", "1", lambda v: v in ("1", "2") or _raise("Digite 1 ou 2.")) == "2":
+    if ask("Este é o firewall 1 (novo) ou vai se juntar a outro que já funciona (2)?", "1", lambda v: v in ("1", "2") or _raise("Digite 1 ou 2.")) == "2":
         install_second(ask_second(devs), engine)
         return
     site = None

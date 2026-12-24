@@ -104,6 +104,19 @@ check "regras entram antes da rede" fw "a=\$(systemctl show -P ActiveEnterTimest
 check "painel volta" client "for i in \$(seq 40); do $panel && exit 0; sleep 1; done; exit 1"
 check "nenhum serviço do ARGOS com falha" fw "systemctl --failed --no-legend; ! systemctl --failed --no-legend | grep -q argos"
 
+# second firewall: joins with a code made by the first one
+lab up "$LABNAME" fw2 && lab push "$LABNAME" fw2 "$TMP/push/" /root/push/
+code=$(client "curl -ksf -c /tmp/jar -o /dev/null -H 'X-Argos: 1' -H 'Content-Type: application/json' -d '{\"username\":\"admin\",\"password\":\"$PASSWORD\"}' https://192.168.50.1:8443/api/login
+    curl -ksf -b /tmp/jar https://192.168.50.1:8443/api/ha/token" | python3 -c 'import json, sys; d = json.load(sys.stdin); print(d.get("token") or d["code"])')
+B="2|sync0|172.31.0.2/30||$code"
+lab ssh "$LABNAME" fw2 "systemd-run -q sh -c $(printf %q "python3 /root/push/drive.py '$B' 'cat /root/push/install.sh | bash -s -- --source /root/push/argos.tar.gz' >/root/inst.log 2>&1; echo \$? >/root/inst.rc")"
+fw2() { client "$SSH root@192.168.50.3 $(printf %q "$1")"; }
+check "segundo firewall entra com o código" fw2 "for i in \$(seq 60); do test -e /root/inst.rc && break; sleep 1; done; cat /root/inst.log; exit \$(cat /root/inst.rc)"
+doc="python3 -c 'import json, hashlib; d = json.load(open(\"/etc/argos/config.json\")); print(d[\"revision\"], hashlib.sha256(json.dumps(d[\"config\"], sort_keys=True).encode()).hexdigest())'"
+check "mesma configuração nos dois" test "$(fw "$doc")" = "$(fw2 "$doc")"
+check "segundo firewall com regras e sem o IP virtual" fw2 "grep '\"b\"' /etc/argos/node.json && $rules | grep -q 'hook forward' && ! ip -4 addr show lan0 | grep '192.168.50.1/'"
+lab kill "$LABNAME" fw2
+
 fw "systemctl disable argos" >/dev/null 2>&1
 check "reinicia sem o daemon" reboot_fw
 check "sem o daemon, regras e roteamento continuam" fw "$rules | grep -q 'hook forward' && ! systemctl is-active -q argos && test \$(cat /proc/sys/net/ipv4/ip_forward) = 1"
