@@ -18,7 +18,7 @@ from pydantic import BaseModel, Extra, Field, root_validator, validator
 NodeId = Literal["a", "b"]
 # Optional parts, installed from the panel (argos/data/packages.json). Everything else is always there.
 PackageId = Literal["wireguard", "openvpn", "ipsec", "ids", "qos", "portal", "haproxy", "mdns", "snmp", "acme",
-                    "lldp", "ups", "upnp", "igmp", "frr", "radius"]
+                    "lldp", "ups", "upnp", "igmp", "frr", "radius", "nrpe", "node_exporter"]
 VPN_ID = r"^[a-z0-9]{1,10}\Z"                     # becomes a device name
 KEY32 = r"^[A-Za-z0-9+/]{43}=\Z"                  # WireGuard keys
 PEM = r"^(-----BEGIN [A-Z0-9 ]+-----\n[A-Za-z0-9+/=\n]+-----END [A-Z0-9 ]+-----\n?)+\Z"
@@ -324,6 +324,7 @@ class Firewall(M):
 class Blocklist(Item):
     url: str = Field(..., max_length=500, regex=URL)
     name: str = Field(..., max_length=80)           # free text: never emit
+    beats_allowed: bool = False                      # scam and malware lists: block even what a group allows
     _name = validator("name", allow_reuse=True)(one_line)
 
 
@@ -353,12 +354,15 @@ class DnsPolicy(Item):
     filtering: bool = True
     blocklists: List[str] = []                       # Blocklist ids
     blocked_domains: List[str] = Field([], max_items=50000)   # a domain covers its subdomains
-    allowed_domains: List[str] = Field([], max_items=50000)   # beats every block
+    allowed_domains: List[str] = Field([], max_items=50000)   # beats every block but the danger ones
+    default_action: Literal["allow", "deny"] = "allow"        # deny: only allowed_domains open (restricted mode)
+    only_resolved: bool = True                       # with deny: refuse internet addresses the DNS did not give out
+    allowed_addresses: List[str] = Field([], max_items=5000)  # with only_resolved: services reached without a name
     blocked_services: List[str] = []                 # ids from argos/data/services.json
     safe_search: bool = False
     schedule: Optional[Schedule] = None              # filter only in this period; None: always
 
-    @validator("clients", each_item=True)
+    @validator("clients", "allowed_addresses", each_item=True)
     def _c(cls, v):
         return norm_net(v)
 
@@ -392,10 +396,15 @@ class Dns(M):
     force_dns: bool = True                           # redirect LAN port 53 to ARGOS
     block_encrypted_dns: bool = True                 # drop DoT and known DoH resolvers from the LAN
     blocklists: List[Blocklist] = []
+    danger_domains: List[str] = Field([], max_items=50000)    # beats allowed_domains in every group that filters
     policies: List[DnsPolicy] = [DnsPolicy(id="default", name="Todos")]
     records: List[DnsRecord] = []
     log_queries: bool = True
     list_update_hours: int = Field(24, ge=1, le=720)
+
+    @validator("danger_domains", each_item=True)
+    def _dd(cls, v):
+        return norm_domain(v[2:] if v.startswith("*.") else v)
 
     @validator("extra_clients", each_item=True)
     def _x(cls, v):
@@ -530,6 +539,27 @@ class OvpnServer(Item):                              # device ov_<id>
         return norm_host(v) if v else None
 
 
+class OvpnLink(Item):                                # device oc_<id>: this firewall calls a server, such as a monitoring one
+    id: str = Field(..., regex=VPN_ID)
+    server: str
+    port: int = Field(1194, ge=1, le=65535)
+    protocol: Literal["udp", "tcp"] = "udp"
+    gateway: Optional[str] = None                    # None: whichever is active
+    ca_cert: str = Field(..., max_length=20000, regex=PEM)
+    cert: str = Field(..., max_length=20000, regex=PEM)
+    key: str = Field(..., max_length=20000, regex=PEM, secret=True)
+    networks: List[str] = []                         # reached through it. Routes the server pushes are ignored
+    legacy_lzo: bool = False                         # the server still compresses with LZO
+
+    @validator("server")
+    def _h(cls, v):
+        return norm_host(v)
+
+    @validator("networks", each_item=True)
+    def _n(cls, v):
+        return norm_net(v)
+
+
 class IpsecTunnel(Item):                             # device xf_<id>, IKEv2 route-based
     id: str = Field(..., regex=VPN_ID)
     interface: str = Field(..., regex=ID)            # the WAN it leaves by
@@ -553,6 +583,7 @@ class IpsecTunnel(Item):                             # device xf_<id>, IKEv2 rou
 class Vpn(M):
     wireguard: List[WgTunnel] = []
     openvpn: List[OvpnServer] = []
+    openvpn_links: List[OvpnLink] = []
     ipsec: List[IpsecTunnel] = []
 
 
@@ -700,6 +731,8 @@ class Services(M):
     mdns_interfaces: List[str] = []                  # package mdns: repeat discovery between these
     snmp_community: str = Field("", max_length=64, regex=r"^[A-Za-z0-9_.-]*\Z", secret=True)   # package snmp, read only
     snmp_clients: List[str] = []
+    nrpe_clients: List[str] = []                     # package nrpe: Nagios servers. Fixed checks, no remote arguments
+    exporter_clients: List[str] = []                 # package node_exporter: Prometheus servers
     lldp_interfaces: List[str] = []                  # package lldp
     ups_host: Optional[str] = None                   # package ups: None = USB, else a remote NUT server
     ups_shutdown_pct: int = Field(20, ge=5, le=90)
@@ -713,7 +746,7 @@ class Services(M):
     def _n(cls, v):
         return norm_host(v)
 
-    @validator("snmp_clients", each_item=True)
+    @validator("snmp_clients", "nrpe_clients", "exporter_clients", each_item=True)
     def _c(cls, v):
         return norm_net(v)
 
@@ -891,6 +924,7 @@ def _no_clashes(v) -> None:
         own.append(5000)
     if svc.acme_domain:
         own.append(80)
+    own += [port for id_, port in (("nrpe", 5666), ("node_exporter", 9100)) if id_ in v["packages"]]
     if len(set(own)) != len(own):
         raise ValueError("the panel or SSH port is already used by another ARGOS service")
     taken = {("tcp", p): "ARGOS" for p in own}
@@ -966,8 +1000,8 @@ class Config(M):
         vpn, qos, svc = v["vpn"], v["qos"], v["services"]
         if any(i.role == "vpn" or i.id.startswith("vpn_") for i in v["interfaces"]):
             raise ValueError("VPN interfaces are created by the VPN section")
-        tunnels = vpn.wireguard + vpn.openvpn + vpn.ipsec
-        ifs = real | {f"vpn_{t}" for t in ids(tunnels, "VPN")}   # one id space for the three kinds
+        tunnels = vpn.wireguard + vpn.openvpn + vpn.openvpn_links + vpn.ipsec
+        ifs = real | {f"vpn_{t}" for t in ids(tunnels, "VPN")}   # one id space for every kind
         gws = ids(v["gateways"], "gateway")
         ids(v["static_routes"], "route")
         addr = ids([a for a in fw.aliases if a.kind != "port"], "alias")
@@ -977,7 +1011,7 @@ class Config(M):
         ids(ha.virtual_ips, "virtual IP")
         lists, pols = ids(dns.blocklists, "blocklist"), ids(dns.policies, "DNS policy")
         devices = [d for i in v["interfaces"] for d in (i.device, *i.members)]
-        devices += [f"{k}_{t.id}" for k, ts in (("wg", vpn.wireguard), ("ov", vpn.openvpn), ("xf", vpn.ipsec)) for t in ts]
+        devices += [f"{k}_{t.id}" for k, ts in (("wg", vpn.wireguard), ("ov", vpn.openvpn), ("oc", vpn.openvpn_links), ("xf", vpn.ipsec)) for t in ts]
         if len(set(devices)) != len(devices):
             raise ValueError("a device is used twice (interfaces, bridge or bond members, VPNs)")
         _no_clashes(v)
@@ -1008,8 +1042,8 @@ class Config(M):
         ids(rt.frr.bgp_neighbors, "BGP neighbor"); ids(rt.radius.clients, "RADIUS client"); ids(rt.radius.users, "RADIUS user")
         need(svc.lldp_interfaces + rt.upnp.interfaces + rt.frr.ospf_interfaces + rt.igmp.downstream
              + ([rt.igmp.upstream] if rt.igmp.upstream else []), ifs, "services/routing interfaces")
-        for d in svc.ddns:
-            need([d.gateway] if d.gateway else [], gws, f"DDNS {d.id}")
+        for d in svc.ddns + vpn.openvpn_links:
+            need([d.gateway] if d.gateway else [], gws, d.id)
         for x in fw.port_forwards + fw.outbound + fw.one_to_one + v["dhcp"] + ha.virtual_ips + vpn.ipsec + svc.load_balancers:
             need([x.interface], ifs, x.id)
         for p in dns.policies:
@@ -1058,6 +1092,8 @@ class Config(M):
         for t in self.vpn.openvpn if self.has("openvpn") else []:
             n = ipaddress.ip_network(t.network)
             add(t, "ov", [f"{n[1]}/{n.prefixlen}"])
+        for t in self.vpn.openvpn_links if self.has("openvpn") else []:
+            add(t, "oc", [])
         for t in self.vpn.ipsec if self.has("ipsec") else []:
             add(t, "xf", [])
         return out
@@ -1114,6 +1150,9 @@ class Config(M):
             add(svc.mdns_interfaces, "udp", 5353)
         if self.has("snmp") and svc.snmp_community and svc.snmp_clients:
             add(inside, "udp", 161, svc.snmp_clients)
+        for id_, port, clients in (("nrpe", 5666, svc.nrpe_clients), ("node_exporter", 9100, svc.exporter_clients)):
+            if self.has(id_) and clients:            # often through a VPN: any interface, only these sources
+                add(None, "tcp", port, clients)
         if self.has("frr"):
             add(r.frr.ospf_interfaces, "ospf", None)
             for n in r.frr.bgp_neighbors:
