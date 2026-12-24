@@ -259,6 +259,7 @@ The fields are in model.py. Everything is off by default, except the rebinding p
 - **TXT, MX and SRV records** (dns): `DnsRecord.type`, `priority`, `weight`, `port`. Several records may share a name. `wildcard` works as for the others.
 - **DHCP options and network boot** (dhcp): `DhcpScope.options` (codes ARGOS already sets are refused), `boot_server`, `boot_file`,
   `boot_file_uefi` (chosen by option 93; empty means the same file). `kind` says how dnsmasq must write the value; text always between quotes.
+  `size` (8, 16 or 32 bits, numbers only) becomes the suffix b, s or i; without it dnsmasq chooses.
 - **Alias by name** (feeds): kind `host`, names and addresses mixed. Same sets, `ready_<id>` and `feeds/<id>.nft` as the url kind. feeds resolves
   A and AAAA through ARGOS's own resolver (the system's when `dns.enabled` is false) every 5 minutes, both nodes. An address stays for
   1 hour after it was last seen, because big sites rotate. A name that does not resolve keeps its last addresses, with a warning; `update_hours` is not

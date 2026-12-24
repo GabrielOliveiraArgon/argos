@@ -485,6 +485,7 @@ class DhcpOption(M):
     code: int = Field(..., ge=2, le=254)
     kind: Literal["text", "ip", "number"] = "text"   # ip: one or more, separated by commas
     value: str = Field(..., max_length=255)
+    size: Optional[Literal[8, 16, 32]] = None        # bits of a number; None: dnsmasq chooses by the value
 
     @root_validator(skip_on_failure=True)
     def _v(cls, v):
@@ -494,6 +495,8 @@ class DhcpOption(M):
             v["value"] = ",".join(ip4(x) for x in v["value"].split(","))
         elif not re.match(r"^\d{1,10}\Z" if v["kind"] == "number" else r"^[ !#-+\--\[\]-~]+\Z", v["value"]):
             raise ValueError("invalid DHCP option")      # text: printable, no comma, quote or backslash
+        if v["kind"] == "number" and int(v["value"]) >> (v["size"] or 32) or v["size"] and v["kind"] != "number":
+            raise ValueError("the number does not fit the size of the DHCP option")
         return v
 
 
@@ -1221,6 +1224,10 @@ class Config(M):
         devices += [f"{k}_{t.id}" for k, ts in (("wg", vpn.wireguard), ("ov", vpn.openvpn), ("oc", vpn.openvpn_links), ("xf", vpn.ipsec)) for t in ts]
         if len(set(devices)) != len(devices):
             raise ValueError("a device is used twice (interfaces, bridge or bond members, VPNs)")
+        for node in ("a", "b"):
+            macs = [i.mac_address[node] for i in v["interfaces"] if node in i.mac_address]
+            if len(set(macs)) != len(macs):
+                raise ValueError("two interfaces of a firewall cannot use the same MAC address")
         _no_clashes(v)
         auto6 = {i.id for i in v["interfaces"] if i.role == "wan" and i.ipv6 == "auto"}
         for g in v["gateways"]:

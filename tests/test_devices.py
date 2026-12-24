@@ -368,6 +368,8 @@ def test_site_reports_need_permission_and_a_reason(lab, web):
         sites = web.http.get(u, headers=reason).json()["sites"]
         assert [(s["name"], s["queries"], s["blocked"], s["periods"]) for s in sites] == [("a.example", 2, 1, 1)]
     assert sum("abriu o relatório" in e for e in lab.events) == 2
+    r = web.http.get(f"{url}?since={now - 500}&until={now - 400}", headers=reason).json()
+    assert (r["since"], r["until"], r["sites"]) == (now - 500, now - 400, [])       # each limit is its own
     m.cfg.devices.site_reports = False
     assert web.http.get(url, headers=reason).status_code == 409
     m.pruned = -1e9

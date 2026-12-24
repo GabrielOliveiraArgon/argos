@@ -180,6 +180,8 @@ _MODEL = [(re.compile(a), b) for a, b in (
     (r"invalid text record", "texto do registro inválido: use até 255 caracteres, sem acento, aspas ou barra invertida"),
     (r"DHCP option (\S+) is set by ARGOS", r"a opção \1 do DHCP já é preenchida pelo ARGOS"),
     (r"invalid DHCP option", "opção de DHCP inválida: texto sem acento, vírgula, aspas ou barra invertida; ou só números"),
+    (r"the number does not fit the size of the DHCP option", "o número não cabe no tamanho escolhido para a opção de DHCP"),
+    (r"two interfaces of a firewall cannot use the same MAC address", "duas interfaces do mesmo firewall não podem usar o mesmo endereço MAC"),
     (r"a DHCP option is repeated", "há uma opção de DHCP repetida"),
     (r"network boot needs the server and the file", "o boot pela rede precisa do servidor e do arquivo"),
 )]

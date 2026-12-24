@@ -19,7 +19,7 @@ import time
 from contextlib import closing
 from datetime import datetime, timedelta
 from pathlib import Path
-from typing import Any, Dict, Iterable, List, Optional, Tuple
+from typing import Annotated, Any, Dict, Iterable, List, Optional, Tuple
 from urllib.parse import unquote
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
@@ -768,7 +768,7 @@ class DevicesModule:
         from ..auth import Denied, require_admin, require_user
         self.ctx = ctx
         r = APIRouter()
-        moment = Query(None, ge=0, le=1e11)                 # also refuses NaN
+        Moment = Annotated[Optional[float], Query(ge=0, le=1e11)]     # also refuses NaN
 
         def device(id_: str) -> Device:
             d = next((d for d in self._config().devices.known if d.id == id_ and d.enabled), None)
@@ -841,7 +841,7 @@ class DevicesModule:
             return change(id_, None, user)
 
         @r.get("/{key}/usage")
-        def usage(key: str, step: str = "hour", since: Optional[float] = moment):
+        def usage(key: str, step: str = "hour", since: Moment = None):
             spans = {"hour": 2 * 86400, "day": 31 * 86400, "month": 366 * 86400}
             if step not in spans:
                 raise HTTPException(422, "use hour, day ou month")
@@ -854,12 +854,12 @@ class DevicesModule:
             return {"connections": self.connections(list(dict.fromkeys(addresses)))}
 
         @r.get("/{id_}/sites")
-        def device_sites(id_: str, request: Request, since: Optional[float] = moment, until: Optional[float] = moment):
+        def device_sites(id_: str, request: Request, since: Moment = None, until: Moment = None):
             d = device(id_)
             return report(d.macs + d.addresses, id_, request, since, until)
 
         @r.get("/people/{person}/sites")
-        def person_sites(person: str, request: Request, since: Optional[float] = moment, until: Optional[float] = moment):
+        def person_sites(person: str, request: Request, since: Moment = None, until: Moment = None):
             dev = self._config().devices
             if person not in {p.id for p in dev.people}:
                 raise HTTPException(404, "pessoa não encontrada")

@@ -288,6 +288,11 @@ def test_functions_of_the_originals_added_last():
         with pytest.raises(ValueError):
             iface(**bad)
 
+    two = [dict(id=f"wan{n}", device=f"wan{n}", role="wan", mac_address={node: "02:00:00:00:00:01"}) for n, node in ((1, "a"), (2, "b"))]
+    assert Config(interfaces=two)
+    with pytest.raises(ValueError, match="same MAC"):
+        Config(interfaces=[two[0], {**two[1], "mac_address": two[0]["mac_address"]}])
+
     def alias(*values):
         return Config(firewall=dict(aliases=[dict(id="x", kind="host", values=list(values))])).firewall.aliases[0].values
     assert alias("Www.Exemplo.com.br.", "10.0.0.1/8", "exemplo.org") == ["10.0.0.0/8", "exemplo.org", "www.exemplo.com.br"]
@@ -309,7 +314,9 @@ def test_functions_of_the_originals_added_last():
         return Config(interfaces=[dict(id="lan", device="e0", role="lan")], dhcp=[dict(id="lan", interface="lan", range_start="10.0.0.5", range_end="10.0.0.9", **s)]).dhcp[0]
     assert scope(options=[dict(code=150, kind="ip", value="10.0.0.2, 10.0.0.3")]).options[0].value == "10.0.0.2,10.0.0.3"
     assert scope(boot_server="10.0.0.2", boot_file="pxelinux.0", boot_file_uefi="efi/boot.efi").boot_file_uefi
-    for bad in (dict(options=[dict(code=3, value="x")]), dict(options=[dict(code=66, value="a,b")]), dict(options=[dict(code=66, value="a\nb")]),
+    assert scope(options=[dict(code=160, kind="number", value="65535", size=16)]).options[0].size == 16
+    for bad in (dict(options=[dict(code=160, kind="number", value="256", size=8)]), dict(options=[dict(code=160, kind="number", value="4294967296")]),
+                dict(options=[dict(code=160, value="1", size=8)]), dict(options=[dict(code=3, value="x")]), dict(options=[dict(code=66, value="a,b")]), dict(options=[dict(code=66, value="a\nb")]),
                 dict(options=[dict(code=66, value="a")] * 2), dict(boot_file="x"), dict(boot_server="10.0.0.2"),
                 dict(boot_server="10.0.0.2", boot_file="a b")):
         with pytest.raises(ValueError):
