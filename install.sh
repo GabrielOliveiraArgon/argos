@@ -1,10 +1,10 @@
 #!/bin/bash
-# ARGOS installer for Debian 12. The same line installs and updates:
+# ARGOS installer for Debian 12:
 #   curl -fsSL https://raw.githubusercontent.com/GabrielOliveiraArgon/argos/main/install.sh | sudo bash
 #
 # Options (after "bash -s --"):
 #   --answers FILE   answers in JSON, no questions
-#   --source PATH    local directory or .tar.gz instead of GitHub
+#   --source PATH    local directory or .tar.gz instead of GitHub; the only way to update with this script
 #   --ref NAME       branch or tag to download (default: main)
 #   --uninstall      remove ARGOS and keep its configuration
 #   --purge          with --uninstall, delete configuration and logs too
@@ -199,6 +199,10 @@ main() {
     fi
     if [ -n "$answers" ] && [ ! -r "$answers" ]; then die "Não encontrei o arquivo $answers."; fi
     if [ -n "$source" ] && [ ! -e "$source" ]; then die "Não encontrei $source."; fi
+    # The updater checks the release's signature; a plain download does not.
+    if [ -e /etc/argos/config.json ] && [ -z "$source" ]; then
+        die "O ARGOS já está instalado nesta máquina. Por segurança, esta linha não atualiza: ela não confere a assinatura da versão. Nada foi alterado."
+    fi
 
     WORK=$(mktemp -d)
     trap 'rm -rf "$WORK"' EXIT

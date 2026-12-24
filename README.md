@@ -39,8 +39,9 @@ As placas precisam ter os mesmos nomes nas duas máquinas.
 
 ## Atualizar
 
-Rode a mesma linha de novo. A configuração e os registros não são alterados. Se a versão nova não
-responder, a anterior volta sozinha.
+A linha de instalação não atualiza uma máquina já configurada, porque não confere a assinatura da versão.
+Com os arquivos da versão nova na máquina, use `sudo bash install.sh --source CAMINHO`. A configuração e os
+registros não são alterados. Se a versão nova não responder, a anterior volta sozinha.
 
 ## Remover
 

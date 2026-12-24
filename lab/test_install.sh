@@ -130,6 +130,7 @@ state='cd / && sha256sum etc/argos/config.json etc/argos/node.json etc/argos/tls
 before=$(fw "$state")
 refuse "atualização com defeito é recusada" job bad "--source /root/bad"
 check "e a versão anterior volta ao ar" client "for i in \$(seq 30); do $panel && exit 0; sleep 1; done; exit 1"
+check "não atualiza do GitHub sem conferir assinatura" sh -c 'grep -q "já está instalado" "$1"' _ <(job unsigned "" 2>&1)
 check "atualiza" job good "--source /root/push/argos.tar.gz"
 check "configuração e revisões intactas" test "$before" = "$(fw "$state")"
 check "guarda a versão anterior" fw "ls /opt/argos/releases; test \$(ls /opt/argos/releases | wc -l) = 2 && test -e /opt/argos/current/argos/__main__.py"
