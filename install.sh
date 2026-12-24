@@ -255,6 +255,8 @@ main() {
     if [ -e /etc/argos/setup.token ]; then
         say "Abra https://$(hostname -I | cut -d' ' -f1):8443 e use este código: $(cat /etc/argos/setup.token)"
     else
+        # Node b may have no address of its own on the internet side.
+        if grep -q '"a"' /etc/argos/node.json; then argos setup --links || true; fi
         say "ARGOS instalado e no ar."
     fi
 }

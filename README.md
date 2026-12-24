@@ -38,8 +38,9 @@ uma conexão SSH feita pela internet cai.
 Use os mesmos passos para trocar um firewall que queimou: o código sai do que ficou no ar.
 As placas precisam ter os mesmos nomes nas duas máquinas.
 
-Nas portas do switch ligadas à LAN dos dois firewalls, ative edge/portfast. Sem isso, o switch segura a
-porta por até 30 segundos quando o cabo ou a máquina volta, e os dois firewalls podem assumir ao mesmo tempo.
+No switch, configure as portas da LAN dos dois firewalls como edge (portfast). Sem isso, a porta pode ficar
+cerca de 30 segundos sem passar tráfego ao ligar, e o firewall que volta pode assumir o comando sem ouvir o
+outro, derrubando conexões.
 
 ## Atualizar
 
@@ -74,6 +75,7 @@ mostra na tela. Apague o arquivo depois. Para instalar de uma pasta ou de um `.t
 | Painel não abre | `systemctl status argos` e `journalctl -u argos` |
 | Uma mudança travou o acesso | Espere 60 segundos: sem confirmação, ela é desfeita |
 | Voltar à configuração anterior | `sudo argos rollback` |
+| O link aparece caído, mas funciona | O endereço monitorado precisa responder a ping. Troque-o no painel; use um diferente para cada link |
 | Esqueci a senha | `sudo argos passwd USUARIO` |
 
 As regras continuam valendo mesmo com o serviço parado e entram antes da rede quando a máquina liga.

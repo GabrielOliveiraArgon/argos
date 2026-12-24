@@ -14,6 +14,7 @@ import secrets
 import shutil
 import subprocess
 import sys
+import time
 from typing import Any, Callable, Dict, List, Optional
 
 from . import wizard
@@ -305,6 +306,19 @@ def install_second(answers: Dict[str, Any], engine) -> None:
     engine.apply(cfg, "setup", "Entrada no par", revision=revision, confirm=False)
 
 
+def silent_links(cfg: Config, wait_s: float = 20) -> List[Any]:
+    """Gateways whose monitored address answers no ping. The daemon must be up: it sets the route of each link."""
+    left = [g for g in cfg.gateways if g.enabled and cfg.iface(g.interface).enabled]
+    end = time.monotonic() + wait_s                  # a first lease or PPPoE session takes a while
+    while left:
+        left = [g for g in left if subprocess.run(["ping", "-nq", "-c1", "-W2", "-I", cfg.iface(g.interface).l3_device, g.monitor],
+                                                  capture_output=True).returncode]
+        if time.monotonic() > end:
+            break
+        time.sleep(1)
+    return left
+
+
 def _finish(engine) -> None:
     cfg = engine.current()[1]
     vip = cfg.vips_on("lan")
@@ -317,12 +331,18 @@ def main(argv: List[str]) -> int:
     p = argparse.ArgumentParser(prog="argos setup", description="Primeira configuração do ARGOS.")
     p.add_argument("--answers", metavar="ARQUIVO", help="respostas em JSON, sem perguntas")
     p.add_argument("--force", action="store_true", help="refaz a configuração desta máquina")
+    p.add_argument("--links", action="store_true", help="só testa se o endereço monitorado de cada link responde")
     opts = p.parse_args(argv)
     if os.geteuid():
         print("Rode como administrador: sudo argos setup", file=sys.stderr)
         return 1
     from .engine import ApplyError, Engine, load_modules
     engine = Engine(load_modules())
+    if opts.links:
+        for g in silent_links(engine.current()[1]):
+            print(f"  ! {g.description or g.id}: {g.monitor} não respondeu ao ping. O link vai aparecer como caído, mesmo funcionando. "
+                  "Confira o cabo ou troque o endereço monitorado no painel.")
+        return 0
     if engine.current()[0] and not opts.force:
         print("O ARGOS já está configurado. Use o painel, ou argos setup --force para refazer tudo.", file=sys.stderr)
         return 1

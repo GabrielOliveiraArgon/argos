@@ -162,3 +162,14 @@ def test_terminal_second_firewall(monkeypatch):
     assert setup_cli.ask_second(PORTS) == {
         "node": "b", "sync": {"device": "eth3", "address": "172.31.255.2/30"},
         "pair": {"address": "172.31.255.1", "token": "abc"}}
+
+
+def test_monitored_address_that_does_not_answer(monkeypatch):
+    asked = []
+
+    def ping(cmd, **_):
+        asked.append(cmd[-2:])
+        return type("R", (), {"returncode": int(cmd[-1] == "8.8.8.8")})
+    monkeypatch.setattr(setup_cli.subprocess, "run", ping)
+    assert [g.monitor for g in setup_cli.silent_links(build(FULL), wait_s=0)] == ["8.8.8.8"]
+    assert ["eth0", "1.1.1.1"] in asked
