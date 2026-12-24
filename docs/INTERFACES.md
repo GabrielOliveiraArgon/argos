@@ -136,6 +136,8 @@ Based on the design in the project files (`controle-dispositivos/projeto.md`); t
 ## Notary office rules (CNJ)
 - `system.office_class` (1, 2, 3 or not told) only changes advice. The wizard asks it, optional ("class"). The packages screen (ui2) recommends ids
   to every class, in block mode after a period of detection: the wizard installs no packages. No text of ARGOS claims compliance with any rule.
+- ids stays optional and off by default. The backports version may lack security fixes that newer ones have, and where it should come from is still
+  open: until that is settled, any text that recommends ids states this limit.
 - ids: suricata 7.0.10 comes from bookworm-backports (it is not in bookworm): the packages part enables that source pinned to suricata only,
   when ids is installed. Rules are downloaded by each firewall, never kept in the repository.
 - ids: both modes are required. In block mode, if Suricata stops, traffic goes on and a warning shows (queue bypass).
