@@ -333,8 +333,15 @@ def test_api(monkeypatch, pki):
     monkeypatch.setattr(vpn, "qr_code", lambda text: "<svg/>")
     cfg = alone(wg=[WG], ov=[dict(OV, **a, clients=[client, dict(client, id="saiu", revoked=True)], public_host="fw.example.org")])
     app = FastAPI()
-    app.include_router(vpn.Vpn().router(SimpleNamespace(running_config=lambda: cfg), None), prefix="/api/vpn")
+    m = vpn.Vpn()
+    app.include_router(m.router(SimpleNamespace(running_config=lambda: cfg), None), prefix="/api/vpn")
     http = TestClient(app)
+    idle = {"kind": "wireguard", "up": None, "peers": {}, "public_key": vpn.public_key(key(1))}
+    r = http.get("/api/vpn/status")
+    assert r.json() == {"serving": False, "tunnels": {"casa": idle}, "warnings": []} and key(1) not in r.text
+    m.live = {"casa": {"kind": "wireguard", "up": True, "peers": {}}, "pessoas": {"kind": "openvpn", "up": None, "peers": {}}}
+    assert http.get("/api/vpn/status").json()["tunnels"] == {"casa": {**idle, "up": True}, "pessoas": m.live["pessoas"]}
+    assert "public_key" not in m.live["casa"]                # the general status stays as it was
     r = http.get("/api/vpn/profile/casa/ana")
     assert r.status_code == 200 and r.json()["qr"] == "<svg/>" and r.headers["cache-control"] == "no-store"
     assert r.json()["filename"] == "casa-ana.conf"
@@ -349,7 +356,7 @@ def test_api(monkeypatch, pki):
     alone(ov=[dict(OV, **new)])                              # the model accepts what we make
     assert set(http.post("/api/vpn/wireguard/keys").json()) == {"private_key", "public_key", "preshared_key"}
     allowed[0] = False
-    assert http.get("/api/vpn/profile/casa/ana").status_code == 403
+    assert http.get("/api/vpn/profile/casa/ana").status_code == 403 == http.get("/api/vpn/status").status_code
     assert http.post("/api/vpn/wireguard/keys").status_code == 403
 
 
