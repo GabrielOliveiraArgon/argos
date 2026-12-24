@@ -60,7 +60,7 @@ def web():
     s = http.server.ThreadingHTTPServer(("127.0.0.1", 0), H)
     s.asked, s.etag, s.code, s.body, s.missing = [], "", 200, b"198.51.100.1\n", 0
     s.url = f"http://127.0.0.1:{s.server_port}/l.txt"
-    threading.Thread(target=s.serve_forever, daemon=True).start()
+    threading.Thread(target=s.serve_forever, args=(0.01,), daemon=True).start()
     yield s
     s.shutdown()
     s.server_close()
@@ -70,6 +70,7 @@ def web():
 def m(tmp_path, monkeypatch, web):
     monkeypatch.setattr(feeds, "DIR", tmp_path / "var")
     monkeypatch.setattr(feeds, "OUT", tmp_path / "out")
+    monkeypatch.setattr(feeds, "SHARED", tmp_path / "shared")
     monkeypatch.setattr(feeds, "COUNTRY_URL", web.url)
     mod = feeds.FeedsModule()
     mod.live, mod.calls, mod.refuse, mod.code = False, [], "", 0
@@ -292,7 +293,7 @@ def test_update_now(m, web):
 def test_run_follows_the_configuration_and_ends_on_cancel(m, web):
     import asyncio
     events, current = [], [cfg(url(web.url))]
-    ctx = types.SimpleNamespace(get_config=lambda: current[0], store=types.SimpleNamespace(event=lambda *a: events.append(a)))
+    ctx = types.SimpleNamespace(node="a", get_config=lambda: current[0], store=types.SimpleNamespace(event=lambda *a: events.append(a)))
 
     async def go():
         t = asyncio.create_task(m.run(ctx))
@@ -305,3 +306,156 @@ def test_run_follows_the_configuration_and_ends_on_cancel(m, web):
             await t
     asyncio.run(go())
     assert "198.51.100.1" in out("lista") and events == [] and m.stop.is_set()
+
+
+# ---------- names ----------
+def host(*values, id="nomes", **k):
+    return {"id": id, "kind": "host", "values": list(values), **k}
+
+
+@pytest.fixture
+def dns(monkeypatch):
+    """What each name answers, and who was asked."""
+    answers, asked = {}, []
+
+    def lookup(name, own):
+        asked.append((name, own))
+        return answers.get(name, [])
+    monkeypatch.setattr(feeds, "lookup", lookup)
+    return types.SimpleNamespace(answers=answers, asked=asked)
+
+
+def step(m, c, node="a"):
+    """One pass of the background work of a node."""
+    return m._follow(types.SimpleNamespace(node=node, get_config=lambda: c), hosts=True)
+
+
+def addresses():
+    line = out("nomes").splitlines()[0]
+    return set(line[line.index("{") + 2:-2].split(", "))
+
+
+def test_names_and_addresses_in_one_group(m, dns):
+    dns.answers.update({"a.example.com": ["198.51.100.1", "2001:db8::1"], "b.example.com": ["192.168.1.5"]})
+    c = cfg(host("a.example.com", "b.example.com", "203.0.113.0/24", "10.0.0.9"))
+    assert step(m, c) == []
+    assert out("nomes") == ("add element inet argos alias_nomes { 10.0.0.9, 192.168.1.5, 198.51.100.1, 203.0.113.0-203.0.113.255 }\n"
+                            "add element inet argos alias6_nomes { 2001:db8::1 }\n"
+                            "add element inet argos ready_nomes { ipv4, ipv6 }\n")
+    [st] = m.status()["lists"]
+    assert st["entries"] == 5 and st["updated"] and not st["error"] and m.status()["warnings"] == []
+    assert feeds.names_file("a").stat().st_mode & 0o777 == 0o600
+    assert sorted(dns.asked) == [("a.example.com", True), ("b.example.com", True)]
+    step(m, c)
+    assert len(dns.asked) == 2 and len(m.calls) == 1             # nothing due, nothing loaded again
+
+
+def test_name_lookup_uses_the_system_resolver_without_our_dns(m, dns):
+    c = cfg(host("a.example.com"))
+    c.dns.enabled = False
+    step(m, c)
+    assert dns.asked == [("a.example.com", False)]
+
+
+def test_rotating_name_keeps_each_address_for_an_hour(m, dns, monkeypatch):
+    c, t0 = cfg(host("a.example.com")), time.time()
+    for minute, answer, want in ((0, "198.51.100.1", {"198.51.100.1"}), (6, "198.51.100.3", {"198.51.100.1", "198.51.100.3"}),
+                                 (59, "198.51.100.5", {"198.51.100.1", "198.51.100.3", "198.51.100.5"}),
+                                 (65, "198.51.100.5", {"198.51.100.3", "198.51.100.5"}), (130, "198.51.100.5", {"198.51.100.5"})):
+        monkeypatch.setattr(feeds.time, "time", lambda: t0 + minute * 60)
+        dns.answers["a.example.com"] = [answer]
+        step(m, c)
+        assert addresses() == want, minute
+
+
+def test_name_that_stops_resolving_keeps_its_last_addresses(m, dns, monkeypatch):
+    c, t0 = cfg(host("a.example.com", description="Sistema")), time.time()
+    dns.answers["a.example.com"] = ["198.51.100.1"]
+    step(m, c)
+    good = out("nomes")
+    dns.answers.clear()
+    news = []
+    for minute in 6, 8, 12, 600, 60 * 24 * 30:
+        monkeypatch.setattr(feeds.time, "time", lambda: t0 + minute * 60)
+        news.append(step(m, c))
+        assert out("nomes") == good and "ready_nomes" in good
+    assert news == [[], [], [("Sistema", "o nome a.example.com não resolve")], [], []]       # said once, and not for one lost answer
+    assert "a.example.com não resolve. Vale a última cópia boa." in m.status()["warnings"][0]
+    dns.answers["a.example.com"] = ["198.51.100.2"]
+    monkeypatch.setattr(feeds.time, "time", lambda: t0 + 86400 * 31)
+    assert step(m, c) == [] and addresses() == {"198.51.100.2"} and m.status()["warnings"] == []
+
+
+def test_name_never_resolved_is_not_ready(m, dns):
+    dns.answers["a.example.com"] = ["198.51.100.1"]
+    c = cfg(host("a.example.com", "nada.example.com"))
+    assert step(m, c) == [("nomes", "o nome nada.example.com não resolve")]
+    assert "198.51.100.1" in out("nomes") and "ready_" not in out("nomes")
+    assert m.status()["lists"][0]["updated"] is None
+    dns.answers["nada.example.com"] = ["198.51.100.2"]
+    m.update("nomes")                                # by hand: does not wait
+    step(m, c)
+    assert "ready_nomes" in out("nomes") and m.asked == set()
+
+
+def test_both_nodes_use_what_either_one_saw(m, dns):
+    c = cfg(host("a.example.com"))
+    dns.answers["a.example.com"] = ["198.51.100.1"]
+    step(m, c, "a")
+    dns.answers["a.example.com"] = ["198.51.100.3"]  # another answer of the rotation
+    step(m, c, "b")
+    both = out("nomes")
+    assert addresses() == {"198.51.100.1", "198.51.100.3"}
+    step(m, c, "a")
+    assert out("nomes") == both
+
+
+def test_node_without_internet_uses_the_other_one(m, dns):
+    c = cfg(host("a.example.com"))
+    dns.answers["a.example.com"] = ["198.51.100.1"]
+    step(feeds.FeedsModule(), c, "a")
+    dns.answers.clear()
+    assert step(m, c, "b") == []                     # no warning: the group is right
+    assert "198.51.100.1" in out("nomes") and "ready_nomes" in out("nomes") and m.status()["warnings"] == []
+
+
+def test_other_node_with_a_wrong_clock_or_a_damaged_file(m, dns):
+    c = cfg(host("a.example.com"))
+    dns.answers["a.example.com"] = ["198.51.100.1"]
+    feeds.write(feeds.names_file("b"), ['{"a.example.com": {"seen": {"198.51.100.9": %d, "x }; flush ruleset": 1}, "tried": 0, "error": null}}'
+                                        % (time.time() + 9e6)])
+    step(m, c)
+    assert addresses() == {"198.51.100.1", "198.51.100.9"}
+    for bad in "", "[]", "{", '{"a.example.com": 1}', '{"a.example.com": {"seen": {"198.51.100.9": "x"}}}':
+        feeds.write(feeds.names_file("b"), [bad])
+        step(m, c)
+        assert addresses() == {"198.51.100.1"}
+
+
+def test_name_out_of_use_stays_for_a_rollback(m, dns, monkeypatch):
+    c = cfg(host("a.example.com"))
+    dns.answers["a.example.com"] = ["198.51.100.1"]
+    step(m, c)
+    step(m, cfg())
+    assert out("nomes") is None and "a.example.com" in feeds.saved("a")
+    m.apply(c, "a", [])
+    assert "198.51.100.1" in out("nomes") and len(dns.asked) == 1            # without a lookup
+    later(monkeypatch, 8 * 86400)
+    step(m, cfg())
+    assert feeds.saved("a") == {}
+
+
+def test_lookup_reads_only_usable_addresses(monkeypatch):
+    text = ("a.example.com.\t60\tIN\tCNAME\tb.example.com.\nb.example.com.\t60\tIN\tA\t198.51.100.1\n"
+            "b.example.com.\t60\tIN\tA\t0.0.0.0\nb.example.com.\t60\tIN\tA\t127.0.0.1\nb.example.com.\t60\tIN\tAAAA\t::\n"
+            "b.example.com.\t60\tIN\tAAAA\t2001:db8::1\nb.example.com.\t60\tIN\tA\t192.168.1.5\n;; no servers could be reached\n")
+    calls = []
+    monkeypatch.setattr(feeds.subprocess, "run", lambda cmd, **k: calls.append(cmd) or subprocess.CompletedProcess(cmd, 0, text, ""))
+    assert feeds.lookup("a.example.com", True) == ["198.51.100.1", "2001:db8::1", "192.168.1.5"]
+    feeds.lookup("a.example.com", False)
+    assert "@127.0.0.1" in calls[0] and "@127.0.0.1" not in calls[1]
+
+    def missing(*a, **k):
+        raise FileNotFoundError
+    monkeypatch.setattr(feeds.subprocess, "run", missing)
+    assert feeds.lookup("a.example.com", True) == []
