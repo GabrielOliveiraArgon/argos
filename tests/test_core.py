@@ -1,6 +1,7 @@
 """Engine and auth, with fake modules and a temporary directory in place of /."""
 import ast
 import json
+import socket
 import sys
 import threading
 import time
@@ -479,3 +480,23 @@ def test_directory_login(tmp_path, monkeypatch):
     assert refused("maria", "certa", "10.0.0.9") == "throttled"
     box[0] = config()                                 # directory turned off: its sessions end
     assert a.user(t) is None
+
+
+def test_web_server_leaves_the_signals_to_the_daemon(tmp_path):
+    """uvicorn renamed the method that takes SIGTERM: a silent change there would stop only one of the two ports."""
+    import asyncio
+    import signal
+    from argos.__main__ import Web, ensure_tls
+
+    async def go():
+        before, w = signal.getsignal(signal.SIGTERM), Web(None, ensure_tls(tmp_path), None)
+        with socket.create_server(("127.0.0.1", 0)) as s:
+            port = s.getsockname()[1]
+        await w.follow({port})
+        for _ in range(50):
+            await asyncio.sleep(.1)
+            if w.servers[port][0].started:
+                break
+        assert w.servers[port][0].started and signal.getsignal(signal.SIGTERM) is before
+        await w.close()
+    asyncio.run(go())

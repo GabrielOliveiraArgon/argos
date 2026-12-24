@@ -8,9 +8,9 @@ from argos.model import Ldap
 
 sh = lambda cmd, text=None: subprocess.run(["bash", "-ec", cmd], input=text, text=True, check=True, stdout=subprocess.DEVNULL)
 sh("""cd /etc/ldap
-openssl req -x509 -newkey rsa:2048 -nodes -days 9 -subj '/CN=Lab CA' -keyout ca.key -out /usr/local/share/ca-certificates/lab.crt 2>/dev/null
+openssl req -x509 -newkey rsa:2048 -nodes -days 9 -subj '/CN=Lab CA' -addext keyUsage=critical,keyCertSign,cRLSign -keyout ca.key -out /usr/local/share/ca-certificates/lab.crt 2>/dev/null
 openssl req -newkey rsa:2048 -nodes -subj /CN=ldap.lab -keyout srv.key -out srv.csr 2>/dev/null
-echo subjectAltName=DNS:ldap.lab > ext
+printf 'subjectAltName=DNS:ldap.lab\\nauthorityKeyIdentifier=keyid\\n' > ext
 openssl x509 -req -in srv.csr -CA /usr/local/share/ca-certificates/lab.crt -CAkey ca.key -CAcreateserial -days 9 -extfile ext -out srv.crt 2>/dev/null
 chown openldap srv.key; update-ca-certificates >/dev/null 2>&1
 grep -q ldap.lab /etc/hosts || echo '127.0.0.1 ldap.lab other.lab' >> /etc/hosts
