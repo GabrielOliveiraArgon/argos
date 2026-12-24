@@ -92,9 +92,9 @@ class Link:
         self.carrier = read(SYS / self.dev / "carrier").strip() == "1"
         if not int(read(SYS / self.dev / "flags") or "0", 16) & 1:
             self.hop = None
-        elif self.address == "ra":
+        elif self.address == "ra" and not self.ppp:
             self.hop = announced_router(read(ROUTES6), self.dev)
-        elif self.address != "dhcp":
+        elif self.address not in ("dhcp", "ra"):
             self.hop = self.address
         elif self.ppp:                       # pppd brings the device up only with a session
             self.hop = DIRECT
@@ -265,7 +265,9 @@ class Wan:
                     for hop, dev, weight in sorted(hops, key=str):
                         args += ["nexthop"] * (len(hops) > 1) + (["via", hop] if hop else []) + ["dev", dev]
                         args += ["weight", weight] * (len(hops) > 1) + ["onlink"] * bool(hop)
-                    cmd(*ip, "route", "replace", "default", "table", t, "proto", PROTO, *args)
+                    # IPv6 merges routes of equal metric into one: ours must not share the usual 1024.
+                    metric = ("metric", 512) if v6 else ()
+                    cmd(*ip, "route", "replace", "default", "table", t, "proto", PROTO, *metric, *args)
             existing = {}
             for line in cmd(*ip, "rule", check=False).splitlines():
                 pref, _, text = line.partition(":")

@@ -83,7 +83,7 @@ class Client:
 
     def __init__(self, dev, duid_, iaid, hint=None):
         self.dev, self.duid, self.iaid, self.hint = dev, duid_, iaid, hint
-        self.sock = None
+        self.sock = self.port = None
         self.lease, self.got_at, self.server, self.offer = None, 0.0, None, None
         self._begin(SOLICIT, 0.0)
 
@@ -171,6 +171,14 @@ class Client:
                     s.close()
                     raise
                 self.sock = s
+                try:                         # an open port, or the kernel would refuse the replies aloud
+                    self.port = socket.socket(socket.AF_INET6, socket.SOCK_DGRAM)
+                    self.port.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+                    self.port.setsockopt(socket.SOL_SOCKET, socket.SO_BINDTODEVICE, self.dev.encode())
+                    self.port.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 0)      # never read
+                    self.port.bind(("::", 546))
+                except OSError:              # networkd has it, which serves as well
+                    pass
             while True:
                 data, peer = self.sock.recvfrom(65535)
                 if len(data) > 8 and data[:4] == struct.pack("!HH", 547, 546) and peer[0].startswith("fe80:"):
@@ -189,9 +197,10 @@ class Client:
             self.close()
 
     def close(self):
-        if self.sock:
-            self.sock.close()
-        self.sock = None
+        for s in (self.sock, self.port):
+            if s:
+                s.close()
+        self.sock = self.port = None
 
 
 def parts(cfg, wan_id, prefix):

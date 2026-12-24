@@ -181,7 +181,16 @@ sys.path.insert(0, "/opt/argos-test")
 from argos.modules import network, wan
 wan.module.unload(); network.module.unload()
 E2
-fw 'printf "auto sync0\nallow-hotplug sync0\niface sync0 inet static\n  address 172.31.0.1/30\nauto wan0\niface wan0 inet static\n  address 10.10.1.2/24\n  gateway 10.10.1.1\n" > /etc/network/interfaces; rm -f /run/systemd/network/10-netplan-{sync0,wan0}.network; networkctl reload; ip addr flush dev sync0; ip addr flush dev wan0; ifup sync0 wan0; sleep 1'
+# Only ifupdown may own these cards: netplan writes its files again at every daemon-reload.
+fw 'python3 -' <<'E2'
+import glob, yaml
+for f in glob.glob("/etc/netplan/*.yaml"):
+    d = yaml.safe_load(open(f))
+    for card in "sync0", "wan0":
+        d["network"]["ethernets"].pop(card, None)
+    yaml.safe_dump(d, open(f, "w"))
+E2
+fw 'printf "auto sync0\nallow-hotplug sync0\niface sync0 inet static\n  address 172.31.0.1/30\nauto wan0\niface wan0 inet static\n  address 10.10.1.2/24\n  gateway 10.10.1.1\n" > /etc/network/interfaces; systemctl daemon-reload; networkctl reload; ip addr flush dev sync0; ip addr flush dev wan0; ifup sync0 wan0; sleep 1; ip route show default | grep -q "via 10.10.1.1 dev wan0"'; check "ifupdown owns the cards" $?
 r=$(fw 'python3 /root/drv.py conf ifupdown; python3 /root/drv.py unload'); [ "$r" = ok ]; check "unload gives cards, addresses and default route back" $?; [ "$r" = ok ] || echo "$r"
 fw 'ifquery --state sync0 >/dev/null'; check "ifupdown has its card back" $?
 driver; r=$(apply ifupdown); [ "$r" = ok ]; check "apply again ($r)" $?

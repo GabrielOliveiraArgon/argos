@@ -119,7 +119,6 @@ on isp "systemctl stop p0; modprobe pppoe; echo '\"cartorio@lab\" * \"se#nha'\''
 on fw1 'rm -f /run/done; python3 /root/drv.py conf ipv6ppp'; until_ok 20 fw1 'grep -qx ok /run/done'; check "apply" $?
 until_ok 30 isp 'ip -6 addr show dev ppp0 | grep -q fe80'; check "IPv6 negotiated inside the PPPoE session" $?
 on isp 'systemd-run -q --unit=p2 -p Environment=PYTHONPATH=/opt/argos-test python3 /root/provider6.py ppp0 /root/p2.json'
-until_ok 30 fw1 'ip -6 addr show dev ppp_wan0 | grep -q 2804:14c:3:'; check "address from the announcement over PPPoE" $?
 until_ok 60 fw1 'ip -6 addr show dev lan0 | grep -q "2804:14c:dd00::1/64"'; check "prefix over PPPoE reaches the LAN" $?
 until_ok 60 fw1 'ip -6 route show default | grep -q "dev ppp_wan0 proto 241"'; check "PPPoE link monitored and in use" $?
 until_ok 15 client 'python3 /root/w.py | grep -q ^2804:14c:dd00:'; w=$(seen); [[ "$w" == 2804:14c:dd00:* ]]; check "client leaves over PPPoE with its own address ($w)" $?

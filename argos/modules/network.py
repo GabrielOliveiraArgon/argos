@@ -207,10 +207,6 @@ class Network:
                                          f"LinkLocalAddressing=no\n{i.kind.capitalize()}={i.device}\n")
         for i in managed(cfg):
             files[f"{i.device}.network"] = _network(i, node, vlans.get(i.device, []))
-            if i.mode == "pppoe" and i.ipv6 == "auto":    # pppd owns the device and its IPv4 address
-                files[f"{i.l3_device}.network"] = "\n".join([
-                    "[Match]", f"Name={i.l3_device}", "", "[Link]", "RequiredForOnline=no", "", "[Network]",
-                    "KeepConfiguration=yes", "LinkLocalAddressing=no", "IPv6AcceptRA=yes", "", *RA]) + "\n"
         for parent in set(vlans) - {i.device for i in cfg.interfaces}:   # a trunk with no address of its own
             files[f"{parent}.network"] = (f"[Match]\nName={parent}\n\n[Link]\nRequiredForOnline=no\n\n[Network]\n"
                                           "KeepConfiguration=yes\nLinkLocalAddressing=no\nIPv6AcceptRA=no\n"
