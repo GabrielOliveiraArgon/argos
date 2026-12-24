@@ -25,9 +25,9 @@ is() { [ "$(field "$1" "$2" "$3")" = "$4" ] || { api "$1" GET "$2"; return 1; };
 version_is() { is "$1" update "d['current'] + ' ' + d['state']" "$2 idle"; }
 failed_with() { field "$1" update 'd["error"]' | tee /dev/stderr | grep -q "$2"; }
 same() { [ -n "$1" ] && [ "$1" = "$2" ] || { diff <(echo "$1") <(echo "$2"); return 1; }; }
-# what an update must never touch; the revision files and the oldest log lines stand for the rest
+# what an update must never touch; the revision files and every event and audit row older than $cut stand for the rest
 kept() { fw "$1" "set -e; cd /; sha256sum etc/argos/config.json etc/argos/node.json etc/argos/tls.key var/lib/argos/revisions/*
-    python3 -c 'import sqlite3; print(sqlite3.connect(\"file:/var/lib/argos/argos.db?mode=ro\", uri=True).execute(\"select id, ts, message from events order by id limit 5\").fetchall())'"; }
+    python3 -c 'import sqlite3; print(sqlite3.connect(\"file:/var/lib/argos/argos.db?mode=ro\", uri=True).execute(\"select id, ts, message from (select * from events union all select * from audit) where ts < $cut order by id\").fetchall())'"; }
 offer() { fw 1 "echo '{\"tag_name\": \"v$1\", \"body\": \"notas\", \"assets\": [{\"name\": \"argos-$1.tar.gz\"}, {\"name\": \"argos-$1.tar.gz.sig\"}]}' >/root/www/latest.json"; }
 update_to() { offer "$1"; api 1 POST update/check >/dev/null; api 1 POST update/install; }
 
@@ -128,7 +128,7 @@ else
     echo "FAIL pacotes: sem internet no laboratório, nada foi testado"; FAILS=$((FAILS + 1))
 fi
 
-before=$(kept 1)
+cut=$(fw 1 "date -d -10sec +%s"); before=$(kept 1)
 refused() { update_to "$1"; within 60 failed_with 1 "$2" && version_is 1 0.1.0; }
 check "recusa versão sem assinatura" refused 0.3.3 "assinatura"
 check "recusa versão adulterada" refused 0.3.4 "assinatura"
@@ -159,7 +159,7 @@ fw 1 "systemd-run -q --unit=lab-www -p WorkingDirectory=/root/www python3 -m htt
 fw 2 "rm -rf /root/www"
 in_sync() { is 1 status 'd["ha_role"], d["peer"]["in_sync"]' "master True"; }
 check "dupla: sincronizada" within 90 in_sync
-before=$(kept 1; kept 2)
+cut=$(fw 1 "date -d -10sec +%s"); before=$(kept 1; kept 2)
 # time of every start of the daemon, to see the order and that they never overlap
 fw 1 "journalctl --rotate -q; journalctl --vacuum-time=1s -q"; fw 2 "journalctl --rotate -q; journalctl --vacuum-time=1s -q"
 check "dupla: os dois chegam à 0.2.0" eval 'update_to 0.2.0; within 420 version_is 2 0.2.0 && within 420 version_is 1 0.2.0'
