@@ -195,3 +195,19 @@ def test_restricted_mode_values():
     for bad in (dict(danger_domains=["a b"]), dict(policies=[dict(p, allowed_addresses=["x"])]), dict(policies=[dict(p, default_action="x")])):
         with pytest.raises(ValueError):
             Dns(**bad)
+
+
+def test_devices():
+    pc = dict(id="pc", name="Balcão 1", macs=["02:00:00:00:00:AB"], person="ana")
+    def make(known, **kw):
+        return full(devices=dict(known=known, people=[dict(id="ana", name="Ana")], **kw))
+    c = make([pc], group_limits=[dict(policy="default", limits=dict(quota=dict(megabytes=100)))])
+    assert c.devices.known[0].macs == ["02:00:00:00:00:ab"] and c.devices.approval == "learn" and not c.devices.site_reports
+    for bad in ([dict(pc, macs=[])], [dict(pc, macs=["ff:ff:ff:ff:ff:ff"])], [dict(pc, macs=["x"])], [dict(pc, person="bia")],
+                [pc, dict(pc, id="b", macs=["02:00:00:00:00:ab"])], [pc, dict(pc, macs=["02:00:00:00:00:01"])]):
+        with pytest.raises(ValueError):
+            make(bad)
+    for bad in (dict(group_limits=[dict(policy="nope", limits={})]), dict(unrecorded_policies=["nope"]), dict(approval_interfaces=["wan1"]),
+                dict(group_limits=[dict(policy="default", limits={})] * 2)):
+        with pytest.raises(ValueError):
+            make([pc], **bad)
