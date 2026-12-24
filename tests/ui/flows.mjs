@@ -63,6 +63,9 @@ await run("flows", Number(process.argv[2] || 8105), async (p, t) => {
     await t.open("nat"); await p.click("Liberar entrada"); await p.click("Criar regra", "dialog"); must(await p.eval(() => !!document.querySelector("dialog")), "accepted without ports");
     await p.fill("Portas", "443"); await p.click("Criar regra", "dialog"); await p.see("Liberada por regra"); await apply(); const r = (await t.config()).firewall.rules[0]; must(r.action === "allow" && r.destination.addresses[0].startsWith("192.168.0.10") && r.destination.ports.join() === "443" && r.interfaces.join() === "wan1", JSON.stringify(r)); await p.see("Liberada por regra");
   });
+  await t.test("downloaded lists: a failure says the good copy stays, and updating follows to the end", async () => {
+    await t.open("grupos"); await p.see("8.421 faixas"); await p.see("Continua valendo a última cópia boa"); await p.click("Atualizar Endereços de abuso agora"); await p.see("atualizando agora"); await p.until(() => !document.body.innerText.includes("atualizando agora") && !document.body.innerText.includes("falhou"));
+  });
   await t.test("an alias in use cannot vanish, and the server's reason is shown", async () => {
     await t.open("grupos"); await p.click("Remover Impressoras"); await p.click("Remover", "dialog"); await p.see("não é válida"); await p.see("impressoras"); must(!(await p.eval(() => !!document.querySelector(".changebar"))), "draft changed");
   });

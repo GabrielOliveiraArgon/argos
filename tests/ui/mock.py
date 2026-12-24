@@ -45,7 +45,9 @@ def demo():
             "aliases": [
                 {"id": "servidores", "kind": "address", "values": ["192.168.0.10", "192.168.0.11"], "description": "Servidores"},
                 {"id": "impressoras", "kind": "address", "values": ["192.168.0.40", "192.168.0.41", "192.168.0.42"], "description": "Impressoras"},
-                {"id": "web", "kind": "port", "values": ["80", "443"], "description": "Navegação"}],
+                {"id": "web", "kind": "port", "values": ["80", "443"], "description": "Navegação"},
+                {"id": "paises", "kind": "country", "values": ["RU", "KP"], "description": "Países bloqueados"},
+                {"id": "abuso", "kind": "url", "values": ["https://listas.example.org/abuso.txt"], "description": "Endereços de abuso"}],
             "rules": [
                 {"id": "sem_smb", "action": "drop", "interfaces": ["lan"], "out_interfaces": ["wan1", "wan2"], "protocol": "tcp_udp", "destination": {"ports": ["135-139", "445"]}, "log": True, "description": "Compartilhamento do Windows não sai para a internet"},
                 {"id": "sem_smtp", "action": "reject", "interfaces": ["lan"], "protocol": "tcp", "destination": {"ports": ["25"]}, "log": True, "description": "Envio direto de e-mail"},
@@ -420,6 +422,21 @@ def top(kind: str, hours: int = 24, limit: int = 6):
 def counters():
     t = int(time.time())
     return {r.id: {"packets": (n + 1) * 913 + t % 977, "bytes": (n + 1) * 1048576 * 7 + t % 977 * 900} for n, r in enumerate(S["cfg"].firewall.rules)}
+
+
+@app.get("/api/feeds/lists")
+def feeds():
+    t = time.time()
+    return [{"id": a.id, "entries": 11873 if n else 8421, "updated": t - 7200, "error": "O servidor da lista não respondeu." if a.kind == "url" and a.id not in S.get("fed", {}) else None,
+             "updating": t < S.get("fed", {}).get(a.id, 0)} for n, a in enumerate(x for x in S["cfg"].firewall.aliases if x.kind in ("url", "country"))]
+
+
+@app.post("/api/feeds/{fid}/update")
+def feeds_update(fid: str):
+    if not any(a.id == fid and a.kind in ("url", "country") for a in S["cfg"].firewall.aliases):
+        return err(404, "Esta lista não existe ou ainda não foi aplicada.", "not_found")
+    S.setdefault("fed", {})[fid] = time.time() + 1
+    return {}
 
 
 def sample(gid, name, level, domains, strict=False, note="", **more):
