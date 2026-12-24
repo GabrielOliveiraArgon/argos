@@ -125,9 +125,9 @@ def test_every_route(ready):
                 s.viewer.post("/api/login", json={"username": "ver", "password": PW})
     assert seen >= {("GET", "/api/" + p) for p in (
         "session config revisions revisions/1 status stream metrics/ping logs/dns top/dns rules/counters dns/services dns/profile "
-        "dns/lists dns/check dhcp/leases system/devices").split()} | {("POST", "/api/" + p) for p in (
+        "dns/lists dns/check dhcp/leases feeds/lists system/devices").split()} | {("POST", "/api/" + p) for p in (
         "setup setup/preview login logout config/validate config/apply config/confirm config/rollback revisions/1/restore "
-        "backup backup/restore tools/capture tools/port tools/wol dns/lists/update tools/ping").split()}
+        "backup backup/restore tools/capture tools/port tools/wol dns/lists/update feeds/{alias_id}/update tools/ping").split()}
     assert s.anon.post("/api/nao-existe", headers=X).status_code == 401
     assert s.admin.get("/api/nao-existe").status_code == 404
     assert not s.engine.modules[1].__dict__.get("updated")   # the viewer reached nothing
@@ -324,6 +324,30 @@ def test_live_data(ready):
 def test_tools_refuse_options(ready, tool, target, monkeypatch):
     monkeypatch.setattr(api, "_run", lambda *a, **k: pytest.fail("ran"))
     assert ready.admin.post(f"/api/tools/{tool}", json={"target": target}).status_code == 422
+
+
+def test_feeds(ready):
+    assert ready.viewer.get("/api/feeds/lists").json() == []                 # module not installed
+    assert ready.admin.post("/api/feeds/ruins/update").status_code == 404
+    asked, lists = [], [{"id": "ruins", "entries": 2, "updated": None, "error": None, "updating": False}]
+
+    def update(alias_id):
+        if alias_id != "ruins":
+            raise ValueError("lista de endereços não encontrada ou desativada")
+        asked.append(alias_id)
+    feeds = Mod("feeds", [])
+    feeds.status, feeds.update = lambda: {"lists": lists, "warnings": []}, update
+    ready.engine.modules.append(feeds)
+    app = api.create_app(ready.engine, ready.ctx, metrics=None, wizard=None, setup_cli=None,
+                         sync=SimpleNamespace(router=sync_router, writable=writable))
+    for c, name in ((ready.admin, "admin"), (ready.viewer, "ver")):
+        c.app = c._transport.app = app
+        c.post("/api/login", json={"username": name, "password": PW})
+    assert ready.viewer.get("/api/feeds/lists").json() == lists
+    assert ready.viewer.post("/api/feeds/ruins/update").status_code == 403 and not asked
+    assert ready.admin.post("/api/feeds/ruins/update").json() == {"ok": True} and asked == ["ruins"]
+    r = ready.admin.post("/api/feeds/x/update")
+    assert r.status_code == 404 and "não encontrada" in r.text
 
 
 def test_capture_port_and_wol(ready, monkeypatch):

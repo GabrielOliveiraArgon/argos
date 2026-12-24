@@ -654,6 +654,20 @@ def create_app(engine: Engine, ctx: Context, *, metrics, wizard, setup_cli, sync
         except ValueError:
             raise HTTPException(422, "domínio ou endereço inválido")
 
+    @app.get("/api/feeds/lists")
+    def feeds_lists():
+        return mods["feeds"].status()["lists"] if "feeds" in mods else []
+
+    @app.post("/api/feeds/{alias_id}/update")
+    def feeds_update(alias_id: str):                 # only this node downloads: nothing in the configuration changes
+        try:
+            if "feeds" not in mods:
+                raise ValueError("as listas de endereços não estão instaladas")
+            mods["feeds"].update(alias_id)
+        except ValueError as e:
+            raise HTTPException(404, str(e))
+        return {"ok": True}
+
     @app.get("/api/dhcp/leases")
     def leases():
         return mods["dhcp"].leases()
