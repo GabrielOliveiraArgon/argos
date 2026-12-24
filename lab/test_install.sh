@@ -29,7 +29,7 @@ wait_job() { # name seconds: jobs run detached, since the installer may cut the 
     fw "cat /root/$1.log; exit \$(cat /root/$1.rc)"
 }
 job() { # name, installer arguments
-    fw "rm -f /root/$1.rc; systemd-run -q sh -c $(printf %q "bash /root/push/install.sh $2 >/root/$1.log 2>&1; echo \$? >/root/$1.rc")"
+    fw "rm -f /root/$1.rc; systemd-run -q sh -c $(printf %q "umask 077; bash /root/push/install.sh $2 >/root/$1.log 2>&1; echo \$? >/root/$1.rc")"
     wait_job "$1" 120
 }
 reboot_fw() {
@@ -94,6 +94,7 @@ check "pacotes que faltavam foram instalados" fw "dpkg -s traceroute ethtool"
 check "serviços do Debian não sobem sozinhos" fw "for u in nftables unbound keepalived conntrackd; do test \$(systemctl is-enabled \$u) = masked || exit 1; done"
 check "IP próprio e IP virtual na LAN" fw "for i in \$(seq 40); do ip -4 addr show lan0 | grep -q '192.168.50.1/' && break; sleep 1; done; ip -4 addr show lan0; ip -4 addr show lan0 | grep -q '192.168.50.1/' && ip -4 addr show lan0 | grep -q '192.168.50.2/24'"
 check "segredos fechados" fw "cd /etc/argos; ls -l; for f in config.json tls.key; do test \$(stat -c %a:%U \$f) = 600:root || exit 1; done"
+check "programa legível por todos, configuração e registros não" fw "as='setpriv --reuid nobody --regid nogroup --clear-groups'; \$as cat /opt/argos/current/argos/__init__.py && ! \$as ls /etc/argos && ! \$as cat /etc/argos/config.json && ! \$as ls /var/lib/argos"
 refuse "senha não fica no disco" fw "grep -rs '$PASSWORD' /etc/argos /var/lib/argos"
 panel="curl -ksf --max-time 5 https://192.168.50.1:8443/api/session"
 check "painel responde na LAN pelo IP virtual, já com usuário" client "$panel; $panel | grep -q '\"setup_needed\": *false'"
@@ -145,6 +146,7 @@ refuse "sem origem local, só o atualizador que confere a assinatura (aqui sem v
 grep -q "já está instalado" "$TMP/out" || { echo "FAIL o atualizador não foi chamado"; FAILS=$((FAILS + 1)); }
 check "atualiza" job good "--source /root/push/argos.tar.gz"
 check "configuração e revisões intactas" test "$before" = "$(fw "$state")"
+check "programa continua legível depois de atualizar com umask 077" fw "setpriv --reuid nobody --regid nogroup --clear-groups cat /opt/argos/current/argos/__init__.py"
 check "guarda a versão anterior" fw "ls /opt/argos/releases; test \$(ls /opt/argos/releases | wc -l) = 2 && test -e /opt/argos/current/argos/__main__.py"
 check "regras continuam carregadas" fw "$rules | grep -q 'hook forward'"
 fw "echo '# teste' >/etc/apt/sources.list.d/argos-backports.list"

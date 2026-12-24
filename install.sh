@@ -223,6 +223,7 @@ main() {
 
     WORK=$(mktemp -d)
     trap 'rm -rf "$WORK"' EXIT
+    umask 022                                 # the monitoring agent, not root, reads its checks in here
     install_packages
     fetch "$source" "$ref"
     install -d -m 711 /etc/argos /var/lib/argos
