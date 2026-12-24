@@ -168,3 +168,61 @@ def test_digest_survives_new_fields():
     assert "services" not in c.document() and Config(**c.document()) == c
     assert c.document()["schema_version"] == 1        # migrate.py depends on it
     assert Config(**c.document()).digest() == c.digest() != full(packages=[]).digest()
+
+
+def test_monitoring_opens_only_to_named_servers():
+    c = full(packages=["nrpe", "node_exporter", "wireguard"], services=dict(nrpe_clients=["10.9.9.1"]))
+    assert ServiceInput(None, "tcp", 5666, ["10.9.9.1"]) in c.service_inputs()
+    assert all(x.port != 9100 for x in c.service_inputs())        # installed, but nobody was named
+    with pytest.raises(ValueError):
+        full(packages=["nrpe", "wireguard"], system=dict(web_port=5666))
+
+
+def test_outgoing_openvpn_is_an_interface_without_a_door():
+    pem = "-----BEGIN CERTIFICATE-----\nAAAA\n-----END CERTIFICATE-----\n"
+    link = dict(id="monitor", server="vpn.example.org", port=5005, ca_cert=pem, cert=pem, key=pem, networks=["10.9.9.0/24"])
+    c = full(vpn=dict(openvpn_links=[link]), firewall={})
+    assert c.iface("vpn_monitor").device == "oc_monitor" and all(x.port != 5005 for x in c.service_inputs())
+    static = "-----BEGIN OpenVPN Static key V1-----\nab12\n-----END OpenVPN Static key V1-----\n"
+    full(vpn=dict(openvpn_links=[dict(link, tls_auth=static, username="u", password="p")]), firewall={})
+    for bad in (dict(link, server="a b"), dict(link, gateway="nope"), dict(link, networks=["x"]), dict(link, tls_auth=static, tls_crypt=static),
+                dict(link, username="u"), dict(link, username="u", password="a\nb")):
+        with pytest.raises(ValueError):
+            full(vpn=dict(openvpn_links=[bad]), firewall={})
+
+
+def test_restricted_mode_values():
+    p = dict(id="default", name="Todos", default_action="deny", allowed_domains=["*.gov.br"], allowed_addresses=["200.1.1.5"])
+    d = Dns(policies=[p], danger_domains=["*.Mau.example"])
+    assert d.policies[0].allowed_addresses == ["200.1.1.5"] and d.danger_domains == ["mau.example"]
+    for bad in (dict(danger_domains=["a b"]), dict(policies=[dict(p, allowed_addresses=["x"])]), dict(policies=[dict(p, default_action="x")])):
+        with pytest.raises(ValueError):
+            Dns(**bad)
+
+
+def test_devices():
+    pc = dict(id="pc", name="Balcão 1", macs=["02:00:00:00:00:AB"], person="ana")
+    def make(known, **kw):
+        return full(devices=dict(known=known, people=[dict(id="ana", name="Ana")], **kw))
+    c = make([pc], group_limits=[dict(policy="default", limits=dict(quota=dict(megabytes=100)))])
+    assert c.devices.known[0].macs == ["02:00:00:00:00:ab"] and c.devices.approval == "learn" and not c.devices.site_reports
+    for bad in ([dict(pc, macs=[])], [dict(pc, macs=["ff:ff:ff:ff:ff:ff"])], [dict(pc, macs=["x"])], [dict(pc, person="bia")],
+                [pc, dict(pc, id="b", macs=["02:00:00:00:00:ab"])], [pc, dict(pc, macs=["02:00:00:00:00:01"])]):
+        with pytest.raises(ValueError):
+            make(bad)
+    for bad in (dict(group_limits=[dict(policy="nope", limits={})]), dict(unrecorded_policies=["nope"]), dict(approval_interfaces=["wan1"]),
+                dict(group_limits=[dict(policy="default", limits={})] * 2)):
+        with pytest.raises(ValueError):
+            make([pc], **bad)
+
+
+def test_openvpn_client_addresses():
+    pem = "-----BEGIN CERTIFICATE-----\nAAAA\n-----END CERTIFICATE-----\n"
+    static = "-----BEGIN OpenVPN Static key V1-----\nab12\n-----END OpenVPN Static key V1-----\n"
+    def make(*addresses):
+        return OvpnServer(id="s", network="10.98.0.0/24", ca_cert=pem, ca_key=pem, cert=pem, key=pem, tls_crypt=static,
+                          clients=[dict(id=f"c{n}", certificate=pem, address=a) for n, a in enumerate(addresses)])
+    make("10.98.0.9", None, None)
+    for bad in (["10.98.0.9", "10.98.0.9"], ["10.98.0.1"], ["10.98.0.255"], ["10.97.0.9"], ["x"]):
+        with pytest.raises(ValueError):
+            make(*bad)

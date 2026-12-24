@@ -29,8 +29,12 @@ Complements ARCHITECTURE.md and wins where they differ. Only the integrator edit
 - The model refuses two fixed interfaces on overlapping networks. A WAN by DHCP or PPPoE learns its network only when it connects:
   network puts a text in `status()["warnings"]` when what it received overlaps a LAN, opt or VPN network.
 - dhcp's run() starts and stops argos-dnsmasq from `ctx.state["ha_role"]`, which ha always writes ("standalone" included). Missing: do not start.
-- A WAN with an IPv4 virtual address uses SNAT to it, not masquerade. VRRP packets travel only on LAN and SYNC.
-- ha: `argos.sync.join(address, code, port=8443) -> (revision, Config)`, error `SyncError`; `argos.sync.writable(ctx) -> (bool, reason)`;
+- A WAN with an IPv4 virtual address uses SNAT to it, not masquerade. There is one VRRP instance, on the first LAN with a
+  virtual address, and its vrid is the one that counts; nothing on SYNC or the WANs. For connections to survive a failover, traffic arriving
+  from a WAN without a rule is dropped, never rejected.
+- `/run/argos` exists before argos-keepalived and survives a restart of the daemon.
+- ha: `argos.sync.join(address, code, port=8443) -> (revision, Config, node)`; the caller runs `engine.set_node(node)` before
+  apply. Error `SyncError` (codes include "version"); `argos.sync.writable(ctx) -> (bool, reason)`;
   `GET /ha/pair` with an HMAC of the code. argos-conntrackd starts before argos-keepalived; /run/argos survives restarts.
 - core: `argos.auth.hash_password(password) -> str`; at least 10 characters.
 
@@ -42,20 +46,40 @@ Complements ARCHITECTURE.md and wins where they differ. Only the integrator edit
 - Mask 0xf00000 is the bandwidth class: n << 20 for class n (1-based index in cfg.qos.classes). The firewall sets it from
   `rule.qos_class`, saves it in the ct mark and restores it both ways; qos only reads it.
 
+- `ip rule` priorities: 1000 to 1399 belong to wan, 1401 to 1499 to vpn (from a link's address to table 100+n). Neither touches the other's.
+
 ## Second stage: model
 - `cfg.all_interfaces()` = declared interfaces + one per VPN (`vpn_<id>`, role "vpn"). `cfg.iface(id)` may return None
   (its package is not installed): skip whatever refers to it. Use `interface.l3_device`, never `device`, wherever IP is
   involved: a PPPoE link is `ppp_<id>`.
 - `cfg.service_inputs()` lists the ports ARGOS itself must open; the firewall emits exactly those. Modules never open ports.
   `interfaces is None` means any; an empty list never appears, and the firewall must raise if it sees one.
-- Aliases of kind "country" and "url" match as addresses. The firewall declares the set `alias_<id>` and does
-  `include "/etc/argos/rendered/feeds/<id>.nft"` (always present, maybe empty; a file of `add element` lines written by feeds).
-  feeds refreshes a live set in one nft transaction, without reloading the table. A failed download keeps the last good copy.
+- Aliases of kind "country" and "url" match as addresses. For each enabled one the firewall always declares two sets in inet argos,
+  `alias_<id>` (ipv4_addr) and `alias6_<id>` (ipv6_addr), both `flags interval; auto-merge`, and includes `/etc/argos/rendered/feeds/<id>.nft`.
+  The firewall also declares `ready_<id>` (type nf_proto): feeds puts ipv4 and ipv6 there once every URL of the alias has a copy.
+  That file holds only `add element inet argos <set> { ... }` lines for these three sets, none for an empty family. Missing is fine;
+  malformed stops the ruleset, so feeds validates first and writes atomically. feeds refreshes a live set in one nft transaction,
+  without reloading the table. A failed download keeps the last good copy.
+- `feeds/<id>.nft` does not come from render() and is not in the manifest. At most 300,000 ranges per alias. A negated rule only matches while
+  `ready_<id>` is filled, so a missing list never matches everything; it starts to work, without a reload, when feeds fills the sets. Until then, a warning.
+- 1:1 NAT only translates; the user's rules let traffic in, with the internal address as destination.
 - The firewall also clamps TCP MSS to the path on vpn and pppoe interfaces, and applies `one_to_one`.
 - nft tables besides `inet argos`: `inet argos_ids` (ids) and `inet argos_portal` (portal), each owned only by its module.
 
+## Restricted mode (only what is allowed)
+- Order for a name, in every group that filters: danger (`dns.danger_domains`, and lists with `beats_allowed` that the group uses),
+  then `allowed_domains`, then the group's blocks, then `default_action`. So a scam page inside an allowed broad domain stays blocked.
+- `cartorio.json`: `strict_only` groups go to `allowed_domains` only when `default_action` is "deny". The lists `phishing` and
+  `ameacas` get `beats_allowed: true`.
+- A policy with `filtering: false` is the exempt group (servers, the firewalls): the firewall also leaves its clients out of `force_dns`
+  and of the encrypted DNS block.
+- For a "deny" group the firewall always forces DNS, whatever `force_dns` says, and refuses UDP 443 (QUIC) and ports 853.
+- `only_resolved` (deny groups): from these clients to a WAN, only addresses in `allowed_addresses` or that ARGOS's DNS gave out for an
+  allowed name; the rest is rejected before the user's allow rules. The mechanism is being proved in the lab: wait for it here.
+- Policies have a schedule: outside it a group is not filtered, in the DNS and in the firewall alike.
+
 ## Second stage: modules
-- Order in engine.MODULES: network, feeds, firewall, wan, qos, dns, dhcp, vpn, ids, portal, services, extras, ha.
+- Order in engine.MODULES: network, feeds, firewall, devices, wan, qos, dns, dhcp, vpn, ids, portal, services, extras, ha.
 - A module may have `package: str`, `packages(cfg) -> set[str]` when it serves several, and `router(engine, ctx) -> APIRouter`,
   with relative paths,
   mounted by api at /api/<module name>. The API already asks for a session everywhere and for an admin on every write. A GET that
@@ -67,6 +91,64 @@ Complements ARCHITECTURE.md and wins where they differ. Only the integrator edit
   returns [] and apply() stops its units. `argos.packages.ready(id) -> bool` tells whether the Debian packages are here.
 - Only while ha_role is standalone or master: dhcp, vpn, ddns, portal, upnp, acme. Both nodes: the rest.
 - Units: argos-<tool>.service, provided by the module's own thread in packaging/units/, installed disabled.
+
+- Optional `unload()`, no arguments, idempotent: takes out of the system what apply() put in. The engine calls it only when there is no
+  previous revision, in reverse order, for the modules whose apply() started. The firewall restores ip_forward before deleting its table.
+
+## Devices (see and control traffic per device)
+Based on the design in the project files (`controle-dispositivos/projeto.md`); these names and decisions win over it.
+- `argos/modules/devices.py`, right after firewall in engine.MODULES. Its own table, `inet argos_devices`: control in forward at `filter - 10`,
+  accounting at `filter + 10`, plus an input chain (blocked and waiting devices reach only DHCP, DNS and the portal). The firewall never
+  touches that table. Nobody uses flowtables: pause and accounting would stop working. sysctl net.netfilter.nf_conntrack_acct=1.
+- Never lock out: the address of the session making the request is refused with 409 `self_lockout`. Approval starts in "learn".
+- Permanent things are configuration (`cfg.devices`) and go through the normal apply. Immediate ones are not: `POST/DELETE
+  /api/devices/{id}/pause` ({"minutes": n} or {"until": unix}) changes the kernel set at once and is kept in `shared/pauses.json`.
+- Effective limits: the device's `limits`, else the group's (`group_limits`), else none. The service works out block, quota and time, and
+  writes one verdict per device. On block or pause, also drop its connections (conntrack), both ways.
+- Group of a device: the DNS policy whose `clients` cover its address, most specific first. To move a device to a group the panel gives it a
+  DHCP reservation and puts that address in the policy. An unknown address falls in "default".
+- Speed: qos owns the HTB classes. Device n (1-based index in cfg.devices.known, disabled ones included) has class minor 0x1000 + n, download on
+  the inside interfaces and upload on the WANs, with its effective limits; devices sets `meta priority` from that number. n fits: 5000 at most.
+- Usage: counters per MAC and address, added by difference; hour, day and month in the store, with the node in the key. Each node keeps its
+  own detail and shares only the totals per device and period (`shared/usage-<node>.json`), so quotas survive a failover.
+- Sites per device come from the DNS query log, connections from conntrack. With `site_reports` off nothing is stored per person. Opening a
+  report needs `User.site_reports` and a reason, and is written to the audit log. Policies in `unrecorded_policies` are never stored, neither in
+  the query log. For a viewer without `site_reports` the API leaves client addresses out of the query log.
+- `argos.modules.devices.name_of(address) -> device id | None` for the other screens.
+- Notices: device.new, device.mac_conflict, device.behind_router, device.quota_80, device.quota_reached, device.upload_anomaly.
+- Lessons already tested: `nft reset set` fails on 1.0.6; the TTL test only works in prerouting; reloading the table zeroes the counters, so
+  read them first. Not tested yet: IPv6 traffic, failover, the input chain, kernel 6.1.
+
+## Shared live state
+- `/var/lib/argos/shared/*.json`: live state that is not configuration and must survive a failover (pauses, usage totals). Written atomically,
+  0600, at most 1 MB each. ha copies changed files to the peer over its signed channel within 5 s, and all of them on reconnect. A file
+  `<name>-<node>.json` is written only by that node; any other only by the active one. A BACKUP that becomes MASTER applies what it holds.
+
+## Notary office rules (CNJ)
+- `system.office_class` (1, 2, 3 or not told) only changes advice. The wizard asks it, optional ("class"). The packages screen (ui2) recommends ids
+  to every class, in block mode after a period of detection: the wizard installs no packages. No text of ARGOS claims compliance with any rule.
+- ids: both modes are required. In block mode, if Suricata stops, traffic goes on and a warning shows (queue bypass).
+
+## Monitoring (services)
+- Packages `nrpe` (nagios-nrpe-server, monitoring-plugins-basic) and `node_exporter` (prometheus-node-exporter), on 5666 and 9100, only for
+  `nrpe_clients` / `exporter_clients` (the firewall limits by source, the service too where it can). Both nodes run them.
+- NRPE: `dont_blame_nrpe=0`; every command is fixed. Keep the names a pfSense site already uses, so the Nagios server changes little:
+  check_load, check_root, check_var, check_swap, check_ram, check_uptime, check_version, check_temperature, check_zombie_procs,
+  check_total_procs, check_users, check_ip_externo, and per device check_interface_status_<device>, check_wan_connection_<device>,
+  check_wan_ip_<device>, check_lan_ip_<device>. New: check_ha_role, check_ha_sync, check_dns, check_update.
+- DDNS `dyndns2`: always HTTPS, `https://<server>/nic/update?hostname=`; ddns.com.br is server members.ddns.com.br. Only the active node
+  updates, with the address of the gateway in use, again after a failover.
+- `vpn.openvpn_links` (vpn, device oc_<id>, interface vpn_<id>): ARGOS as client of a remote server. Runs on the active node, ignores pushed
+  routes (`networks` says what goes through), reconnects after a WAN failover. Nothing enters from it without a rule or service_inputs.
+  A pfSense link with allow_compression "yes" or "asym" becomes `legacy_lzo: true` with a note: ARGOS reads compressed packets, never sends them.
+
+## pfSense import (own module, last)
+- `argos/pfsense.py`: `convert(xml: bytes) -> (document, notes)`, pure. Refuses DOCTYPE. Covers interfaces, gateways and tiers, aliases, rules,
+  port forwards, 1:1, virtual IPs, DHCP with reservations, DDNS, OpenVPN client, NRPE commands and squidGuard categories
+  (`!name` blocked -> danger_domains, allowed names -> allowed_domains, `!all` -> default_action deny, unrestricted IPs -> an exempt group).
+  Never imports users or password hashes. `notes` lists, in pt-BR, everything it could not carry over, such as URL expressions.
+- The XML has secrets: handled in memory only, never logged or stored. The result goes to the panel for review, then a normal apply.
+  Tests use invented files only.
 
 ## Packages
 - `argos/data/packages.json`: [{id, name, description (pt-BR), debs, units, memory_mb}]. A closed catalog: only Debian packages by
