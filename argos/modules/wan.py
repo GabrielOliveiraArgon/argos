@@ -123,7 +123,9 @@ class Link:
         problem = ("sessão PPPoE desconectada" if self.ppp and not self.carrier else
                    "cabo desconectado" if not self.carrier else
                    "sem próximo salto (concessão DHCP)" if not self.hop else None)
-        if problem and not self.fresh:
+        if self.fresh:
+            pass
+        elif problem:
             self.last_bad = now
         elif bad:
             self.last_bad = max(self.last_bad, bad[-1][1])
