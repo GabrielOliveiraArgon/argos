@@ -25,17 +25,16 @@ Os campos da configuração estão em `argos/model.py` (classe `Vpn`).
 - Interfaces, rotas e regras criadas e removidas num kernel de verdade, em rede isolada.
 - OpenVPN 2.6.19 de verdade: conexão, ping, pessoa revogada recusada, certificado trocado recusado, cliente importado de um arquivo `.ovpn`, com `tls-crypt` e login.
 
-## O que já foi testado em máquinas virtuais (Debian 13, commit d3b9294)
+## O que já foi testado em máquinas virtuais (Debian 13)
 
 - WireGuard com celular e filial, OpenVPN para pessoas, três servidores OpenVPN remotos (sem compressão, LZO e LZ4 enviado pelo servidor) e IPsec, todos com tráfego.
-- Troca planejada e queda de energia: tudo volta no outro firewall. WireGuard em cerca de 16 segundos, OpenVPN das pessoas em cerca de 40, o resto em menos de 1 depois disso.
+- Troca planejada e queda de energia: tudo volta no outro firewall. WireGuard em cerca de 16 segundos, OpenVPN das pessoas em cerca de 10, o resto em menos de 1 depois disso.
 - Troca de link de internet, pessoa revogada, túnel derrubado que se refaz, nenhuma chave nos registros, AppArmor sem recusas.
 
 ## O que falta testar
 
-- Leitura do QR code: falhou no teste, em investigação.
+- Leitura do QR code em máquina virtual. O desenho antigo deixava frestas entre os pontos e não era lido em alguns tamanhos. Corrigido e conferido fora da VM, com o mesmo leitor (zbar) e no Chrome; falta repetir na VM e num celular.
 - Um arquivo `.ovpn` real, exportado para um cartório.
-- Troca mais rápida para as pessoas no OpenVPN: o tempo de espera caiu de 60 para 30 segundos depois do teste.
 - O aviso de cliente sem tráfego com a espera real de um minuto (só tem teste unitário).
 
 

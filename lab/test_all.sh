@@ -1,7 +1,7 @@
 #!/bin/bash
 # The whole system: installs the pair as a person would and uses it through the panel's API and from a computer behind it.
 #   ARGOS_LAB_DIR=... ARGOS_LAB_LIMIT=3600 lab/lab.py turn int lab/test_all.sh int      PYTHON: interpreter with pycdlib. KEEP=1 leaves it up.
-# PART: 1 (default) installs, uses and cuts cables; 2 is attack, bad luck and load; import brings an invented pfSense backup to a single firewall.
+# PART: 1 (default) installs, uses and cuts cables; 2 is attack, bad luck and load; import brings an invented pfSense backup to a single firewall, pair to two.
 set -u
 L=${1:?lab name}; ROOT=$(cd "$(dirname "$0")/.." && pwd); T=$(mktemp -d); FAILS=0; PART=${PART:-1}
 [ "$PART" = 2 ] && export ARGOS_LAB_MEM=${ARGOS_LAB_MEM:-1024}
@@ -90,11 +90,16 @@ P')
 lab ssh "$L" fw2 "systemd-run -q sh -c $(printf %q "python3 /root/push/drive.py '2|sync0|172.31.0.2/30||$code' 'cat /root/push/install.sh | bash -s -- --source /root/push/argos.tar.gz' >/root/inst.log 2>&1; echo \$? >/root/inst.rc")"
 wait_install 2 >"$T/out" 2>&1; r=$?; ok $r "o firewall 2 entra com o código"; [ $r = 0 ] || { cat "$T/out"; exit 1; }
 
+if [ "$PART" = pair ]; then
+    phase role 1 master; phase import_pair; phase state
+    lab kill "$L" fw1; phase role 2 master; phase broken "importado, firewall 1 desligado"
+    echo "== $FAILS falha(s)"; [ "$FAILS" = 0 ]; exit
+fi
 if [ "$PART" = 2 ]; then
     phase role 1 master; phase locked; sleep 12               # the addresses go to the other firewall every 5 s
     lab kill "$L" fw1; phase role 2 master; phase still_locked "firewall 1 desligado"
     lab up "$L" fw1 >/dev/null 2>&1; phase role 1 master; phase still_locked "firewall 1 de volta"
-    phase restore; phase hostile; sleep 60
+    phase restore; phase daily_copy; phase hostile; sleep 60
 
     isp 'tc qdisc add dev wan0 root netem loss 60%'; phase link 10.10.2; isp 'tc qdisc del dev wan0 root'; phase link 10.10.1; phase events caiu
 

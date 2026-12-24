@@ -361,6 +361,46 @@ def phase_import():
     check("a regra importada bloqueia só o Balcao", not other("see", OTHER, "8443") and other("see", OTHER) and opens(OTHER, 8443))
 
 
+PAIR = (PF.replace("<ipaddr>192.168.50.1</ipaddr>", "<ipaddr>192.168.50.2</ipaddr>").replace("</lan></interfaces>", """</lan>
+<opt1><enable/><if>em2</if><descr>SYNC</descr><ipaddr>172.31.0.1</ipaddr><subnet>30</subnet></opt1></interfaces>
+<virtualip><vip><mode>carp</mode><interface>lan</interface><vhid>7</vhid><uniqid>abc</uniqid><password>SEGREDO-INVENTADO</password>
+<subnet>192.168.50.1</subnet><subnet_bits>24</subnet_bits></vip></virtualip>
+<hasync><pfsyncinterface>opt1</pfsyncinterface><pfsyncpeerip>172.31.0.2</pfsyncpeerip><password>SEGREDO-INVENTADO</password></hasync>"""))
+
+
+def phase_import_pair():
+    """Into a pair that is already working: it has to stay a pair, with its own secret."""
+    a = Api(); a.login()
+    x = {"file": PAIR, "devices": {"em0": "wan0", "em1": "lan0", "em2": "sync0"}, "peer": {"lan": "192.168.50.3/24", "wan": "10.10.1.3/24"}}
+    code, r = a.call("POST", "/api/import/pfsense", {**x, "check": True})
+    check("dupla: confere o backup do pfSense", code == 200 and not r["errors"], (code, r.get("errors", r)))
+    check("dupla: nenhum segredo volta ao navegador", "SEGREDO-INVENTADO" not in json.dumps(r))
+    code, r = a.call("POST", "/api/import/pfsense", {**x, "check": False}, timeout=90)
+    check("dupla: aplica", code == 200, (code, r))
+    code, r = a.call("POST", "/api/config/confirm", {})
+    check("dupla: confirma", code == 200, (code, r))
+    a = Api(); check("dupla: a senha do painel continua valendo", a.login()[0] == 200)
+    check("dupla: os dois se sincronizam de novo", until(60, lambda: (a.call("GET", "/api/status")[1].get("peer") or {}).get("in_sync")),
+          a.call("GET", "/api/status")[1].get("peer"))
+    check("dupla: a rede sai pela placa escolhida", until(20, lambda: opens(OTHER) == "10.10.1.2"), opens(OTHER))
+
+
+def phase_daily_copy():
+    a = Api(); a.login()
+    phrase = "frase-da-copia-diaria"
+    apply(a, "senha da cópia diária", lambda c: c["services"].update(auto_backup_passphrase=phrase))
+    copies = until(150, lambda: a.call("GET", "/api/services/backups")[1])
+    check("a cópia diária aparece", copies, copies)
+    want = a.call("GET", "/api/config")[1]["config"]
+    file = json.dumps(a.call("GET", f"/api/services/backups/{copies[0]['name']}")[1])
+    apply(a, "alteração depois da cópia", lambda c: c["system"].update(site_name="Depois da copia"))
+    code, x = a.call("POST", "/api/backup/restore", {"file": file, "passphrase": phrase}, timeout=90)
+    check("restaura a cópia diária", code == 200, (code, x))
+    a.call("POST", "/api/config/confirm", {})
+    a = Api(); a.login()
+    check("volta como estava na cópia", a.call("GET", "/api/config")[1]["config"] == want)
+
+
 def phase_locked():
     a = Api(); a.login()
     apply(a, "DNS do provedor de teste", lambda c: c["dns"].update(upstream_mode="forward", upstreams=["10.10.1.1"], dnssec=False))
