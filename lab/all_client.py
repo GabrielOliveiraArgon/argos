@@ -479,6 +479,7 @@ def phase_flood(n):
     print(f"MEASURED {n} conexões pedidas em {took:.1f} s, na tabela {' de '.join(count)}")
     t = time.time(); ok = opens(OTHER); t = time.time() - t
     print(f"MEASURED abrir uma conexão nova durante a carga: {t * 1000:.0f} ms")
+    check("todas cabem na tabela", int(count[0]) > n * 0.9, count)
     check("durante a carga a rede navega e o DNS responde", ok and ask("www.gov.br"), (ok, count))
     check("e o painel responde", Api().login()[0] == 200)
     phase_memory()

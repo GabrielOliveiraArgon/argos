@@ -5,6 +5,8 @@ rules (first match wins), port forwards, default drop.
 """
 import ipaddress
 import json
+import logging
+import os
 import re
 import subprocess
 from datetime import datetime
@@ -16,6 +18,7 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 from ..contracts import RENDERED, Context, File
 from ..model import Alias, Config, Endpoint, OneToOneNat, PortForward, Rule, Schedule, locked_policies
 
+log = logging.getLogger("argos.firewall")
 PATH = str(RENDERED / "argos.nft")
 FEEDS = RENDERED / "feeds"
 FED = ("country", "url")                                 # aliases filled by the feeds module
@@ -24,6 +27,8 @@ FAMILIES = {4: ("ipv4", "ip"), 6: ("ipv6", "ip6")}
 ACTIONS = {"allow": "accept", "drop": "drop"}
 WEEK = 7 * 1440
 FORWARDING = [Path("/proc/sys/net/ipv4/ip_forward"), Path("/proc/sys/net/ipv6/conf/all/forwarding")]
+# How many connections the kernel follows. Its own default is 8192 with 1 GB of memory, few for an office.
+TRACKED = [Path("/proc/sys/net/netfilter/nf_conntrack_buckets"), Path("/proc/sys/net/netfilter/nf_conntrack_max")]
 
 
 def _doh() -> List[str]:
@@ -686,6 +691,14 @@ class FirewallModule:
             if path.exists() and path.read_text().strip() != "1":
                 self.before.setdefault(path, path.read_text())
                 path.write_text("1")
+        most = min(262144, os.sysconf("SC_PHYS_PAGES") * os.sysconf("SC_PAGE_SIZE") // 8192)     # at most 5% of the memory
+        for path, want in zip(TRACKED, (most // 4, most)):
+            try:
+                if path.exists() and int(path.read_text()) < want:
+                    self.before.setdefault(path, path.read_text())
+                    path.write_text(str(want))
+            except OSError as e:                     # the rules are in place: the office works with fewer
+                log.warning("%s: %s", path.name, e)
 
     def unload(self) -> None:
         """Back to how the machine was found. Routing stops first, so nothing is routed unfiltered."""

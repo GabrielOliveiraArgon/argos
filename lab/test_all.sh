@@ -91,7 +91,7 @@ lab ssh "$L" fw2 "systemd-run -q sh -c $(printf %q "python3 /root/push/drive.py 
 wait_install 2 >"$T/out" 2>&1; r=$?; ok $r "o firewall 2 entra com o código"; [ $r = 0 ] || { cat "$T/out"; exit 1; }
 
 if [ "$PART" = 2 ]; then
-    phase role 1 master; phase locked
+    phase role 1 master; phase locked; sleep 12               # the addresses go to the other firewall every 5 s
     lab kill "$L" fw1; phase role 2 master; phase still_locked "firewall 1 desligado"
     lab up "$L" fw1 >/dev/null 2>&1; phase role 1 master; phase still_locked "firewall 1 de volta"
     phase restore; phase hostile; sleep 60

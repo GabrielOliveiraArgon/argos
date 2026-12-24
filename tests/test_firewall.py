@@ -296,11 +296,15 @@ class Nft:
 def test_apply_loads_only_what_changed(monkeypatch, tmp_path):
     switch = tmp_path / "ip_forward"
     switch.write_text("0")
+    buckets, most = tmp_path / "buckets", tmp_path / "max"
+    buckets.write_text("8192"), most.write_text("99999999")
     monkeypatch.setattr(firewall, "FORWARDING", [switch])
+    monkeypatch.setattr(firewall, "TRACKED", [buckets, most])
     nft = Nft()
     monkeypatch.setattr(firewall, "_nft", nft)
     module.apply(Config.parse_obj(BASE), "a", [])
     assert ("-f", PATH) not in nft.calls and switch.read_text() == "1"
+    assert int(buckets.read_text()) > 8192 and most.read_text() == "99999999"        # raised, never lowered
     module.apply(Config.parse_obj(BASE), "a", [PATH])
     assert ("-f", PATH) in nft.calls
     # Rules refused: routing stays off.
