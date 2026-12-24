@@ -69,10 +69,12 @@ REAL_PLACED = up.PLACED
 
 class Store:
     def __init__(self):
-        self.log = []
+        self.log, self.audit = [], []
 
     def event(self, level, source, message, data=None):
         self.log.append((level, message))
+        if source == "audit":
+            self.audit.append(message)
 
 
 @pytest.fixture
@@ -548,14 +550,37 @@ def test_peer_cannot_push_an_unsigned_older_or_unasked_version(launched, release
 
 # ---------- routes ----------
 def test_routes(launched, monkeypatch):
-    app, e = FastAPI(), Engine(automatic=False)
-    app.include_router(up.router(e, Context("a", lambda: e.cfg, Store())))
+    app, e, store = FastAPI(), Engine(automatic=False), Store()
+
+    @app.middleware("http")
+    async def user(request, call_next):
+        request.scope["argos_user"] = ("maria", "admin")
+        return await call_next(request)
+    app.include_router(up.router(e, Context("a", lambda: e.cfg, store)))
     c = TestClient(app)
     monkeypatch.setattr(up, "latest", lambda: (NEW, "novidades"))
     assert set(c.get("/api/update").json()) >= {"current", "latest", "checked_at", "notes", "state", "error"}
     assert c.post("/api/update/install", json={}).status_code == 409
     assert c.post("/api/update/check", json={}).json()["latest"] == NEW
     assert c.post("/api/update/install", json={}).json()["state"] == "preparing"
+    assert store.audit == [f"Atualização para a versão {NEW} pedida por maria"]           # the refused one is not there
+
+
+def test_only_what_a_person_asked_is_audited(launched, monkeypatch):
+    monkeypatch.setattr(up, "latest", lambda: (NEW, ""))
+    for by_hand in (False, True):
+        e, store = Engine(automatic=not by_hand), Store()
+        u = up.Updater(e, Context("a", lambda: e.cfg, store))
+        u.put(want=None, launched=None)
+        if by_hand:
+            up.REQUEST.touch()
+        else:
+            u.request(NEW)
+        monkeypatch.setattr(u, "launch", lambda *a: None)
+        monkeypatch.setattr(up, "fetch", lambda v: None)
+        u.step()
+        assert u.s["want"] == NEW
+        assert store.audit == ([f"Atualização para a versão {NEW} pedida pelo terminal"] if by_hand else [])
 
 
 def test_peer_route_needs_the_pair_key(launched, monkeypatch):

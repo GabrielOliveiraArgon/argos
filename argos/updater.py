@@ -490,8 +490,8 @@ class Updater:
                 return "este firewall é o reserva, atualize pelo principal"
         return None
 
-    def request(self, version: Optional[str]) -> None:
-        """Someone pressed the button."""
+    def request(self, version: Optional[str], by: Optional[str] = None) -> None:
+        """`by` is who pressed the button, None for an automatic update."""
         with self.lock:
             if self.s.get("want") or self.s.get("launched") or self.s.get("undo"):
                 raise UpdateError("uma atualização já está em andamento")
@@ -503,6 +503,8 @@ class Updater:
             if reason:
                 raise UpdateError(reason)
             self.put(want=version, error=None, waiting=None)
+        if by:
+            self.ctx.store.event("info", "audit", f"Atualização para a versão {version} pedida {by}")
 
     def give_up(self, why: str) -> None:
         """Ends the attempt. In a pair the other node may already be ahead: undo looks into it."""
@@ -517,7 +519,7 @@ class Updater:
         if REQUEST.exists():
             try:
                 self.check()
-                self.request(self.available())
+                self.request(self.available(), "pelo terminal")
             except UpdateError as e:
                 self.put(error=str(e))
             finally:
@@ -709,9 +711,9 @@ def router(engine: Any, ctx: Any) -> APIRouter:
         return me.status()
 
     @r.post("/api/update/install")
-    def install():
+    def install(request: Request):
         try:
-            me.request(me.available())
+            me.request(me.available(), f"por {request.scope['argos_user'][0]}")
         except UpdateError as e:
             raise HTTPException(409, str(e))
         return me.status()

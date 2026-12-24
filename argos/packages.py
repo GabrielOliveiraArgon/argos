@@ -124,10 +124,10 @@ class Packages:
             self._want(id_, install, user)
             self.failed.pop(id_, None)
             job["state"] = "done"
-            self.ctx.store.event("info", "packages", f"Pacote {name} {'instalado' if install else 'removido'} por {user}")
+            self.ctx.store.event("info", "audit", f"Pacote {name} {'instalado' if install else 'removido'} por {user}")
         except Exception as e:
             job.update(state="failed", error=str(e))
-            self.ctx.store.event("error", "packages", f"Pacote {name} não foi {'instalado' if install else 'removido'}: {e}")
+            self.ctx.store.event("error", "audit", f"Pacote {name} não foi {'instalado' if install else 'removido'}, a pedido de {user}: {e}")
         finally:
             self._one.release()
 

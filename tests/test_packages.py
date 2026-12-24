@@ -88,6 +88,7 @@ def test_install_and_remove_keep_the_settings(s):
     assert row["installed"] and row["ready"] and row["job"] is None
     assert finished(c, c.post("/api/packages/snmp/remove"))["state"] == "done"
     assert s.engine.cfg.packages == [] and s.engine.cfg.services.snmp_clients == ["10.0.0.9"]
+    assert [(e[1], e[2].split()[-1]) for e in s.log] == [("audit", "maria")] * 2
 
 
 def test_failed_apt_changes_nothing(s):
@@ -95,6 +96,7 @@ def test_failed_apt_changes_nothing(s):
     s.fail = True
     job = finished(c, c.post("/api/packages/ids/install"))
     assert (job["state"], job["error"]) == ("failed", "sem internet") and s.engine.rev == 1
+    assert s.log[0][:2] == ("error", "audit") and "maria" in s.log[0][2]
     s.fail = False                                   # and the next try is not locked out
     assert finished(c, c.post("/api/packages/ids/install"))["state"] == "done"
 
@@ -131,7 +133,7 @@ def test_peer_without_internet_reports_once_and_retries_later(s):
     s.fail = True
     for _ in range(3):
         pk.service.reconcile()
-    assert s.apt == ["snmp"] and len(s.log) == 1 and s.engine.started == 0
+    assert s.apt == ["snmp"] and len(s.log) == 1 and s.log[0][1] == "packages" and s.engine.started == 0
     pk.service._retry.clear()
     s.fail = False
     pk.service.reconcile()
