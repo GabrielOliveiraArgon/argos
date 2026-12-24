@@ -187,7 +187,7 @@ def _server(cfg, t):
     active = [c for c in t.clients if c.enabled and not c.revoked]
     out = _openvpn_common(dev, t.protocol, True)
     out += [f"port {t.port}", "topology subnet", f"server {net.network_address} {net.netmask}",
-            "keepalive 10 60", f"data-ciphers {MODERN}", "dh none", "remote-cert-tls client",
+            "keepalive 10 30", f"data-ciphers {MODERN}", "dh none", "remote-cert-tls client",
             # Only the listed certificates enter, so a revoked one is out even if its name is used again.
             f"client-config-dir {CCD}/{dev}", "ccd-exclusive"]
     if t.protocol == "udp":
