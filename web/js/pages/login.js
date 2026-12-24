@@ -47,7 +47,7 @@ const next = (cidr, n) => { const [o, p] = split(cidr); return `${o[0]}.${o[1]}.
 const host = (cidr, n) => { const [o] = split(cidr); return `${o[0]}.${o[1]}.${o[2]}.${n}`; };
 
 function wizard(root, done) {
-  const a = { token: "", username: "", password: "", site_name: "", second: false, state: "", filter: "deny", exempt: [], ha: true, lan_ip: "192.168.0.1/24", dhcp: false, wans: 2 };
+  const a = { token: "", username: "", password: "", site_name: "", second: false, state: "", office_class: null, filter: "deny", exempt: [], ha: true, lan_ip: "192.168.0.1/24", dhcp: false, wans: 2 };
   let devices = [], step = 0;
   const devOpts = () => devices.map((d) => [d.device, `${d.device} (${d.mac}) ${d.up ? "com cabo" : "sem cabo"}${d.addresses.length ? `, ${d.addresses[0]}` : ""}`]);
   const distinct = (keys) => (v, out) => { const others = keys.map((k) => out[k]).filter(Boolean); return others.includes(v) ? "Esta porta já foi escolhida para outra função." : null; };
@@ -71,6 +71,7 @@ function wizard(root, done) {
     { title: "O cartório e a rede interna", text: "Estes dados mudam de um cartório para outro.", skip: () => a.second, fields: () => [
       { k: "site_name", label: "Nome do cartório", req: true, len: 80, ph: "Ex.: 1º Ofício de Notas" },
       { k: "state", label: "Estado", type: "select", opts: [["", "Escolha"], ...UF.map((u) => [u, u])], req: true, help: "Libera os sites das centrais do estado." },
+      { k: "office_class", label: "Classe do cartório no CNJ (opcional)", type: "select", opts: [[null, "Não informar"], [1, "Classe 1"], [2, "Classe 2"], [3, "Classe 3"]], help: "Só muda as recomendações do painel." },
       { k: "lan_dev", label: "Porta da rede interna (LAN)", type: "select", opts: devOpts(), req: true },
       { k: "lan_ip", label: "IP que os computadores usam como gateway", req: true, check: V.cidr, help: "Com o prefixo da rede. Ex.: 192.168.0.1/24." },
       { k: "dhcp", label: "Distribuir IPs automaticamente (DHCP)", type: "switch", help: "Deixe desligado se outro equipamento já faz isso." },
@@ -100,7 +101,7 @@ function wizard(root, done) {
     if (a.second) return { node: "b", lan: { device: a.lan_dev }, sync: { device: a.sync_dev }, pair: { address: a.peer, token: a.code } };
     const w = (n) => ({ device: a[`w${n}_dev`], mode: a[`w${n}_mode`], name: a[`w${n}_name`] || `Link ${n}`, monitor: a[`w${n}_mon`], ...(a[`w${n}_mode`] === "static" ? { address: a[`w${n}_addr`] } : {}), ...(["static", "keep"].includes(a[`w${n}_mode`]) ? { gateway: a[`w${n}_gw`] } : {}), ...(a[`w${n}_mode`] === "pppoe" ? { pppoe_user: a[`w${n}_user`], pppoe_password: a[`w${n}_pass`] } : {}) });
     const wans = a.wans === 2 ? [w(1), w(2)] : [w(1)];
-    return { site_name: a.site_name, node: "a", state: a.state, filter: { mode: a.filter, exempt: a.exempt }, lan: { device: a.lan_dev, address: a.ha ? a.node_a : a.lan_ip }, wans,
+    return { site_name: a.site_name, node: "a", state: a.state, ...(a.office_class ? { class: a.office_class } : {}), filter: { mode: a.filter, exempt: a.exempt }, lan: { device: a.lan_dev, address: a.ha ? a.node_a : a.lan_ip }, wans,
       sync: a.ha ? { device: a.sync_dev, address: "172.31.255.1/30" } : null,
       dhcp: { enabled: a.dhcp, start: a.dhcp_start || host(a.lan_ip, 100), end: a.dhcp_end || host(a.lan_ip, 200) },
       ha: a.ha ? { enabled: true, lan_vip: a.lan_ip, peer_lan: a.node_b, peer_sync: "172.31.255.2/30", wans: wans.map((_, i) => ({ vip: a[`vip${i + 1}`] || null, peer_address: a[`peer${i + 1}`] || null })) } : null };

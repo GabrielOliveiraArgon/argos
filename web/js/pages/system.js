@@ -15,8 +15,8 @@ export default function (root, ctx) {
 
 function general(body, ctx) {
   const zones = Intl.supportedValuesOf("timeZone").filter((z) => z.startsWith("America/")); const tz = S.draft.system.timezone; if (!zones.includes(tz)) zones.unshift(tz);
-  const keys = ["site_name", "timezone", "web_port", "web_interfaces", "ssh_port", "log_retention_days", "metrics_retention_days", "syslog_remote"];
-  ctx.draw(() => mount(body, settings("Geral", null, [{ k: "site_name", label: "Nome do cartório", len: 80 }, { k: "timezone", label: "Fuso horário", type: "select", opts: zones.map((z) => [z, z.replace("America/", "").replace("Sao_Paulo", "São Paulo (Brasília)").replace(/_/g, " ").replace(/\//g, ", ")]) },
+  const keys = ["site_name", "office_class", "timezone", "web_port", "web_interfaces", "ssh_port", "log_retention_days", "metrics_retention_days", "syslog_remote"];
+  ctx.draw(() => mount(body, settings("Geral", null, [{ k: "site_name", label: "Nome do cartório", len: 80 }, { k: "office_class", label: "Classe do cartório no CNJ", type: "select", opts: [[null, "Não informar"], [1, "Classe 1"], [2, "Classe 2"], [3, "Classe 3"]], help: "Só muda as recomendações que o painel mostra." }, { k: "timezone", label: "Fuso horário", type: "select", opts: zones.map((z) => [z, z.replace("America/", "").replace("Sao_Paulo", "São Paulo (Brasília)").replace(/_/g, " ").replace(/\//g, ", ")]) },
     { k: "web_interfaces", label: "Abrir o painel a partir de", type: "checks", opts: ifOpts(), help: "Nenhuma marcada: rede interna e SYNC. Evite liberar pela internet, prefira a VPN." }, { k: "log_retention_days", label: "Guardar registros por (dias)", type: "number", min: 1, max: 3650, req: true }, { k: "metrics_retention_days", label: "Guardar métricas por (dias)", type: "number", min: 1, max: 3650, req: true },
     { k: "web_port", label: "Porta do painel", type: "number", min: 1, max: 65535, req: true, more: true }, { k: "ssh_port", label: "Porta do SSH", type: "number", min: 1, max: 65535, req: true, more: true, help: "Precisa ser a mesma configurada no Debian." },
     { k: "syslog_remote", label: "Enviar registros para outro servidor", nul: true, ph: "192.168.0.10:514", more: true, check: (v) => { const [ip, p, x] = v.split(":"); return x === undefined && !V.ip4(ip) && p && !V.port(p) ? null : "Use IP e porta, como 192.168.0.10:514."; } }], () => S.draft.system, (c, v) => { for (const k of keys) c.system[k] = v[k]; })));
@@ -30,19 +30,20 @@ function userForm(x) {
   sheet(x ? `Usuário ${x.username}` : "Novo usuário", [
     ...(x ? [] : [{ k: "username", label: "Usuário", req: true, map: (v) => v.toLowerCase(), check: (v) => (!/^[a-z][a-z0-9._-]{0,31}$/.test(v) ? "Comece com letra e use só letras sem acento, números, ponto, hífen ou _." : S.draft.system.users.some((u) => u.username === v) ? "Este usuário já existe." : null) }]),
     { k: "role", label: "Pode", type: "seg", opts: [["admin", "Alterar tudo"], ["viewer", "Só consultar"]], check: (v) => (x?.role === "admin" && v !== "admin" && admins === 1 ? "Este é o único administrador." : null) },
+    { k: "site_reports", label: "Ver o relatório de sites por pessoa", type: "switch", help: "Permissão à parte: nem o administrador tem por padrão. Cada abertura pede um motivo e fica registrada." },
     { k: "password", label: x ? "Nova senha" : "Senha", type: "password", req: !x, auto: "new-password", check: V.password, help: x ? "Mínimo de 10 caracteres. Vazio mantém a atual." : "Mínimo de 10 caracteres." }, { k: "password2", label: "Repita a senha", type: "password", auto: "new-password", if: (v) => !!v.password, req: true, check: (v, o) => (v === o.password ? null : "As senhas são diferentes.") },
     { k: "totp", label: "Pedir código do celular ao entrar", type: "switch", help: "Protege a conta mesmo que a senha vaze." },
     { k: "key", type: "note", if: (v) => v.totp && !had, label: note("", h("p", "No aplicativo de autenticação, adicione uma conta com esta chave:"), h("p.break.tn", h("strong", { style: { userSelect: "all" } }, secret.match(/.{4}/g).join(" "))), h("p", h("a", { href: uri }, "Abrir no aplicativo deste aparelho"))) },
     { k: "totp_code", label: "Código que o aplicativo mostra", req: true, ph: "000000", auto: "one-time-code", if: (v) => v.totp && !had, check: (v) => (/^\d{6}$/.test(v) ? null : "São seis números."), help: "O código muda a cada 30 segundos. Aplique logo depois de salvar." },
-  ], { role: x?.role || "viewer", totp: had }, (v) => edit((c) => {
-    const u = c.system.users.find((y) => y.username === x?.username) || { username: v.username }; u.role = v.role;
+  ], { role: x?.role || "viewer", site_reports: !!x?.site_reports, totp: had }, (v) => edit((c) => {
+    const u = c.system.users.find((y) => y.username === x?.username) || { username: v.username }; u.role = v.role; u.site_reports = v.site_reports;
     if (v.password) u.password = v.password; if (!v.totp) { u.totp_secret = null; delete u.totp_code; } else if (!had) { u.totp_secret = secret; u.totp_code = v.totp_code; }
     if (!x) c.system.users.push(u);
   }));
 }
 function users(body, ctx, acts) {
   ctx.draw(() => { const all = S.draft.system.users, admins = all.filter((u) => u.role === "admin").length; mount(acts, addBtn("Novo usuário", () => userForm()));
-    mount(body, panel(null, table([{ label: "Usuário", cell: (u) => [h("strong", u.username), u.username === S.session.user && h("span.sub", "você")] }, { label: "Permissão", cell: (u) => (u.role === "admin" ? "Altera tudo" : "Só consulta") }, { label: "Segunda etapa", cell: (u) => (u.totp_secret ? tag("Ligada", "good") : tag("Desligada", u.role === "admin" ? "warn" : "")) },
+    mount(body, panel(null, table([{ label: "Usuário", cell: (u) => [h("strong", u.username), u.username === S.session.user && h("span.sub", "você")] }, { label: "Permissão", cell: (u) => [u.role === "admin" ? "Altera tudo" : "Só consulta", u.site_reports && h("span.sub", "Vê sites por pessoa")] }, { label: "Segunda etapa", cell: (u) => (u.totp_secret ? tag("Ligada", "good") : tag("Desligada", u.role === "admin" ? "warn" : "")) },
       { label: "", cls: "act", cell: (u) => canEdit() && [iconBtn("edit", `Editar ${u.username}`, () => userForm(u)), iconBtn("trash", `Remover ${u.username}`, async () => { if (await ask("Remover usuário", `${u.username} perde o acesso ao painel quando você aplicar.`, "Remover")) tryEdit((c) => { c.system.users = c.system.users.filter((y) => y.username !== u.username); }).catch(() => {}); }, { disabled: u.username === S.session.user || (u.role === "admin" && admins === 1) })] }], all), { flush: true })); });
 }
 
