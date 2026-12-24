@@ -1,0 +1,375 @@
+"""The pfSense importer, over invented files only: every name, address and secret here is made up."""
+import base64
+import json
+import re
+import subprocess
+from types import SimpleNamespace
+
+import pytest
+
+from argos import api, pfsense
+from argos.model import Config
+from argos.modules import dhcp, dns, firewall, vpn
+from argos.pfsense import Refused, convert
+from test_api import X, ready, s, sync_router, writable  # noqa: F401  (fixtures)
+from test_core import PW
+
+SECRET = "segredo-inventado-123"
+
+
+def b64(text):
+    return base64.b64encode(text.encode()).decode()
+
+
+@pytest.fixture(scope="module")
+def pems():
+    ca = vpn.openvpn_authority()
+    cert, key = vpn.issue("cliente", "client", ca["ca_cert"], ca["ca_key"])
+    return ca["ca_cert"], cert, key
+
+
+WAN = "<wan><enable/><if>em0</if><descr>LINK A</descr><ipaddr>dhcp</ipaddr></wan>"
+LAN = "<lan><enable/><if>em1</if><descr>LAN</descr><ipaddr>192.0.2.2</ipaddr><subnet>24</subnet></lan>"
+ANY = "<source><any/></source><destination><any/></destination>"
+
+
+def backup(body="", interfaces="", wan=WAN, lan=LAN):
+    return f'<?xml version="1.0"?><pfsense><version>23.3</version><interfaces>{wan}{lan}{interfaces}</interfaces>{body}</pfsense>'.encode()
+
+
+def rule(what="", kind="pass", interface="lan", ends=ANY, name="r"):
+    return f"<rule><type>{kind}</type><interface>{interface}</interface><ipprotocol>inet</ipprotocol><descr>{name}</descr>{what}{ends}</rule>"
+
+
+def rules(*r, more=""):
+    return f"{more}<filter>{''.join(r)}</filter>"
+
+
+def run(xml, **kw):
+    """The document always loads, and the real modules can always write their files from it."""
+    doc, notes = convert(xml, **kw)
+    cfg = Config.parse_obj(doc)
+    for module in (firewall, dns, dhcp):
+        module.module.render(cfg, kw.get("node", "a"))
+    assert {n["status"] for n in notes} <= {"imported", "adapted", "skipped"}
+    return cfg, notes
+
+
+def said(notes, piece, status=None):
+    return [n["text"] for n in notes if piece in n["text"] and status in (None, n["status"])]
+
+
+# ---------- hostile files ----------
+@pytest.mark.parametrize("xml, why", [
+    (b'<!DOCTYPE pfsense [<!ENTITY x SYSTEM "file:///etc/passwd">]><pfsense><a>&x;</a></pfsense>', "DOCTYPE"),
+    (b'<!DOCTYPE p [<!ENTITY a "ha"><!ENTITY b "&a;&a;">]><pfsense>&b;</pfsense>', "DOCTYPE"),
+    ('<?xml version="1.0" encoding="utf-16"?><!DOCTYPE p [<!ENTITY a "h">]><pfsense>&a;</pfsense>'.encode("utf-16"), "DOCTYPE"),
+    (b"<pfsense>&x;</pfsense>", "XML válido"),
+    (b"<pfsense>" + b"<a>" * 100 + b"</a>" * 100 + b"</pfsense>", "itens demais"),
+    (b"<pfsense>" + b"<a/>" * (pfsense.MAX_ELEMENTS + 1) + b"</pfsense>", "itens demais"),
+    (b"x" * (pfsense.MAX_BYTES + 1), "10 MB"),
+    (b"---- BEGIN config.xml ----\nabc", "protegido por senha"),
+    (b"<opnsense/>", "backup completo"),
+    (b"<pfsense><a></pfsense>", "cortado"),
+    (b"", "XML válido"),
+])
+def test_refuses_the_file(xml, why):
+    with pytest.raises(Refused, match=why):
+        convert(xml)
+
+
+def test_almost_empty_file():
+    run(b"<pfsense/>")
+
+
+def test_hostile_text_never_breaks_the_document():
+    evil = "a\nb\"; } flush ruleset #"
+    cfg, _ = run(backup(rules(rule(name=evil), more=f"<aliases><alias><name>{evil}</name><type>host</type><address>192.0.2.9</address>"
+                                                   f"<descr>{evil}</descr></alias></aliases>")))
+    assert re.fullmatch(r"[a-z0-9_]+", cfg.firewall.rules[0].id) and "\n" not in cfg.firewall.rules[0].description
+    assert "flush ruleset #" not in firewall.module.render(cfg, "a")[0].content
+
+
+# ---------- network ----------
+def test_cards_vlan_bond_pppoe():
+    more = ("<opt1><enable/><if>em2.20</if><descr>Visitantes</descr><ipaddr>198.51.100.1</ipaddr><subnet>24</subnet></opt1>"
+            "<opt2><enable/><if>pppoe1</if><descr>LINK B</descr><ipaddr>pppoe</ipaddr></opt2>"
+            "<opt3><if>lagg0</if><descr>Grupo</descr></opt3><opt4><enable/><if>bridge0</if><descr>Ponte</descr></opt4>")
+    body = ("<vlans><vlan><if>em2</if><tag>20</tag><vlanif>em2.20</vlanif></vlan></vlans>"
+            "<laggs><lagg><laggif>lagg0</laggif><members>em4,em5</members></lagg></laggs>"
+            f"<ppps><ppp><if>pppoe1</if><ports>em3</ports><username>u@example.org</username><password>{b64(SECRET)}</password></ppp></ppps>")
+    done = pfsense.Import(backup(body, more), {"em0": "eth0", "em1": "eth1", "em2": "eth2", "em3": "eth3"})
+    cfg = Config.parse_obj(done.doc)
+    i = {x.id: x for x in cfg.interfaces}
+    assert (i["opt1"].device, i["opt1"].vlan_parent, i["opt1"].vlan_id, i["opt1"].role) == ("eth2.20", "eth2", 20, "opt")
+    assert (i["opt2"].device, i["opt2"].mode, i["opt2"].pppoe_password, i["opt2"].role) == ("eth3", "pppoe", SECRET, "wan")
+    assert (i["opt3"].kind, i["opt3"].members, i["opt3"].enabled) == ("bond", ["em4", "em5"], False)
+    assert "opt4" not in i and said(done.notes, "Ponte", "skipped")
+    assert set(done.ports) == {"em0", "em1", "em2", "em3", "em4", "em5"}
+    assert [(g.id, g.address, g.tier) for g in cfg.gateways] == [("linka_dhcp", "dhcp", 1), ("linkb_pppoe", "dhcp", 2)]
+    assert SECRET not in json.dumps(done.notes)
+
+
+def test_links_follow_the_default_group():
+    more = "<opt1><enable/><if>em2</if><descr>B</descr><ipaddr>203.0.113.2</ipaddr><subnet>29</subnet><gateway>GB</gateway></opt1>"
+    gws = ("<gateways><defaultgw4>Todos</defaultgw4><gateway_group><name>Todos</name><item>GB|1|address</item><item>GA|2|address</item></gateway_group>"
+           "<gateway_item><interface>wan</interface><gateway>dynamic</gateway><name>GA</name></gateway_item>"
+           "<gateway_item><interface>opt1</interface><gateway>203.0.113.1</gateway><name>GB</name><monitor>198.51.100.7</monitor></gateway_item>"
+           "<gateway_item><interface>lan</interface><gateway>192.0.2.77</gateway><name>Interno</name></gateway_item></gateways>"
+           "<staticroutes><route><network>198.51.100.0/25</network><gateway>Interno</gateway></route></staticroutes>")
+    cfg, notes = run(backup(gws + rules(rule("<gateway>GA</gateway>"), rule("<gateway>Todos</gateway>"), rule("<gateway>Sumiu</gateway>", name="x")), more))
+    assert {g.id: (g.tier, g.address) for g in cfg.gateways} == {"ga": (2, "dhcp"), "gb": (1, "203.0.113.1")}
+    assert cfg.static_routes[0].via == "192.0.2.77"
+    assert [r.gateway for r in cfg.firewall.rules] == ["ga", None] and said(notes, "Sumiu", "skipped")
+
+
+def test_ipv6_only_where_the_office_really_had_it():
+    wan = WAN.replace("</wan>", "<ipaddrv6>dhcp6</ipaddrv6></wan>")
+    lan = LAN.replace("</lan>", "<ipaddrv6>track6</ipaddrv6><track6-interface>wan</track6-interface><track6-prefix-id>a</track6-prefix-id></lan>")
+    r = rules("<rule><type>pass</type><interface>lan</interface><ipprotocol>inet6</ipprotocol><source><network>lan</network></source><destination><any/></destination></rule>")
+    v6 = "<dhcpdv6><lan><ramode>{}</ramode></lan></dhcpdv6>"
+    cfg, notes = run(backup(v6.format("disabled") + r, wan=wan, lan=lan))
+    assert all(i.ipv6 == "none" and not i.ipv6_from for i in cfg.interfaces) and not cfg.firewall.rules and said(notes, "IPv6 automático", "skipped")
+    cfg, _ = run(backup(v6.format("assist") + r, wan=wan, lan=lan))
+    assert [(i.ipv6, i.ipv6_from, i.ipv6_subnet) for i in cfg.interfaces] == [("auto", None, 0), ("none", "wan", 10)]
+    assert cfg.firewall.rules[0].family == "ipv6" and not cfg.firewall.rules[0].source.addresses
+
+
+SYNC = "<opt9><enable/><if>em9</if><descr>SYNC</descr><ipaddr>198.51.100.1</ipaddr><subnet>30</subnet></opt9>"
+CARP = ("<virtualip><vip><mode>carp</mode><interface>lan</interface><vhid>7</vhid><uniqid>abc</uniqid><password>" + SECRET + "</password>"
+        "<subnet>192.0.2.1</subnet><subnet_bits>24</subnet_bits></vip></virtualip>"
+        "<hasync><pfsyncinterface>opt9</pfsyncinterface><pfsyncpeerip>198.51.100.2</pfsyncpeerip><password>" + SECRET + "</password></hasync>")
+
+
+def test_pair():
+    cfg, notes = run(backup(CARP, SYNC), peer={"lan": "192.0.2.3/24"})
+    assert cfg.ha.enabled and cfg.ha.virtual_ips[0].vrid == 7 and cfg.ha.nodes["b"].sync_address == "198.51.100.2"
+    assert cfg.iface("lan").addresses == {"a": ["192.0.2.2/24"], "b": ["192.0.2.3/24"]} and cfg.iface("opt9").role == "sync"
+    assert SECRET not in json.dumps(notes) + cfg.json()
+    for wrong in ("192.0.2.2/24", "198.51.100.9/24", "x"):
+        with pytest.raises(Refused, match="outro firewall em LAN"):
+            convert(backup(CARP, SYNC), peer={"lan": wrong})
+
+
+def test_one_firewall_keeps_the_address_the_office_uses():
+    cfg, notes = run(backup(CARP, SYNC))
+    assert not cfg.ha.enabled and cfg.iface("lan").addresses == {"a": ["192.0.2.2/24", "192.0.2.1/24"]}
+    assert said(notes, "informe o endereço do outro firewall em LAN", "adapted")
+
+
+# ---------- aliases and rules ----------
+def alias(name, kind, address):
+    return f"<alias><name>{name}</name><type>{kind}</type><address>{address}</address></alias>"
+
+
+def test_aliases():
+    a = (alias("Dentro", "host", "192.0.2.9 192.0.2.16-192.0.2.19"), alias("Fora", "network", "Dentro 198.51.100.0/24 nome.example.org"),
+         alias("Portas", "port", "80 8000:8010"), alias("Volta", "host", "Volta 192.0.2.8"),
+         "<alias><name>Lista</name><type>urltable</type><url>https://example.org/l.txt</url><updatefreq>2</updatefreq></alias>")
+    cfg, notes = run(backup(f"<aliases>{''.join(a)}</aliases>"))
+    got = {x.id: x for x in cfg.firewall.aliases}
+    assert sorted(got["fora"].values) == ["192.0.2.16/30", "192.0.2.9", "198.51.100.0/24"] and got["portas"].values == ["80", "8000-8010"]
+    assert got["volta"].values == ["192.0.2.8"] and (got["lista"].kind, got["lista"].update_hours) == ("url", 48)
+    assert said(notes, "nome.example.org", "adapted")
+
+
+def test_what_cannot_be_exact_closes():
+    a = "<aliases>" + alias("Furado", "host", "192.0.2.9 nome.example.org") + "</aliases>"
+    to = "<source><any/></source><destination><address>Furado</address>{}</destination>"
+    cfg, notes = run(backup(rules(
+        rule(name="menos", ends=to.format("<not/>")),                         # would open what the name used to protect
+        rule(name="bloqueia", kind="block", ends=to.format("")),
+        rule("<protocol>gre</protocol>", name="gre"), rule("<os>Linux</os>", name="so"), rule("<sched>nada</sched>", name="hora"),
+        rule("<floating>yes</floating>", kind="block", name="frouxa"), rule(interface="opt5", name="sumida"),
+        rule("<protocol>tcp</protocol>", interface="wan", name="painel", ends="<source><any/></source><destination><network>wanip</network><port>443</port></destination>"),
+        rule("<protocol>icmp</protocol>", interface="wan", name="ping", ends="<source><any/></source><destination><network>(self)</network></destination>"),
+        more=a)))
+    assert [r.id for r in cfg.firewall.rules] == ["bloqueia"] and cfg.firewall.ping_wan
+    for name in ("menos", "gre", "so", "hora", "frouxa", "sumida", "painel"):
+        assert said(notes, f"{name} [", "skipped"), name
+    assert "Era um bloqueio" in said(notes, "frouxa")[0] and said(notes, "bloqueia menos do que antes")
+
+
+def test_rules_keep_their_meaning_and_order():
+    when = "<schedules><schedule><name>Expediente</name><timerange><position>1,5</position><hour>8:00-18:00</hour></timerange></schedule></schedules>"
+    end = "<source><network>lan</network><not/></source><destination><address>198.51.100.4</address><port>80-90</port></destination>"
+    cfg, _ = run(backup(rules(rule(name="tela"), rule("<protocol>tcp</protocol><sched>Expediente</sched><log/><disabled/>", kind="reject", name="um", ends=end),
+                              rule("<floating>yes</floating><quick>yes</quick><direction>out</direction>", kind="block", interface="wan", name="sai"), more=when)))
+    out, first, second = cfg.firewall.rules
+    assert (out.id, out.action, out.out_interfaces, out.interfaces) == ("sai", "drop", ["wan"], []) and first.id == "tela"
+    assert (second.action, second.enabled, second.log, second.source.invert) == ("reject", False, True, True)
+    assert second.source.addresses == ["192.0.2.0/24"] and second.destination.ports == ["80-90"]
+    assert (second.schedule.days, second.schedule.start, second.schedule.end) == ([0, 4], "08:00", "18:00")
+
+
+# ---------- NAT ----------
+def nat(link="n1", source="<any/>", port="8080", target="192.0.2.50", inside="80", more="", interface="wan"):
+    return (f"<rule><source>{source}</source><destination><network>{interface}ip</network><port>{port}</port></destination><protocol>tcp</protocol>"
+            f"<target>{target}</target><local-port>{inside}</local-port><interface>{interface}</interface><descr>pf</descr>"
+            f"<associated-rule-id>{link}</associated-rule-id>{more}</rule>")
+
+
+def linked(id_="n1", more=""):
+    return rule(f"<associated-rule-id>{id_}</associated-rule-id><protocol>tcp</protocol>{more}", interface="wan", name="auto",
+                ends="<source><any/></source><destination><address>192.0.2.50</address><port>80</port></destination>")
+
+
+def test_port_forwards():
+    a = "<aliases>" + alias("Site", "port", "80 443") + alias("Quem", "host", "198.51.100.9") + alias("Nome", "host", "x.example.org") + "</aliases>"
+    body = a + "<nat>" + "".join((
+        nat(), nat(port="Site", inside="Site", source="<address>Quem</address>"), nat("n2", port="81"), nat("", port="82"),
+        nat(port="83", source="<address>Nome</address>"), nat(port="84", target="192.0.2.2"), nat(port="85", more="<disabled/>"),
+        nat("pass", port="53", target="127.0.0.1", inside="53", interface="lan"))) + "</nat>"
+    cfg, notes = run(backup(body + rules(linked(), linked("n2", "<disabled/>"))))
+    got = {p.external_port: (p.target_port, p.source, p.enabled) for p in cfg.firewall.port_forwards}
+    assert got == {"8080": (80, [], True), "443": (None, ["198.51.100.9"], True), "80": (None, ["198.51.100.9"], True), "81": (80, [], False),
+                   "82": (80, [], False), "85": (80, [], False)}
+    assert not cfg.firewall.rules                    # the forwards open the way by themselves
+    assert said(notes, "porta 83", "skipped") and said(notes, "porta 84", "skipped") and said(notes, "forçar o DNS", "adapted")
+
+
+def test_a_later_block_does_not_close_the_port_forward():
+    cfg, _ = run(backup(f"<nat>{nat()}</nat>" + rules(linked(), rule(kind="block", interface="wan", name="fim"))))
+    assert [(r.id, r.action) for r in cfg.firewall.rules] == [("auto", "allow"), ("fim", "drop")]
+
+
+def test_outbound_and_one_to_one():
+    out = ("<rule><interface>wan</interface><source><network>192.0.2.0/24</network></source><destination><any/></destination><target>203.0.113.9</target><descr>fixo</descr></rule>"
+           "<rule><interface>wan</interface><source><network>192.0.2.0/24</network></source><destination><any/></destination><dstport>500</dstport><descr>ike</descr></rule>")
+    one = "<onetoone><interface>wan</interface><external>203.0.113.8</external><source><address>192.0.2.8</address></source><destination><any/></destination></onetoone>"
+    wide = one.replace("<address>192.0.2.8</address>", "<any/>")
+    cfg, notes = run(backup(f"<nat><outbound><mode>hybrid</mode>{out}</outbound>{one}{wide}</nat>"))
+    assert cfg.firewall.outbound_mode == "manual" and [(o.id, o.to) for o in cfg.firewall.outbound] == [("fixo", "203.0.113.9"), ("auto_wan", None)]
+    assert [(o.external, o.internal) for o in cfg.firewall.one_to_one] == [("203.0.113.8", "192.0.2.8")] and said(notes, "ike", "skipped")
+
+
+# ---------- sites, DHCP, DNS ----------
+def test_restricted_sites():
+    def cat(name, domains, more=""):
+        return f"<config><name>{name}</name><domains>{domains}</domains>{more}</config>"
+    body = ("<aliases>" + alias("Livres", "host", "192.0.2.10 192.0.2.2") + "</aliases>"
+            "<unbound><enable/><dnssec/></unbound><installedpackages><package><name>squid3</name></package><package><name>nmap</name></package>"
+            "<squid><config><enable_squid>on</enable_squid><defined_ip_proxy_off>Livres;192.0.2.11</defined_ip_proxy_off></config></squid>"
+            f"<squidnac><config><whitelist>{b64('.extra.example.org')}</whitelist><unrestricted_hosts>{b64('192.0.2.12')}</unrestricted_hosts></config></squidnac>"
+            "<squidguardgeneral><config><squidguard_enable>on</squidguard_enable></config></squidguardgeneral>"
+            "<squidguarddest>" + cat("ruim", "golpe.example.net") + cat("bom", "example.org fab.de 198.51.100.5 a..b", "<expressions>.*/pasta/.*</expressions>")
+            + cat("so_eles", "example.com") + "</squidguarddest>"
+            "<squidguarddefault><config><dest>!ruim bom !all</dest></config></squidguarddefault>"
+            "<squidguardacl><config><name>Caixa</name><source>192.0.2.32/28</source><dest>so_eles !all</dest></config>"
+            "<config><name>Pessoas</name><source>'maria'</source><dest>all</dest></config></squidguardacl></installedpackages>"
+            "<dhcpd><lan><enable/><range><from>192.0.2.100</from><to>192.0.2.200</to></range><gateway>192.0.2.254</gateway><dnsserver>192.0.2.10</dnsserver>"
+            "<staticmap><mac>02:00:00:00:00:01</mac><ipaddr>192.0.2.60</ipaddr><hostname>Micro_1</hostname></staticmap>"
+            "<staticmap><mac>02:00:00:00:00:02</mac><hostname>solto</hostname></staticmap></lan></dhcpd>")
+    cfg, notes = run(backup(body))
+    p = {x.id: x for x in cfg.dns.policies}
+    assert cfg.dns.danger_domains == ["golpe.example.net"] and cfg.dns.upstream_mode == "recursive"
+    assert p["default"].default_action == "deny" and p["default"].allowed_addresses == ["198.51.100.5"]
+    assert set(p["default"].allowed_domains) == {"example.org", "fab.de", "extra.example.org"}
+    assert not p["isentos"].filtering and set(p["isentos"].clients) == {"192.0.2.10", "192.0.2.2", "192.0.2.11", "192.0.2.12"}
+    assert (p["caixa"].clients, p["caixa"].allowed_domains, p["caixa"].default_action) == (["192.0.2.32/28"], ["example.com"], "deny")
+    assert "pessoas" not in p and said(notes, "Pessoas", "skipped") and said(notes, "pasta", "skipped") and said(notes, "a..b", "skipped")
+    scope = cfg.dhcp[0]                              # another machine is the router: the DNS must still be ARGOS, or nothing opens
+    assert (scope.router, scope.dns, [r.hostname for r in scope.reservations]) == ("192.0.2.254", ["192.0.2.2"], ["micro-1"])
+    assert said(notes, "só o DNS do ARGOS", "adapted") and said(notes, "nmap", "skipped") and not said(notes, "squid3")
+
+
+def test_dns_names_and_servers():
+    body = ("<system><dnsserver>198.51.100.53</dnsserver><dns1host>dns.example.org</dns1host><timezone>America/Bahia</timezone></system>"
+            "<unbound><enable/><forwarding/><forward_tls_upstream/><hosts><host>srv</host><domain>example.org</domain><ip>192.0.2.9</ip>"
+            "<aliases><item><host>www</host><domain>example.org</domain></item></aliases></hosts>"
+            "<domainoverrides><domain>interno.example.org</domain><ip>192.0.2.10</ip></domainoverrides></unbound>")
+    cfg, _ = run(backup(body))
+    assert (cfg.dns.upstream_mode, cfg.dns.upstreams, cfg.dns.dnssec) == ("forward_tls", ["198.51.100.53@853#dns.example.org"], False)
+    assert {r.name for r in cfg.dns.records} == {"srv.example.org", "www.example.org"}
+    assert cfg.dns.forward_zones[0].servers == ["192.0.2.10"] and cfg.system.timezone == "America/Bahia"
+
+
+# ---------- VPN, DDNS, Nagios ----------
+def client(pems, compression="", more=""):
+    ca, cert, key = pems
+    return (f"<ca><refid>c1</refid><crt>{b64(ca)}</crt></ca><cert><refid>c2</refid><crt>{b64(cert)}</crt><prv>{b64(key)}</prv></cert>"
+            "<openvpn><openvpn-client><vpnid>1</vpnid><protocol>UDP4</protocol><dev_mode>tun</dev_mode><interface>wan</interface><mode>p2p_tls</mode>"
+            "<server_addr>vpn.example.org</server_addr><server_port>5005</server_port><description>vpn_monitoramento</description><caref>c1</caref>"
+            "<certref>c2</certref><digest>SHA256</digest><data_ciphers_fallback>AES-256-CBC</data_ciphers_fallback>"
+            f"<allow_compression>yes</allow_compression><compression>{compression}</compression>{more}</openvpn-client></openvpn>")
+
+
+@pytest.mark.parametrize("compression, lzo, warned", [("lzo", True, False), ("adaptive", True, False), ("", False, False), ("none", False, False), ("lz4-v2", False, True)])
+def test_vpn_compression_comes_from_its_own_field(pems, compression, lzo, warned):
+    cfg, notes = run(backup(client(pems, compression)))
+    assert cfg.vpn.openvpn_links[0].legacy_lzo is lzo and bool(said(notes, "compressão")) is warned
+
+
+def test_vpn_and_nagios(pems):
+    body = client(pems, "lzo", f"<auth_user>u</auth_user><auth_pass>{SECRET}</auth_pass>") + rules(rule(interface="opt1", name="monitor")) + (
+        "<installedpackages><nrpe><config><enabled>on</enabled><allowed_hosts>127.0.0.1,10.0.99.1</allowed_hosts>"
+        "<row><name>check_load</name></row><row><name>check_wan_ip_em0</name></row><row><name>check_meu</name></row></config></nrpe></installedpackages>")
+    cfg, notes = run(backup(body, "<opt1><enable/><if>ovpnc1</if><descr>VPN</descr></opt1>"), devices={"em0": "eth0", "em1": "eth1"})
+    link = cfg.vpn.openvpn_links[0]
+    assert (link.id, link.server, link.port, link.auth, link.fallback_cipher, link.gateway) == (
+        "vpnmonitor", "vpn.example.org", 5005, "SHA256", "AES-256-CBC", "linka_dhcp")
+    assert link.networks == ["10.0.99.1"] and cfg.firewall.rules[0].interfaces == ["vpn_vpnmonitor"]
+    assert sorted(cfg.packages) == ["nrpe", "openvpn"] and cfg.services.nrpe_clients == ["10.0.99.1"]
+    assert "check_meu" in said(notes, "que o ARGOS não tem")[0] and "check_wan_ip_em0 para check_wan_ip_eth0" in said(notes, "Troque no Nagios")[0]
+    assert SECRET not in json.dumps(notes) and "BEGIN" not in json.dumps(notes)
+
+
+def test_vpn_with_the_wrong_key_stays_out(pems):
+    ca, cert, _ = pems
+    another = vpn.openvpn_authority()
+    _, other = vpn.issue("outro", "client", another["ca_cert"], another["ca_key"])
+    cfg, notes = run(backup(client((ca, cert, other)) + rules(rule(interface="opt1")), "<opt1><enable/><if>ovpnc1</if><descr>VPN</descr></opt1>"))
+    assert not cfg.vpn.openvpn_links and not cfg.firewall.rules and said(notes, "vpn_monitoramento", "skipped")
+
+
+def test_ddns():
+    def d(kind, more):
+        return f"<dyndns><enable/><type>{kind}</type><username>u</username><password>{SECRET}</password><interface>wan</interface>{more}</dyndns>"
+    cfg, notes = run(backup("<dyndnses>" + d("custom", "<updateurl>http://a@members.example.org/nic/update?hostname=casa.example.org</updateurl>")
+                            + d("route53", "<host>outro.example.org</host>") + "</dyndnses>"))
+    [x] = cfg.services.ddns
+    assert (x.provider, x.hostname, x.server, x.token, x.gateway) == ("dyndns2", "casa.example.org", "members.example.org", SECRET, "linka_dhcp")
+    assert said(notes, "outro.example.org", "skipped") and SECRET not in json.dumps(notes)
+
+
+def test_nothing_is_left_out_in_silence():
+    _, notes = run(backup("<captiveportal><z><enable/><t>1</t></z></captiveportal><novidade><a>1</a></novidade><shaper/>"
+                          "<system><user><name>admin</name><bcrypt-hash>" + SECRET + "</bcrypt-hash></user></system>"))
+    assert said(notes, "Portal de visitantes") and said(notes, "novidade") and not said(notes, "Controle de banda") and said(notes, "nunca são importados")
+    assert SECRET not in json.dumps(notes)
+
+
+def test_the_real_nft_accepts_the_rules():
+    cfg, _ = run(backup(f"<nat>{nat()}</nat>" + rules(rule(name="a"), linked(), rule(kind="block", interface="wan", name="fim")) + CARP, SYNC))
+    r = subprocess.run(["unshare", "-rn", "nft", "-c", "-f", "-"], input=firewall.module.render(cfg, "a")[0].content, capture_output=True, text=True)
+    if "unshare" in r.stderr:
+        pytest.skip("no user namespaces here")
+    assert r.returncode == 0, r.stderr
+
+
+# ---------- API ----------
+def test_route(ready):  # noqa: F811
+    app = api.create_app(ready.engine, ready.ctx, metrics=None, wizard=None, setup_cli=None, routers=(pfsense,),
+                         sync=SimpleNamespace(router=sync_router, writable=writable))
+    for c, name in ((ready.admin, "admin"), (ready.viewer, "ver"), (ready.anon, None)):
+        c.app = c._transport.app = app
+        if name:
+            c.post("/api/login", json={"username": name, "password": PW}, headers=X)
+    url, before = "/api/import/pfsense", ready.engine.current()[0]
+    ppp = f"<ppps><ppp><if>pppoe0</if><ports>em0</ports><username>u</username><password>{b64(SECRET)}</password></ppp></ppps>"
+    xml = backup(ppp, wan=WAN.replace("dhcp", "pppoe").replace("em0", "pppoe0")).decode()
+    assert ready.viewer.post(url, json={"file": xml}).status_code == 403 and ready.anon.post(url, json={"file": xml}, headers=X).status_code == 401
+    r = ready.admin.post(url, json={"file": xml})
+    assert r.status_code == 200 and SECRET not in r.text and "__secret__" in r.text
+    assert [p["name"] for p in r.json()["ports"]] == ["em0", "em1"] and [e["path"] for e in r.json()["errors"]] == ["devices.em0", "devices.em1"]
+    assert ready.admin.post(url, json={"file": xml, "check": False}).status_code == 422
+    send = {"file": xml, "devices": {"em0": "eth0", "em1": "eth1"}}
+    assert ready.admin.post(url, json=send).json()["errors"] == [] and ready.engine.current()[0] == before
+    assert ready.admin.post(url, json={**send, "check": False, "base_revision": before + 5}).status_code == 409
+    r = ready.admin.post(url, json={**send, "check": False, "base_revision": before})
+    assert r.status_code == 200 and r.json()["confirm_by"] and SECRET not in r.text
+    ready.engine.confirm()
+    cfg = ready.engine.current()[1]
+    assert cfg.iface("wan").pppoe_password == SECRET and [u.username for u in cfg.system.users] == ["admin", "ver"]
+    bad = ready.admin.post(url, json={"file": "<!DOCTYPE a><pfsense/>"})
+    assert bad.status_code == 422 and "DOCTYPE" in bad.json()["error"]["message"]
