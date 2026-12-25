@@ -416,8 +416,9 @@ def test_check_accepts_a_network_made_by_the_same_change(tmp_path, monkeypatch):
     for name in ("lan0", "lo"):
         (tmp_path / "net" / name).mkdir(parents=True)
         (tmp_path / "net" / name / "type").write_text("1\n" if name == "lan0" else "772\n")
-    conf, vlan = tmp_path / "k.conf", tmp_path / "v"
+    conf, vlan = tmp_path / "keepalived.conf", tmp_path / "network" / "x.netdev"
+    vlan.parent.mkdir()
     conf.write_text("  10.30.0.1/24 dev lan0.30 no_track\n  10.31.0.1/24 dev eth9 no_track\n")
     vlan.write_text("[NetDev]\nName=lan0.30\nKind=vlan\n")
-    assert ha.module.check({str(ha.KEEPALIVED): conf, "/etc/systemd/network/x.netdev": vlan}) == []
+    assert ha.module.check({str(ha.KEEPALIVED): conf}) == []
     assert "10.30.0.1/24 dev lan0 no_track" in seen[0] and "dev eth9" in seen[0] and "lan0.30" in conf.read_text()

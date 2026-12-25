@@ -171,8 +171,8 @@ class Ha:
         # keepalived refuses a device that is not there, and a VLAN, bridge or bond of this very change is made only
         # after the check: a card that exists (type 1, Ethernet) stands in. One that is really missing is still refused.
         text, card = Path(conf).read_text(), next((p.name for p in sorted(NET.iterdir()) if _type(p) == "1"), "lo")
-        for path, f in staged.items():
-            name = path.endswith(".netdev") and re.search(r"^Name=(\S+)$", Path(f).read_text(), re.M)
+        for f in Path(conf).parent.rglob("*.netdev"):        # network's files, staged beside this one
+            name = re.search(r"^Name=(\S+)$", f.read_text(), re.M)
             if name and not (NET / name[1]).exists():
                 text = re.sub(rf"^ *{re.escape(name[1])}\n", "", text, flags=re.M)       # in the list of tracked cards
                 text = re.sub(rf"(?<=\s){re.escape(name[1])}(?=\s)", card, text)
