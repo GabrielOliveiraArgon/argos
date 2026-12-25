@@ -368,6 +368,35 @@ PAIR = (PF.replace("<ipaddr>192.168.50.1</ipaddr>", "<ipaddr>192.168.50.2</ipadd
 <hasync><pfsyncinterface>opt1</pfsyncinterface><pfsyncpeerip>172.31.0.2</pfsyncpeerip><password>SEGREDO-INVENTADO</password></hasync>"""))
 
 
+def phase_solo():
+    """An office with one firewall: nothing asks for the other one."""
+    a = Api(); a.login()
+    st = a.call("GET", "/api/status")[1]
+    check("sozinho: sem alerta nenhum", st["warnings"] == [] and st["ha_role"] == "standalone" and not st.get("peer"), st)
+    check("sozinho: a internet sai", until(20, lambda: opens(OTHER) == "10.10.1.2"), opens(OTHER))
+    bad = [e for e in a.call("GET", "/api/logs/events?limit=200")[1] if "firewall" in str(e.get("message", "")).lower() and e["level"] != "info"]
+    check("sozinho: nenhum aviso sobre o outro firewall", not bad, bad)
+    code, r = a.call("GET", "/api/ha/token")
+    check("sozinho: não gera código de par, e diz por quê", code in (409, 422) and "Traceback" not in str(r), (code, r))
+
+
+def phase_grow():
+    """Later a second firewall is bought: the address the computers know becomes the shared one."""
+    def edit(c):
+        lan = next(i for i in c["interfaces"] if i["role"] == "lan")
+        lan["addresses"] = {"a": ["192.168.50.2/24"], "b": ["192.168.50.3/24"]}
+        wan = next(i for i in c["interfaces"] if i["device"] == "wan0")
+        wan["addresses"]["b"] = ["10.10.1.3/24"]
+        c["interfaces"].append({"id": "sync", "role": "sync", "device": "sync0", "mode": "static", "addresses": {"a": ["172.31.0.1/30"], "b": ["172.31.0.2/30"]}})
+        c["ha"].update(enabled=True, sync_interface="sync", secret="ab" * 32, virtual_ips=[{"id": "vlan", "interface": lan["id"], "address": "192.168.50.1/24", "vrid": 51}])
+        c["ha"]["nodes"]["a"]["sync_address"], c["ha"]["nodes"]["b"]["sync_address"] = "172.31.0.1", "172.31.0.2"
+    a = Api(); a.login()
+    r = a.change(edit, confirm=False)
+    check("vira o primeiro de um par", r[0] == 200, r)
+    check("o painel volta no mesmo endereço e confirma", until(40, lambda: a.call("POST", "/api/config/confirm", {}, timeout=4)[0] == 200))
+    check("a internet continua saindo", until(20, lambda: opens(OTHER) == "10.10.1.2"), opens(OTHER))
+
+
 def phase_import_pair():
     """Into a pair that is already working: it has to stay a pair, with its own secret."""
     a = Api(); a.login()
