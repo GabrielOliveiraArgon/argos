@@ -135,6 +135,9 @@ function live(signal) {
     clearTimeout(rest);
     if (document.hidden) rest = setTimeout(stop, 60000); else if (es.readyState === 2) { clearTimeout(retry); open(); poll(); }
   }, { signal });
+  // A page kept for the "back" button is frozen before that minute ends, and would hold its connection.
+  addEventListener("pagehide", stop, { signal });
+  addEventListener("pageshow", (e) => { if (e.persisted && es.readyState === 2) { open(); poll(); } }, { signal });
   signal.addEventListener("abort", () => { stop(); clearTimeout(rest); clearInterval(t); });
 }
 

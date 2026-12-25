@@ -51,6 +51,10 @@ await run("extras", Number(process.argv[2] || 8106), async (p, t) => {
     try { await p.eval(() => { location.hash = "#/rede"; }); await p.see("Rede do cartório"); await p.eval(() => { location.hash = "#/registros"; }); await p.see("tenta de novo sozinho"); } finally { await net(false); }
     await p.until(() => document.querySelectorAll("main tbody tr").length > 5); must(!(await seen("Não foi possível carregar")), "stuck on the error");
   });
+  await t.test("pages left behind give their connection back", async () => {
+    await start(); for (let i = 0; i < 9; i++) await t.open(i % 2 ? "rede" : "regras");
+    must(await p.eval(() => Promise.race([fetch("/api/status").then(() => true), new Promise((done) => setTimeout(done, 4000))])), "the browser has no connection left");
+  });
   await t.test("an answer lost on the way: nothing is sent twice", async () => {
     await start(); await t.open("regras"); await p.eval(() => { const real = fetch; window.sent = []; window.fetch = async (u, o) => { const w = o?.method === "POST", r = await real(u, o); if (w) { window.sent.push(u); if (window.sent.filter((x) => x === u).length === 1) throw new TypeError("Failed to fetch"); } return r; }; });
     await p.click("Bloquear porta"); await p.fill("Portas", "3389"); await p.click("Bloquear", "dialog"); await gone(); await apply();
