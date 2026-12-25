@@ -23,6 +23,7 @@ python3-fastapi python3-uvicorn python3-pydantic python3-httpx python3-cryptogra
 traceroute bind9-dnsutils tcpdump ethtool ppp curl ca-certificates openssl openssh-client"
 # ARGOS runs these programs with its own units. Debian's nftables.service flushes every rule when it stops.
 DISTRO_UNITS="nftables unbound unbound-resolvconf keepalived conntrackd ulogd2 chrony chronyd-restricted"
+NM_UNITS="NetworkManager NetworkManager-wait-online"
 
 say() { printf '\033[1;34m==>\033[0m %s\n' "$*"; }
 die() { printf '\033[1;31mErro:\033[0m %s\n' "$*" >&2; exit 1; }
@@ -60,7 +61,7 @@ uninstall() {
         if [ "$(readlink "$u" || true)" = /dev/null ]; then rm -f "$u"; fi
     done
     if [ -f /etc/default/networking ]; then sed -i '/^# ARGOS$/,/^EXCLUDE_INTERFACES=/d' /etc/default/networking; fi
-    for u in $DISTRO_UNITS systemd-networkd-wait-online; do systemctl unmask "$u.service" >/dev/null 2>&1 || true; done
+    for u in $DISTRO_UNITS systemd-networkd-wait-online $NM_UNITS; do systemctl unmask "$u.service" >/dev/null 2>&1 || true; done
     for u in $optional; do systemctl unmask "$u" >/dev/null 2>&1 || true; done
     systemctl daemon-reload
     # apt took systemd-timesyncd out when chrony came in, so Debian's own chrony keeps the clock from here on.
@@ -162,6 +163,7 @@ place_files() {
 
 # argos-dnsmasq and argos-ulogd stay out: ARGOS starts them, DHCP only on the active firewall.
 enable_units() {
+    if [ -n "$NM_STOPPED" ]; then systemctl mask $NM_UNITS >/dev/null 2>&1; NM_STOPPED=""; fi
     systemctl enable argos-firewall argos argos-unbound argos-conntrackd argos-keepalived >/dev/null 2>&1
     # chrony took the place of systemd-timesyncd: one of the two must always be setting the clock.
     if [ -e "$UNITS/argos-chrony.service" ]; then
@@ -169,6 +171,21 @@ enable_units() {
     else
         systemctl unmask chrony >/dev/null 2>&1 && systemctl enable --now chrony >/dev/null 2>&1
     fi
+}
+
+# A Debian with a desktop. The cards keep the addresses they have while NetworkManager is stopped.
+stop_network_manager() {
+    systemctl is-active -q NetworkManager || return 0
+    say "Este Debian usa o NetworkManager. A rede passa dele para o ARGOS"
+    NM_STOPPED=1
+    systemctl mask --runtime --now $NM_UNITS >/dev/null 2>&1
+}
+
+at_exit() {
+    rm -rf "$WORK"
+    [ -n "$NM_STOPPED" ] || return 0           # not finished: the network goes back to how it was
+    systemctl unmask --runtime $NM_UNITS >/dev/null 2>&1 || true
+    systemctl start NetworkManager || true
 }
 
 # ARGOS answers on port 53. The machine itself asks ARGOS first and a public server if it is off.
@@ -218,9 +235,6 @@ main() {
     # shellcheck disable=SC1091
     [ "$(. /etc/os-release && echo "$ID $VERSION_ID")" = "debian 13" ] || die "O ARGOS precisa do Debian 13."
     [ -d /run/systemd/system ] || die "O ARGOS precisa do systemd."
-    if systemctl is-active -q NetworkManager; then
-        die "Esta máquina usa o NetworkManager, que disputa as placas com o ARGOS. Use um Debian 13 sem ambiente gráfico."
-    fi
     if [ -n "$answers" ] && [ ! -r "$answers" ]; then die "Não encontrei o arquivo $answers."; fi
     if [ -n "$source" ] && [ ! -e "$source" ]; then die "Não encontrei $source."; fi
     # The updater checks the release's signature; a plain download does not.
@@ -230,7 +244,8 @@ main() {
     fi
 
     WORK=$(mktemp -d)
-    trap 'rm -rf "$WORK"' EXIT
+    NM_STOPPED=""
+    trap at_exit EXIT
     # 2 GB of RAM show up as a little less here.
     if [ "$(awk '/^MemTotal/ { print $2 }' /proc/meminfo)" -lt 1800000 ]; then
         say "Aviso: esta máquina tem menos de 2 GB de memória, o recomendado para o ARGOS. A instalação continua."
@@ -242,6 +257,7 @@ main() {
     switch_release
     place_files
     make_tls
+    stop_network_manager
     take_dns
 
     if [ -e /etc/argos/config.json ]; then

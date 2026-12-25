@@ -92,6 +92,7 @@ def box(tmp_path, monkeypatch, releases):
     (fs / "etc/config.json").write_text(json.dumps({"revision": 7, "config": {"schema_version": 1}}))
     monkeypatch.setattr(up, "PLACED", ("argos*.service",))
     monkeypatch.setattr(up, "__version__", OLD)
+    monkeypatch.setattr(up.newer, "__defaults__", (OLD,))     # whatever version this tree is
     monkeypatch.setattr(up, "SIGNERS", releases.signers)
     monkeypatch.setattr(up, "TRIAL_S", .2)
     monkeypatch.setattr(up, "STEADY_S", 0)

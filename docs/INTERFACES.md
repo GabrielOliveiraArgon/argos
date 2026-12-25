@@ -25,7 +25,7 @@ Complements ARCHITECTURE.md and wins where they differ. Only the integrator edit
 - Fields declared with `secret=True` in model.py (`field.field_info.extra["secret"]`) are the ones the API replaces with
   "__secret__" and restores on write, matching list items by id. Walk the model; do not keep a list by hand.
 
-- network: takes a port away from ifupdown (EXCLUDE_INTERFACES and ifdown) and gives it to systemd-networkd. NetworkManager is not handled.
+- network: takes a port away from ifupdown (EXCLUDE_INTERFACES and ifdown) and gives it to systemd-networkd. install.sh stops and masks NetworkManager.
 - The model refuses two fixed interfaces on overlapping networks. A WAN by DHCP or PPPoE learns its network only when it connects:
   network puts a text in `status()["warnings"]` when what it received overlaps a LAN, opt or VPN network.
 - dhcp's run() starts and stops argos-dnsmasq from `ctx.state["ha_role"]`, which ha always writes ("standalone" included). Missing: do not start.
