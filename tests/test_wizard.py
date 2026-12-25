@@ -183,3 +183,14 @@ def test_installer_asks_for_the_debian_the_lab_runs():
     assert asked == re.findall(r"debian-(\d+)-genericcloud", (root / "lab/lab.py").read_text())
     for name in ("install.sh", "README.md"):
         assert set(re.findall(r"Debian (\d+)", (root / name).read_text())) == set(asked), name
+
+
+def test_ports_are_offered_in_the_order_of_their_numbers(monkeypatch, tmp_path):
+    for n in ("enp0s10", "enp0s3", "eth1", "enp0s9", "lo"):
+        (tmp_path / n).mkdir()
+        if n != "lo":
+            (tmp_path / n / "device").mkdir()
+    monkeypatch.setattr(setup_cli, "SYS_NET", tmp_path)
+    monkeypatch.setattr(setup_cli, "_ip", lambda *a: [])
+    monkeypatch.setattr(setup_cli.subprocess, "run", lambda *a, **k: None)
+    assert [d["device"] for d in setup_cli.devices()] == ["enp0s3", "enp0s9", "enp0s10", "eth1"]

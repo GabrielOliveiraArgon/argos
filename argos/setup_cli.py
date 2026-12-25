@@ -41,7 +41,9 @@ def _read(path: pathlib.Path) -> str:
 
 def devices() -> List[Dict[str, Any]]:
     """Physical ports, with the addresses and gateway they have now."""
-    found = sorted(p.name for p in SYS_NET.iterdir() if (p / "device").exists())
+    # enp0s3 before enp0s10: Enter offers the ports in this order
+    found = sorted((p.name for p in SYS_NET.iterdir() if (p / "device").exists()),
+                   key=lambda n: [int(x) if x.isdigit() else x for x in re.split(r"(\d+)", n)])
     for name in found:                   # the link light only reads with the port up
         subprocess.run(["ip", "link", "set", "dev", name, "up"], check=False, capture_output=True)
     addrs = {x["ifname"]: [f"{a['local']}/{a['prefixlen']}" for a in x.get("addr_info", [])] for x in _ip("addr")}
