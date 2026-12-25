@@ -192,7 +192,7 @@ ask() { lab ssh "$N" client "dig +time=4 +tries=2 +noall +comments +answer -b $1
 asks() {
   local t; t=$(cat); local i=0 got
   mapfile -t got < <(awk -F' *[|] *' -v a="$ANSWER" 'NF>4{printf "dig +time=4 +tries=2 +noall +comments +answer -b %s @%s %s %s | %s\n",$2,S,$3,$4,a}' S="${1:-192.168.50.2}" <<<"$t" | on client)
-  while IFS='|' read -r what _ _ _ want; do is "$(xargs <<<"$what")" "${got[i++]:-}" "$(xargs <<<"$want")"; done <<<"$t"
+  while IFS='|' read -r what _ _ _ want; do read -r what <<<"$what"; read -r want <<<"$want"; is "$what" "${got[i++]:-}" "$want"; done <<<"$t"
 }
 
 IFACES='"interfaces":[{"id":"lan","device":"lan0","role":"lan","mode":"static","addresses":{"a":["192.168.50.2/24"]}}]'
@@ -303,11 +303,11 @@ boots() { # ARCH: what a machine that boots from the network gets
   on client <<X
 printf 'option arch code 93 = unsigned integer 16;\nsend arch $1;\nrequest subnet-mask, routers, tftp-server-name, ntp-servers, interface-mtu, bootfile-name;\n' > /etc/dhcp/dhclient.conf
 $LEASE >/dev/null
-grep -oE '(filename|tftp-server-name|ntp-servers|interface-mtu) [^;]+' /var/lib/dhcp/dhclient.lab.leases | sort -u | tr '\n' ' '
+grep -oE '(bootfile-name|tftp-server-name|ntp-servers|interface-mtu) [^;]+' /var/lib/dhcp/dhclient.lab.leases | sort -u | tr '\n' ' '
 X
 }
-is "DHCP options, boot file for BIOS" "$(boots 0)" '*filename "pxelinux.0"*interface-mtu 1400*ntp-servers 10.0.0.5,10.0.0.6*tftp-server-name "10.0.0.5"*'
-is "boot file for UEFI" "$(boots 7)" '*filename "efi/x64.efi"*'
+is "DHCP options, boot file for BIOS" "$(boots 0)" 'bootfile-name "pxelinux.0"*interface-mtu 1400*ntp-servers 10.0.0.5,10.0.0.6*tftp-server-name "10.0.0.5"*'
+is "boot file for UEFI" "$(boots 7)" '*bootfile-name "efi/x64.efi"*'
 BEFORE=$(ask $D ads.example.com); pause 15
 is "a pause opens blocked names" "$BEFORE $(ask $D ads.example.com) $(ask $D www.tiktok.com)" "NXDOMAIN NOERROR 203.0.113.80 NOERROR 203.0.113.80"
 lab ssh "$N" fw1 "sleep 16"
