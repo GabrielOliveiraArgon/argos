@@ -1,7 +1,7 @@
 #!/bin/bash
 # The whole system: installs the pair as a person would and uses it through the panel's API and from a computer behind it.
 #   ARGOS_LAB_DIR=... ARGOS_LAB_LIMIT=3600 lab/lab.py turn int lab/test_all.sh int      PYTHON: interpreter with pycdlib. KEEP=1 leaves it up.
-# PART: 1 (default) installs, uses and cuts cables; 2 is attack, bad luck and load; import brings an invented pfSense backup to a single firewall, pair to two, ui opens the panel.
+# PART: 1 (default) installs, uses and cuts cables; 2 is attack, bad luck and load; import brings an invented pfSense backup to a single firewall, pair to two, ui opens the panel, crowd slows both links, solo starts with one firewall.
 set -u
 L=${1:?lab name}; ROOT=$(cd "$(dirname "$0")/.." && pwd); T=$(mktemp -d); FAILS=0; PART=${PART:-1}
 [ "$PART" = 2 ] && export ARGOS_LAB_MEM=${ARGOS_LAB_MEM:-1024}
@@ -74,10 +74,14 @@ if [ "$PART" = import ]; then
     isp 'timeout 4 python3 -c "import socket; print(socket.create_connection((\"10.10.1.2\", 8080), 3).recv(50))"' | grep -q "cliente viu 10.10.1.1"; ok $? "o redirecionamento importado funciona de fora"
     echo "== $FAILS falha(s)"; [ "$FAILS" = 0 ]; exit
 fi
+if [ "$PART" = solo ]; then                          # one firewall, no SYNC card; the second one comes later
+    sed -i 's/"ha": {"enabled": true/"ha": {"enabled": false/; s,192.168.50.2/24,192.168.50.1/24,; s/, "sync": {[^}]*}//' "$T/push/answers.json"; lab push "$L" fw1 "$T/push/" /root/push/
+fi
 start=$SECONDS
 lab ssh "$L" fw1 "systemd-run -q sh -c 'umask 077; bash /root/push/install.sh --source /root/push/argos.tar.gz --answers /root/push/answers.json >/root/inst.log 2>&1; echo \$? >/root/inst.rc'"
 wait_install 1 >"$T/out" 2>&1; r=$?; ok $r "instala o firewall 1 com as respostas"; [ $r = 0 ] || { cat "$T/out"; exit 1; }
 echo "MEASURED instalação do firewall 1: $((SECONDS - start)) s"
+[ "$PART" != solo ] || { phase solo; phase grow; }
 code=$(lab ssh "$L" client 'python3 - <<P
 import json, ssl, urllib.request as u, http.cookiejar as c, time
 o = u.build_opener(u.HTTPSHandler(context=ssl._create_unverified_context()), u.HTTPCookieProcessor(c.CookieJar()))
@@ -90,9 +94,25 @@ P')
 lab ssh "$L" fw2 "systemd-run -q sh -c $(printf %q "python3 /root/push/drive.py '2|sync0|172.31.0.2/30||$code' 'cat /root/push/install.sh | bash -s -- --source /root/push/argos.tar.gz' >/root/inst.log 2>&1; echo \$? >/root/inst.rc")"
 wait_install 2 >"$T/out" 2>&1; r=$?; ok $r "o firewall 2 entra com o código"; [ $r = 0 ] || { cat "$T/out"; exit 1; }
 
+if [ "$PART" = solo ]; then
+    phase role 1 master; phase role 2 backup; phase state; phase filter
+    lab kill "$L" fw1; phase role 2 master; phase link 10.10.1
+    echo "== $FAILS falha(s)"; [ "$FAILS" = 0 ]; exit
+fi
 if [ "$PART" = pair ]; then
     phase role 1 master; phase import_pair; phase state
     lab kill "$L" fw1; phase role 2 master; phase broken "importado, firewall 1 desligado"
+    echo "== $FAILS falha(s)"; [ "$FAILS" = 0 ]; exit
+fi
+if [ "$PART" = crowd ]; then                         # both providers crowded: slow and losing, but answering
+    phase role 1 master
+    turns() { for n in 1 2; do fw $n "journalctl -b -u argos-keepalived -o cat --no-pager | grep -c 'Entering'"; done | paste -sd' '; }
+    before=$(turns)
+    for w in wan0 wan1; do isp "tc qdisc add dev $w root netem delay 600ms 500ms loss 35%"; done
+    sleep 100; after=$(turns)
+    [ "$before" = "$after" ]; ok $? "links lotados por 100 s: o comando não troca de firewall ($before; $after)"
+    phase events caiu; phase role 1 master
+    for w in wan0 wan1; do isp "tc qdisc del dev $w root"; done; phase link 10.10.1; phase state
     echo "== $FAILS falha(s)"; [ "$FAILS" = 0 ]; exit
 fi
 if [ "$PART" = ui ]; then                            # the panel in a browser of this computer, through the client

@@ -952,7 +952,7 @@ class Services(M):
     acme_email: str = Field("", max_length=200, regex=r"^([^\s@<>,;]+@[^\s@<>,;]+)?\Z")
     load_balancers: List[LoadBalancer] = []          # package haproxy
     auto_backup: bool = True                         # one encrypted copy a day in /var/lib/argos/backups, once there is a passphrase
-    auto_backup_passphrase: Optional[str] = Field(None, min_length=12, max_length=128, secret=True)   # opens the copy on any machine
+    auto_backup_passphrase: Optional[str] = Field(None, min_length=1, max_length=128, secret=True)   # opens the copy on any machine
     auto_backup_keep: int = Field(14, ge=1, le=365)
 
     @validator("ntp_upstreams", each_item=True)
@@ -1022,7 +1022,7 @@ class RadiusClient(Item):
 
 class RadiusUser(Item):
     username: str = Field(..., regex=r"^[a-z0-9][a-z0-9._@-]{0,63}\Z")
-    password: str = Field(..., min_length=8, max_length=64, regex=r"^[!#-\[\]-~]+\Z", secret=True)
+    password: str = Field(..., min_length=1, max_length=64, regex=r"^[!#-\[\]-~]+\Z", secret=True)
 
 
 class Radius(M):

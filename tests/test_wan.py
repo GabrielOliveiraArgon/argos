@@ -88,6 +88,18 @@ def test_goes_down_on_latency():
     assert play(link(latency_down_ms=100), 100, [5] * 6 + [300] * 4) == [(9, "latência acima de 100 ms")]
 
 
+def test_a_crowded_link_is_down_but_not_dead():
+    l = link()
+    l.probes.append([99, 99, None])
+    l.answered(99, 99.2)
+    play(l, 100, [5] * 6 + [None] * 4)
+    assert not l.up and not l.dead(108) and l.dead(110)      # ten seconds without a single answer
+    l.answered(9, 109.5)
+    assert not l.dead(110)
+    l.hop = None
+    assert l.dead(110)
+
+
 def test_cable_out_is_immediate():
     l = link()
     l.carrier = False

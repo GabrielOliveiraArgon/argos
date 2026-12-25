@@ -22,7 +22,6 @@ from .contracts import ETC
 from .model import Config, User
 
 SYS_NET = pathlib.Path("/sys/class/net")
-MIN_PASSWORD = 10
 SYNC_B = "172.31.255.2/30"           # the second firewall, unless told otherwise
 USERNAME = r"[a-z][a-z0-9._-]{0,31}"
 
@@ -76,9 +75,9 @@ def yes(text: str, default: bool) -> bool:
 
 def ask_password() -> str:
     while True:
-        p = getpass.getpass(f"Senha do painel (mínimo {MIN_PASSWORD} caracteres, não aparece na tela): ")
-        if len(p) < MIN_PASSWORD:
-            print(f"  ! Use pelo menos {MIN_PASSWORD} caracteres.")
+        p = getpass.getpass("Senha do painel (não aparece na tela): ")
+        if not p:
+            print("  ! A senha não pode ficar vazia.")
         elif getpass.getpass("Repita a senha: ") != p:
             print("  ! As senhas não são iguais.")
         else:

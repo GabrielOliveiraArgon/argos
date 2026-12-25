@@ -340,6 +340,9 @@ modules {{
 	always ok {{
 		rcode = ok
 	}}
+	always reject {{
+		rcode = reject
+	}}
 	pap {{
 	}}
 	mschap {{
