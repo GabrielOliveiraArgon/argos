@@ -160,8 +160,30 @@ def phase_filter():
     check("site volta", until(20, lambda: ask("cassino.example.com")))
 
 
+def crosses(number, address=WEB):
+    """A packet of this IP protocol reaches the other side, which answers "protocol unreachable"."""
+    with socket.socket(socket.AF_INET, socket.SOCK_RAW, socket.IPPROTO_ICMP) as hear, socket.socket(socket.AF_INET, socket.SOCK_RAW, number) as say:
+        hear.settimeout(0.5)
+        for _ in range(4):
+            say.sendto(b"\0\0\x08\0" + bytes(24), (address, 0))
+            try:
+                while True:
+                    got = hear.recv(200)[20:]
+                    if got[:2] == b"\x03\x02" and got[8 + 9] == number:
+                        return True
+            except OSError:
+                pass
+    return False
+
+
 def phase_firewall():
     a = Api(); a.login()
+    check("GRE e o protocolo 253 passam sem regra", crosses(47) and crosses(253))
+    apply(a, "regra para GRE", lambda c: rule(c, id="gre", protocol="gre"))
+    check("GRE bloqueado, 253 passa", not crosses(47) and crosses(253))
+    apply(a, "regra por número de protocolo", lambda c: (drop_rule("gre")(c), rule(c, id="n253", protocol="253")))
+    check("253 bloqueado, GRE volta", crosses(47) and not crosses(253))
+    apply(a, "sem regra de protocolo", drop_rule("n253"))
     apply(a, "porta 80 bloqueada", lambda c: rule(c, id="p80", protocol="tcp", destination={"ports": ["80"]}))
     check("porta 80 bloqueada, 8443 aberta", not opens(WEB) and opens(WEB, 8443))
     apply(a, "porta liberada", drop_rule("p80"))
