@@ -136,8 +136,11 @@ def opening(rule):
             left = m["left"].get("payload") or m["left"].get("meta") or {}
             if left.get("field") == "dport":
                 out["port"] = m["right"]
-                out.setdefault("protocol", left.get("protocol"))
-            elif left.get("field") == "protocol" or left.get("key") == "l4proto":
+                if left.get("protocol") != "th":     # "transport header": the protocol is in a match of its own
+                    out["protocol"] = left.get("protocol")
+            # nft 1.1.3 shows miniupnpd's protocol match in raw form: 8 bits, 72 into the network header.
+            elif (left.get("field") == "protocol" or left.get("key") == "l4proto"
+                  or (left.get("base"), left.get("offset"), left.get("len")) == ("nh", 72, 8)):
                 out["protocol"] = {6: "tcp", 17: "udp"}.get(m["right"], m["right"])
         elif d:
             out.update(address=d.get("addr"), target_port=d.get("port"))
@@ -392,11 +395,15 @@ server default {{
 			ok = return
 		}}
 		argos_users
+		mschap
 		pap
 	}}
 	authenticate {{
 		Auth-Type PAP {{
 			pap
+		}}
+		Auth-Type MS-CHAP {{
+			mschap
 		}}
 		eap
 	}}

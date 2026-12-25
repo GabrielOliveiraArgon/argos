@@ -87,6 +87,8 @@ def test_opening():
                      {"match": {"op": "==", "left": {"payload": {"protocol": "th", "field": "dport"}}, "right": 4000}},
                      {"counter": {"packets": 0, "bytes": 0}}, {"dnat": {"family": "ip", "addr": "192.0.2.9", "port": 5001}}]}
     assert extras.opening(rule) == {"port": 4000, "protocol": "udp", "address": "192.0.2.9", "target_port": 5001}
+    rule["expr"][1]["match"].update(left={"payload": {"base": "nh", "offset": 72, "len": 8}}, right=6)      # nft 1.1.3
+    assert extras.opening(rule)["protocol"] == "tcp"
     assert extras.opening({"expr": [{"accept": None}]}) is None
 
 

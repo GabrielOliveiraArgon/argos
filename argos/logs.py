@@ -45,7 +45,7 @@ file="{PIPE}"
 sync=1
 """
 PREFIX = re.compile(r"argos:([a-z0-9_]{1,40}):(allow|drop|reject)\s*\Z")
-PROTO = {"1": "icmp", "2": "igmp", "6": "tcp", "17": "udp", "47": "gre", "50": "esp", "58": "icmpv6", "112": "vrrp"}
+PROTO = {"1": "icmp", "2": "igmp", "6": "tcp", "17": "udp", "47": "gre", "50": "esp", "51": "ah", "58": "icmpv6", "89": "ospf", "112": "vrrp", "132": "sctp"}
 SEVERITY = {"critical": 2, "error": 3, "warn": 4, "info": 6}
 GAP_EVENT_S = 60
 EXPORT_ROWS, EXPORT_PAGE = 200_000, 1000
