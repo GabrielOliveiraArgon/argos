@@ -177,6 +177,36 @@ def test_port_forward_range_keeps_offset():
         chains({"port_forwards": [{**FORWARD, "external_address": "2001:db8::1"}]})
 
 
+def test_other_protocols():
+    for given, kept, number in (("esp", "esp", 50), (47, "gre", 47), ("OSPF", "ospf", 89), ("200", "200", 200), (1, "1", 1), ("255", "255", 255)):
+        c = chains({"rules": [rule(protocol=given)]})
+        assert lines(c["forward"], "r_x") == [f"meta l4proto {number} counter name r_x drop"]
+        assert Config.parse_obj({**BASE, "firewall": {"rules": [rule(protocol=given)]}}).firewall.rules[0].protocol == kept
+    # The number of tcp is tcp, so it takes ports.
+    assert "meta l4proto tcp th dport { 443 } counter name r_x drop" in chains({"rules": [rule(protocol="6", destination={"ports": ["443"]})]})["forward"]
+    assert "meta l4proto 132 th dport { 5060 } counter name r_x drop" in chains({"rules": [rule(protocol="sctp", destination={"ports": ["5060"]})]})["forward"]
+    # In IPv6 it is an extension header, which "meta l4proto" does not see.
+    for given, number in (("ah", 51), (0, 0)):
+        assert lines(chains({"rules": [rule(protocol=given)]})["forward"], "r_x") == [
+            f"meta l4proto {number} meta nfproto ipv4 counter name r_x drop", f"ip6 nexthdr {number} meta nfproto ipv6 counter name r_x drop"]
+    for bad in ("256", "-1", "", "foo", "1; accept", "4 7", "²", True, 6.0, None):
+        with pytest.raises(ValueError, match="invalid protocol|none is not"):
+            Config.parse_obj({**BASE, "firewall": {"rules": [rule(protocol=bad)]}})
+    with pytest.raises(ValueError, match="ports need protocol"):
+        chains({"rules": [rule(protocol="gre", destination={"ports": ["443"]})]})
+
+
+def test_redirect_without_ports():
+    vpn = {"id": "vpn", "interface": "wan1", "protocol": "esp", "target": "192.168.50.100"}
+    c = chains({"port_forwards": [vpn]})
+    assert 'iifname "wan0" meta nfproto ipv4 fib daddr type local meta l4proto 50 dnat ip to 192.168.50.100' in c["nat_in"]
+    assert "ct status dnat ip daddr 192.168.50.100 meta l4proto 50 counter name pf_vpn accept" in c["forward"]
+    assert "meta l4proto 47 dnat ip6 to 2001:db8::5" in chains({"port_forwards": [{**vpn, "protocol": "gre", "target": "2001:db8::5"}]})["text"]
+    for wrong in ({"external_port": "500"}, {"target_port": 500}, {"protocol": "tcp"}, {"protocol": "ah"}, {"protocol": "tcp", "external_port": None}):
+        with pytest.raises(ValueError):
+            chains({"port_forwards": [{**vpn, **wrong}]})
+
+
 HA = {"enabled": True, "sync_interface": "sync", "secret": "s" * 32,
       "nodes": {"a": {"sync_address": "172.31.0.1"}, "b": {"sync_address": "172.31.0.2"}},
       "virtual_ips": [{"id": "v1", "interface": "wan1", "address": "10.10.1.10/24", "vrid": 1}]}
