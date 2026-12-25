@@ -122,6 +122,24 @@ def test_confirm_and_rollback(e):
     assert e.revision(1).system.site_name == "um" and e.revision(9) is None
 
 
+def test_the_daemon_follows_the_command_line(e, tmp_path):
+    e.apply(config(), "admin", "x")
+    cli = eng.Engine([Fake(m.name, []) for m in e.modules], None, tmp_path)
+    cli.apply(config("dois"), "terminal", "y", confirm=False)
+    assert loaded(e) == {"um"}
+    e.modules[2].fail["apply"] = 1                       # one that fails does not stop the others
+    e.tick()
+    assert [m.loaded for m in e.modules] == ["dois", "dois", "um", "dois"] and "dns: a alteração" in "".join(x[2] for x in e.store.log)
+    assert e.modules[3].changed == ["/etc/argos/rendered/dhcp.conf"]
+    e.apply(config("tres"), "admin", "z")
+    assert cli.rollback()                                # cancels what the daemon left waiting
+    e.tick()
+    assert loaded(e) == {"dois"}
+    e.calls.clear()
+    e.tick()
+    assert not e.calls
+
+
 def test_timer(e, monkeypatch):
     e.apply(config(), "admin", "x")
     e.apply(config("dois"), "admin", "y")

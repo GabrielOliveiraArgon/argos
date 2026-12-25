@@ -135,7 +135,7 @@ same "the same over IPv6" "$(web g1 'http://[fd00:9::10]/')" "302 http://[fd00:6
 same "no other port before that" "$(web g1 http://203.0.113.10:8000/)" "000 "
 same "nor ping, over IPv6" "$(ping6_ g1 fd00:9::10)" no
 on client "ip netns exec g1 dig +time=2 +tries=1 +short @192.168.60.1 site.example.org" | grep -qx 203.0.113.10; ok $? "but names resolve"
-on client "ip netns exec g1 timeout 20 dhclient -1 -sf /bin/true -lf /tmp/g1.lease -pf /tmp/g1.pid m11; ip netns exec g1 dhclient -x -pf /tmp/g1.pid; grep -q 'fixed-address 192.168.60.1' /tmp/g1.lease"; ok $? "and DHCP answers"
+on client "ip netns exec g1 timeout 20 dhclient -1 -sf /bin/true -lf /var/lib/dhcp/dhclient.g1.leases -pf /run/dhclient.g1.pid m11; ip netns exec g1 dhclient -x -pf /run/dhclient.g1.pid; grep -q 'fixed-address 192.168.60.1' /var/lib/dhcp/dhclient.g1.leases"; ok $? "and DHCP answers"
 on client "ip netns exec g1 curl -s -m 4 $PAGE" | grep -q "Condições de laboratório"; ok $? "the page shows the terms"
 same "accepting" "$(web g1 -d ok=1 $PAGE)" "303 $PAGE"
 same "the internet opens" "$(web g1 $SITE)$(web g1 http://203.0.113.10:8000/)$(web g1 'http://[fd00:9::10]/')" "200 200 200 "
@@ -152,7 +152,7 @@ same "disconnecting" "$(api DELETE /api/portal/sessions/$G1)" '{"ok":true}'
 outside g1; ok $? "takes the guest back to the page"
 
 # ---------- codes ----------
-OUT=$(configure voucher 2>&1); ok $? "changing to codes" "$OUT"
+OUT=$(configure voucher 2>&1); ok $? "changing to codes" "$OUT"; sleep 4      # the daemon follows the command line within a second or two
 CODES=$(api POST /api/portal/vouchers '{"count": 2, "minutes": 30}'); CODE=$(json "d['vouchers'][0]['code']" <<<"$CODES"); ID=$(json "d['vouchers'][0]['id']" <<<"$CODES")
 same "a wrong code" "$(web g1 -d code=AAAAAAAA $PAGE)" "403 "
 same "the right one" "$(web g1 -d "code=$CODE" $PAGE)" "303 $PAGE"
@@ -172,7 +172,7 @@ on fw1 "systemd-run -q --on-active=1 systemctl reboot"
 rebooted() { local now; now=$(on fw1 "cat /proc/sys/kernel/random/boot_id"); [ -n "$now" ] && [ "$now" != "$BEFORE" ]; }
 within 90 "the firewall restarts" rebooted
 # Between the rules of the boot and the daemon, only argos-firewall-load can hold the guests.
-on fw1 "grep -q portal.nft /opt/argos/current/packaging/argos-firewall-load"; ok $? "the portal's rules are loaded at boot"
+on fw1 "grep -q "for part in .*portal" /opt/argos/current/packaging/argos-firewall-load"; ok $? "the portal's rules are loaded at boot"
 within 60 "after the restart, the guest with a code still passes" passes g1
 within 20 "and the other does not" outside g2
 within 20 "the panel answers again" api GET /api/session

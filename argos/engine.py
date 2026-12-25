@@ -285,6 +285,7 @@ class Engine:
         self._callbacks: List[Callable[[int, Config, str], None]] = []
         self._deadline = 0.0                         # monotonic: a clock step must not stretch the timer
         self._notify_lock = threading.Lock()
+        self._live: Optional[Config] = None          # what the modules of this process hold; None until they are given one
         for d, mode in ((self.etc, 0o755), (self.var, 0o755), (self.run_dir, 0o755), (self._revisions, 0o700)):
             d.mkdir(mode=mode, parents=True, exist_ok=True)
         node = self.etc / "node.json"
@@ -448,6 +449,7 @@ class Engine:
             except Exception as e:
                 log.exception("restore %s", m.name)
                 errors.append(_err(m.name, f"falha ao restaurar: {e}"))
+        self._live = cfg
         if errors:
             self.event("critical", f"A revisão {rev} não foi restaurada por completo", {"errors": errors})
         return errors
@@ -495,7 +497,7 @@ class Engine:
                     step = m.name
                     begun.append(m)
                     m.apply(config, self.node, changed[m.name])
-                step = ""
+                step, self._live = "", config
                 if confirm and rev:                  # the first revision has nothing to roll back to
                     self._deadline = time.monotonic() + CONFIRM_S
                     write_atomic(self._pending, _dump({**doc, "expires_at": time.time() + CONFIRM_S}), 0o600)
@@ -550,7 +552,28 @@ class Engine:
         """Called every second by the daemon: expires the timer and notices what the CLI did."""
         if self.pending() and time.monotonic() >= self._deadline:
             self.rollback(only_expired=True)
+        self._follow()
         self._notify()
+
+    def _follow(self) -> None:
+        """The command line applies in a process of its own. The modules of this one still hold the configuration from
+        before, and would keep the services on it."""
+        now = self.running_config()
+        if self._live is None or now is self._live or now == self._live:
+            return
+        with self._lock():
+            now = self.running_config()
+            if now == self._live:                    # it was this process, in the middle of an apply
+                return
+            old, new = ({name: {p: f.content for p, f in fs.items()} for name, fs in self.render(c)[0].items()} for c in (self._live, now))
+            self._live = now
+            for m in self.modules:
+                a, b = old[m.name], new[m.name]
+                try:
+                    m.apply(now, self.node, sorted(p for p in a.keys() | b.keys() if a.get(p) != b.get(p)))
+                except Exception as e:
+                    log.exception("follow %s", m.name)
+                    self.event("error", f"{m.name}: a alteração feita no terminal não entrou em vigor por completo: {e}")
 
     def _notify(self) -> None:
         with self._notify_lock:
