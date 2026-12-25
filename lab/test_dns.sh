@@ -57,6 +57,34 @@ server:
   local-data: "www.orgao.blocked.test. 60 IN CNAME cdn.ads.example.com."
   local-zone: "www.orgao.example.net." transparent
   local-data: "www.orgao.example.net. 60 IN CNAME cdn.ads.example.com."
+  local-zone: "assinado.example.net." transparent
+auth-zone:
+  name: "assinado.example.net"
+  zonefile: "/etc/unbound/assinado.zone"
+  for-upstream: no
+X
+python3 - /srv/www/anchor > /etc/unbound/assinado.zone <<'X'
+# A small signed zone (ECDSA P-256): Debian's image has no tool that signs one.
+import base64, struct, sys, time
+from cryptography.hazmat.primitives import hashes
+from cryptography.hazmat.primitives.asymmetric import ec
+from cryptography.hazmat.primitives.asymmetric.utils import decode_dss_signature
+ZONE, b64 = "assinado.example.net", lambda b: base64.b64encode(b).decode()
+key = ec.generate_private_key(ec.SECP256R1()); n = key.public_key().public_numbers()
+dnskey = struct.pack(">HBB", 257, 3, 13) + n.x.to_bytes(32, "big") + n.y.to_bytes(32, "big")
+tag = sum(b << 8 * (i % 2 == 0) for i, b in enumerate(dnskey)); tag = (tag + (tag >> 16)) & 0xffff
+now = int(time.time()); since, until = now - 86400, now + 30 * 86400
+wire = lambda name: b"".join(bytes([len(p)]) + p.encode() for p in name.split(".")) + b"\0"
+def rr(name, kind, code, text, rdata, broken=False):
+    head = struct.pack(">HBBIIIH", code, 13, name.count(".") + 1, 60, until, since, tag) + wire(ZONE)
+    r, s = decode_dss_signature(key.sign(head + wire(name) + struct.pack(">HHIH", code, 1, 60, len(rdata)) + rdata, ec.ECDSA(hashes.SHA256())))
+    sig = (r ^ broken).to_bytes(32, "big") + s.to_bytes(32, "big")
+    print(f"{name}. 60 IN {kind} {text}\n{name}. 60 IN RRSIG {kind} 13 {name.count('.') + 1} 60 {until} {since} {tag} {ZONE}. {b64(sig)}")
+def a(name, ip, broken=False): rr(f"{name}.{ZONE}", "A", 1, ip, bytes(map(int, ip.split("."))), broken)
+print(f"{ZONE}. 60 IN SOA ns. adm. 1 3600 600 86400 60\n{ZONE}. 60 IN NS ns.{ZONE}.")
+rr(ZONE, "DNSKEY", 48, f"257 3 13 {b64(dnskey[4:])}", dnskey)
+a("publico", "203.0.113.80"); a("interno", "192.168.77.9"); a("quebrado", "203.0.113.80", True)
+open(sys.argv[1], "w").write(f'server:\ntrust-anchor: "{ZONE}. IN DNSKEY 257 3 13 {b64(dnskey[4:])}"\n')
 X
 touch /srv/q.log; chown unbound /srv/q.log
 printf '0.0.0.0 ads.example.com\n0.0.0.0 tracker.example.net\n' > /srv/www/ads.txt
@@ -284,6 +312,19 @@ BEFORE=$(ask $D ads.example.com); pause 15
 is "a pause opens blocked names" "$BEFORE $(ask $D ads.example.com) $(ask $D www.tiktok.com)" "NXDOMAIN NOERROR 203.0.113.80 NOERROR 203.0.113.80"
 lab ssh "$N" fw1 "sleep 16"
 is "and ends by itself" "$(ask $D ads.example.com)" "NXDOMAIN"
+
+# A signed zone, with its key as an extra anchor: the invented internet has no signed root. Only names of that zone validate here.
+lab ssh "$N" fw1 "curl -sf http://10.10.1.1/anchor > /var/lib/argos/lists/filters.conf-lab"
+base | sed 's/"dnssec":false/"dnssec":true/' | put; apply
+signed() { lab ssh "$N" client "dig +time=4 +tries=2 -b $D @192.168.50.2 $1.assinado.example.net" | awk '/flags: qr/{ad = / ad;/ ? " ad" : ""} /status:/{sub(/,.*/, "", $6); s = $6} !/^;/ && NF {a = " " $NF} END {print s a ad}'; }
+is "signed zone: a public address validates" "$(signed publico)" "NOERROR 203.0.113.80 ad"
+is "signed zone: a false signature is refused" "$(signed quebrado)" "SERVFAIL"
+# Without the address the signature no longer fits, so the answer is an error, not an empty one.
+is "signed zone: an inside address does not pass" "$(signed interno) $(signed interno)" "SERVFAIL SERVFAIL"
+base ',"rebind_exceptions":["assinado.example.net"]' | sed 's/"dnssec":false/"dnssec":true/' | put; apply
+is "signed zone: the exception lets it pass, still validated" "$(signed interno) $(signed interno)" "NOERROR 192.168.77.9 ad NOERROR 192.168.77.9 ad"
+is "signed zone: the exception does not excuse a false signature" "$(signed quebrado)" "SERVFAIL"
+lab ssh "$N" fw1 "rm /var/lib/argos/lists/filters.conf-lab"
 
 echo "--- second stage"
 lab ssh "$N" fw1 "[ -f /etc/argos/tls.key ] || openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes -days 30 -keyout /etc/argos/tls.key -out /etc/argos/tls.crt -subj /CN=argos -addext subjectAltName=DNS:argos.lan 2>/dev/null; chmod 600 /etc/argos/tls.key"
