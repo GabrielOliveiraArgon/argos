@@ -100,7 +100,8 @@ for _ in range(60):
     except OSError: time.sleep(1)
 d = json.load(o.open(B + "/api/ha/token")); print(d.get("token") or d["code"])
 P')
-lab ssh "$L" fw2 "systemd-run -q sh -c $(printf %q "python3 /root/push/drive.py '2|sync0|172.31.0.2/30||$code' 'cat /root/push/install.sh | bash -s -- --source /root/push/argos.tar.gz' >/root/inst.log 2>&1; echo \$? >/root/inst.rc")"
+second=172.31.0.2; [ "$PART" != solo ] || second=172.31.255.2     # what the panel suggests
+lab ssh "$L" fw2 "systemd-run -q sh -c $(printf %q "python3 /root/push/drive.py '2|sync0|$second/30||$code' 'cat /root/push/install.sh | bash -s -- --source /root/push/argos.tar.gz' >/root/inst.log 2>&1; echo \$? >/root/inst.rc")"
 wait_install 2 >"$T/out" 2>&1; r=$?; ok $r "o firewall 2 entra com o código"; [ $r = 0 ] || { cat "$T/out"; exit 1; }
 
 if [ "$PART" = solo ]; then
