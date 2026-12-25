@@ -460,3 +460,11 @@ def test_neighbour_packet():
     a = network.ipaddress.IPv6Address("fe80::1")
     p = network.neighbour_packet(a, "02:00:00:00:00:0a")
     assert len(p) == 32 and p[0] == 136 and p[4] == 0xa0 and p[8:24] == a.packed and p[24:] == bytes([2, 1, 2, 0, 0, 0, 0, 10])
+
+
+def test_a_changed_bond_is_first_forgotten():
+    files = {f"05-argos-{n}": t for n, t in {"bond0.netdev": "x", "bond0.network": "x", "br0.netdev": "x", "eth8.network": "[Network]\nBridge=br0\n",
+             "eth7.network": "[Network]\nLinkLocalAddressing=no\nBond=bond0\n", "eth2.network": "[Network]\nVLAN=eth2.7\nVLAN=eth2.8\nAddress=10.0.0.2/24\n"}.items()}
+    assert network._without(files, ["bond0"]) == {"05-argos-bond0.netdev": None, "05-argos-bond0.network": None,
+                                                  "05-argos-eth7.network": "[Network]\nLinkLocalAddressing=no\n"}
+    assert network._without(files, ["eth2.7"]) == {"05-argos-eth2.network": "[Network]\nVLAN=eth2.8\nAddress=10.0.0.2/24\n"}

@@ -246,6 +246,17 @@ def _macs(files):
             if n.endswith(".network") and (m := re.search(r"^MACAddress=(.+)$", t, re.M))}
 
 
+def _without(files, devices):
+    """What changes in our files when these virtual devices do not exist: name -> new text, None to remove it."""
+    out = {f"{PREFIX}{d}.{kind}": None for d in devices for kind in ("netdev", "network") if f"{PREFIX}{d}.{kind}" in files}
+    for name, text in files.items():
+        lines = text.splitlines(True)
+        kept = [l for l in lines if not (l.startswith(("Bond=", "Bridge=", "VLAN=")) and l.split("=", 1)[1].strip() in devices)]
+        if kept != lines and name not in out:
+            out[name] = "".join(kept)
+    return out
+
+
 def _links():
     return {l["ifname"]: l for l in json.loads(cmd("ip", "-j", "link")) if "ifname" in l}
 
@@ -351,8 +362,16 @@ class Network:
             cmd("ip", "link", "del", dev, check=False)
         released = self._ifupdown(devices)
         NETWORKD.mkdir(parents=True, exist_ok=True)
+        again = [d for d in made if f"{PREFIX}{d}.netdev" in want]
+        if again:                            # networkd must forget the old device, and its ports let go of it, before the new one
+            for name, text in _without(old, again).items():
+                if text is None:
+                    (NETWORKD / name).unlink(missing_ok=True)
+                else:
+                    (NETWORKD / name).write_text(text)
+            cmd("networkctl", "reload")
         for name in set(old) - set(want):
-            (NETWORKD / name).unlink()
+            (NETWORKD / name).unlink(missing_ok=True)
         for name, text in want.items():
             (NETWORKD / name).write_text(text)
             (NETWORKD / name).chmod(0o644)   # networkd does not run as root
@@ -377,9 +396,6 @@ class Network:
             cmd("systemctl", "restart", "systemd-networkd")
         else:
             cmd("networkctl", "reload")
-        for name, text in want.items():      # their own files did not change, so networkd would leave them out
-            if old.get(name) == text and set(re.findall(r"^(?:Bond|Bridge|VLAN)=(.+)$", text, re.M)) & set(made):
-                cmd("networkctl", "reconfigure", name[len(PREFIX):-len(".network")], check=False)
         for dev in released:
             cmd("ip", "addr", "flush", "dev", dev, "scope", "global", check=False)
             cmd("ifup", dev, check=False)

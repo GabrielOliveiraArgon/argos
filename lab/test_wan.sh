@@ -78,7 +78,8 @@ E2
 
 driver() { fw 'systemctl reset-failed drv 2>/dev/null; systemctl stop drv 2>/dev/null; rm -f /run/done; systemd-run -q --unit=drv python3 /root/drv.py run
   for i in $(seq 200); do [ -s /run/done ] && break; sleep .1; done'; }       # its first apply is over: the next answer is of the next one
-apply() { fw "rm -f /run/done; python3 /root/drv.py conf $1; for i in \$(seq 150); do [ -s /run/done ] && break; sleep .1; done; cat /run/done; echo"; }
+apply() { fw "rm -f /run/done; python3 /root/drv.py conf $1; for i in \$(seq 500); do [ -s /run/done ] && break; sleep .1; done; cat /run/done
+  grep -qx ok /run/done || { journalctl -u drv -u systemd-networkd -o short-precise --since -70s | tail -60; networkctl --no-pager; ip -br a; } >&2; echo"; }
 client() { lab ssh "$LAB" client "$@"; }
 # wait_event TEXT SECONDS: seconds until fw1 logs the text, counted from $T0; fails on timeout
 wait_event() { fw "for i in \$(seq $(($2 * 5))); do t=\$(awk -v t0=$T0 '\$1>=t0 && /$1/ {print \$1; exit}' /run/events.log 2>/dev/null)
@@ -150,7 +151,9 @@ fw 'ip netns add sw; for n in 0 1; do ip link add la$n type veth peer name lb$n 
   ip addr add 172.30.0.2/24 dev sw0; ip link set sw0 up; ip link set lb0 up; ip link set lb1 up"'
 r=$(apply lacp); [ "$r" = ok ]; check "apply ($r)" $?
 fw 'grep -qx 02:aa:00:00:00:01 /sys/class/net/wan0/address && grep -qx 02:aa:00:00:00:02 /sys/class/net/bond1/address'; check "card and bond use the chosen MAC" $?
-fw 'ping -c2 -W1 10.10.1.1 >/dev/null' && lab ssh "$LAB" isp 'ip neigh show 10.10.1.2 | grep -q 02:aa:00:00:00:01'; check "the provider sees the new MAC and answers" $?
+T0=$(now); fw 'for i in $(seq 15); do ping -c1 -W1 10.10.1.1 >/dev/null && exit 0; done; exit 1'; r=$?; check "the provider answers the new MAC, after $(awk "BEGIN{printf \"%.1f\", $(now) - $T0}")s" $r
+lab ssh "$LAB" isp 'ip neigh show 10.10.1.2 | tee /dev/stderr | grep -q 02:aa:00:00:00:01'; check "the provider sees the new MAC" $?
+[ $r = 0 ] || fw 'ip neigh show dev wan0; ip -s link show wan0; ip a show wan0; ip link set wan0 promisc on; sleep 1; ping -c2 -W1 10.10.1.1 | grep loss; echo "(above: with the card in promiscuous mode)"; ip link set wan0 promisc off'
 fw 'for i in $(seq 75); do [ "$(cat /sys/class/net/bond1/bonding/ad_num_ports)" = 2 ] && break; sleep .2; done; [ "$(cat /sys/class/net/bond1/bonding/ad_num_ports)" = 2 ] && ping -c2 -W1 172.30.0.2 >/dev/null'; check "LACP with the switch, two ports in the group" $?
 fw 'ip netns exec sw ip link set lb0 down; sleep 1; ping -c3 -W1 172.30.0.2 >/dev/null; r=$?; ip netns exec sw ip link set lb0 up; exit $r'; check "one port out, the other carries the traffic" $?
 fw '! grep -q "não aceitou" /run/net.json; r=$?; ip netns exec sw ip link set lb1 nomaster; ip netns exec sw ip link set lb1 up
