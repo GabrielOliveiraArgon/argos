@@ -171,7 +171,7 @@ ask -a 192.168.50.100 6000 8443 tcp 0 >/dev/null 2>&1; no "not the panel's port"
 no "the internet cannot ask" on isp "curl -s -m 3 http://10.10.1.2:5000/rootDesc.xml"
 yes "the device closes it" ask -d 6001 tcp
 within 5 "and new connections stop at once" closed 6001
-api GET '/api/logs/events?limit=200' | grep -q 'abriu a porta 6001/tcp'; ok $? "the opening is in the log"
+api GET '/api/logs/events?limit=200' >"$T/ev"; grep -q 'abriu a porta 6001/tcp' "$T/ev"; ok $? "the opening is in the log" "$(cat "$T/ev")"
 
 # ---------- IGMP ----------
 yes "IGMP: a group from the internet reaches who joined" on client "python3 /root/net.py hear"
@@ -183,7 +183,7 @@ within 90 "OSPF: the same" route fw1 198.51.100.0/24 ospf
 no "a piece of our own network is refused" on fw1 "ip route show 192.168.50.128/25 | grep ."
 no "and the default route too" on fw1 "ip route show default | grep -E 'proto (bgp|ospf)'"
 within 30 "our network is announced" on isp "vtysh -c 'show bgp ipv4 unicast 192.168.50.0/24 json' | grep -q '\"valid\":true'"
-no "and nothing else" on isp "vtysh -c 'show bgp ipv4 unicast neighbors 10.10.1.2 routes' | grep -E '10\.10\.|10\.0\.2|0\.0\.0\.0/0'"
+no "and nothing else" on isp "vtysh -c 'show bgp ipv4 unicast neighbors 10.10.1.2 routes' | grep -E '^ [*][> =]* *(10\.10\.|10\.0\.2|0\.0\.0\.0/0)'"
 api GET /api/extras/neighbors | tee "$T/n" | grep -q Established && grep -q Full "$T/n"; ok $? "the panel shows both neighbors" "$(cat "$T/n")"
 # What an active and a waiting node say to FRR, without a second machine.
 say() { on fw1 "cd /opt/argos/current && python3 -c 'from argos.modules.extras import *; r = vtysh(\"configure terminal\", *announcing($1), \"router ospf\", \"$2max-metric router-lsa administrative\"); print(r.stdout, r.stderr); raise SystemExit(r.returncode)'"; }
@@ -198,6 +198,7 @@ within 30 "a wrong password gets nothing" on fw1 "! ip route show 203.0.113.0/24
 # ---------- RADIUS ----------
 rad() { on client "radtest -t $1 $2 $(printf %q "$3") 192.168.50.1 0 $SECRET | grep Access-Accept"; }
 yes "RADIUS: user and password" rad pap ana senha-da-ana
+[ -z "$FAILED" ] || [ "$FAILED" = 0 ] || { on fw1 "systemctl status --no-pager argos-radius | tail -25; ss -Hlnup | grep 1812; nft list ruleset | grep -n 1812; journalctl -u argos --no-pager -o cat | grep -i radius | tail"; on client "ping -c1 -W1 192.168.50.1 | grep loss; radtest -x -t pap ana senha-da-ana 192.168.50.1 0 $SECRET 2>&1 | tail -20"; }
 yes "MS-CHAP" rad mschap ana senha-da-ana
 yes "a password full of symbols" rad pap odd "$ODD"
 no "a wrong password" rad pap ana errada-errada
