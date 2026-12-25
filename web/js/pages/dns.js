@@ -209,6 +209,6 @@ function server(body, ctx) {
   ], () => S.draft.dns, (c, v) => { for (const k of keys) if (k in v) c.dns[k] = v[k]; }),
   settings("Proteção contra endereços internos", "Impede que um site de fora se passe por um equipamento da rede (DNS rebinding).", [
     { k: "rebind_protection", label: "Recusar resposta de fora com endereço interno", type: "switch", help: "Vale para todos os grupos. Os nomes locais, os domínios encaminhados e os sites liberados não são afetados." },
-    { k: "rebind_exceptions", label: "Domínios que podem responder com endereço interno", type: "list", rows: 3, map: toDomain, check: V.domain, ph: "sistema.exemplo.com.br", if: (v) => v.rebind_protection, help: "Um por linha, valem com os subdomínios. Use para sistemas seus publicados na internet com IP da rede." },
+    { k: "rebind_exceptions", label: "Domínios que podem responder com endereço interno", type: "list", rows: 3, map: toDomain, check: V.domain, ph: "sistema.exemplo.com.br", if: (v) => v.rebind_protection, help: "Um por linha, valem com os subdomínios. Use para sistemas seus publicados na internet com IP da rede. Se um domínio interno assinado com DNSSEC der erro, acrescente-o aqui." },
   ], () => S.draft.dns, (c, v) => Object.assign(c.dns, v))));
 }
