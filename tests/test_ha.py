@@ -94,11 +94,12 @@ def test_conntrackd_addresses_are_per_node():
 
 
 def test_yield_only_to_a_peer_that_can_serve():
-    c, down, up = config(), {"g": {"up": False}}, {"g": {"up": True}}
+    c, down, up = config(), {"g": {"up": False, "dead": True}}, {"g": {"up": True, "dead": False}}
     ok = {"reachable": True, "role": "backup", "wan_up": True}
     y = ha.should_yield
     assert y(c, False, down, ok) and y(c, True, up, ok)
     assert not y(c, False, up, ok) and not y(c, False, {}, ok)
+    assert not y(c, False, {"g": {"up": False, "dead": False}}, ok)  # crowded, but it still answers: the other node shares it
     assert not y(c, False, down, {**ok, "wan_up": False})          # provider down for both: keep serving the LAN
     for bad in ({}, {**ok, "reachable": False}, {**ok, "role": "fault"}, {**ok, "yielding": True}):
         assert not y(c, True, down, bad)
@@ -314,7 +315,7 @@ def test_live_state_is_copied_by_its_owner(pair):
 def test_a_node_that_has_not_probed_does_not_claim_a_working_link(pair):
     a, b = pair
     b.eng.apply(a.eng.current()[1], "p", "", revision=1, confirm=False)
-    down = {"g": {"up": False, "latency_ms": None}}
+    down = {"g": {"up": False, "latency_ms": None, "dead": True}}
     for state, claim in (({}, False), ({"g": {"up": True, "latency_ms": None}}, False), (down, False),
                          ({"g": {"up": True, "latency_ms": 8.0}}, True)):
         b.ctx.state["gateways"] = state

@@ -133,7 +133,7 @@ def should_yield(cfg: Config, released: bool, gateways: dict, peer: dict, dead_p
         return False
     if peer.get("yielding"):
         return False
-    lost = bool(gateways) and not any(g["up"] for g in gateways.values())
+    lost = bool(gateways) and all(g.get("dead") for g in gateways.values())
     if peer.get("ports_down") is not None and dead_ports > peer["ports_down"]:
         return True
     return released or (cfg.ha.failover_on_wan_loss and lost and bool(peer.get("wan_up")))

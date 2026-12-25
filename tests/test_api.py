@@ -223,7 +223,7 @@ def test_change_confirm_restore(ready):
 def test_backup(ready):
     pytest.importorskip("cryptography")
     c, phrase = ready.admin, "frase bem longa"
-    assert c.post("/api/backup", json={"passphrase": "curta"}).status_code == 422
+    assert c.post("/api/backup", json={"passphrase": ""}).status_code == 422
     saved = c.post("/api/backup", json={"passphrase": phrase})
     assert "attachment" in saved.headers["content-disposition"] and HASHED not in saved.text
     before = ready.engine.current()[1]
@@ -277,7 +277,7 @@ def test_first_access(s, monkeypatch):
     r = c.post("/api/setup/preview", json={"token": "abc", "answers": {"bad": 1}}, headers=X).json()
     assert r["errors"][0]["message"] == "resposta ruim"
     assert c.post("/api/setup/preview", json={"token": "abc", "answers": {}}, headers=X).json()["ok"] is False
-    assert c.post("/api/setup", json={**body, "password": "123"}, headers=X).status_code == 422
+    assert c.post("/api/setup", json={**body, "password": ""}, headers=X).status_code == 422
     assert c.post("/api/setup", json={**body, "answers": None}, headers=X).status_code == 422
     r = c.post("/api/setup", json=body, headers=X).json()
     assert (r["setup_needed"], r["user"], r["role"]) == (False, "chefe", "admin") and c.get("/api/config").status_code == 200

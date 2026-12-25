@@ -163,6 +163,7 @@ closed() { ! get "$1"; }
 no "UPnP: closed before anybody asks" get 6001
 within 30 "a device opens a port for itself" eval 'ask -a 192.168.50.100 6000 6001 tcp 0; gets 6001 6000'
 api GET /api/extras/upnp | grep -q '"port":6001'; ok $? "the panel lists it"
+[ "${VERBOSE:-}" ] && on fw1 "nft -j list chain inet argos_upnp opened_nat; nft list chain inet argos_upnp opened_nat; nft --debug=netlink list chain inet argos_upnp opened_nat | head -30"
 ask -a 192.168.50.100 6000 6005 tcp 120 >/dev/null; TERM_AT=$SECONDS
 yes "another one with a term" gets 6005 6000
 ask -a 192.168.50.77 6000 6002 tcp 0 >"$T/other" 2>&1; no "not for another device" on fw1 "nft list chain inet argos_upnp opened_nat | grep 6002"
