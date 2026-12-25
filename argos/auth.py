@@ -341,7 +341,21 @@ def unmask(doc: Dict[str, Any], current: Config) -> List[Dict[str, str]]:
 def keep_identity(doc: Dict[str, Any], current: Config) -> Dict[str, Any]:
     """An old revision must not bring back removed users, old passwords or an old pairing."""
     doc.setdefault("system", {})["users"] = [u.dict() for u in current.system.users]
-    doc.setdefault("ha", {})["secret"] = current.ha.secret
+    return keep_pairing(doc, current)
+
+
+def keep_pairing(doc: Dict[str, Any], current: Config) -> Dict[str, Any]:
+    """The pair goes on hearing each other: its secret, and the group of the addresses that stay. With another group
+    both would answer for the same address until the change is confirmed and copied."""
+    ha = doc.setdefault("ha", {})
+    ha["secret"] = current.ha.secret
+    now, vips = {v.address: v.vrid for v in current.ha.virtual_ips}, ha.get("virtual_ips") or []
+    for v in vips if current.ha.enabled else []:
+        new, old = now.get(v["address"], v["vrid"]), v["vrid"]
+        for x in vips:                               # two addresses of one network cannot share a group
+            if x["interface"] == v["interface"] and x["vrid"] == new:
+                x["vrid"] = old
+        v["vrid"] = new
     return doc
 
 

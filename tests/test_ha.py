@@ -392,3 +392,13 @@ def test_api_pair_and_planned_switch(pair, tmp_path, monkeypatch):
     a.peer.tick()
     assert api_a.post("/api/ha/role", json=release).json() == {"released": True}
     assert api_a.post("/api/ha/role", json={"action": "resume"}).json() == {"released": False}
+
+
+def test_the_pair_keeps_its_groups_when_another_configuration_comes_in():
+    """Without this both nodes answer for the same address until the change is confirmed and copied."""
+    from argos.auth import keep_pairing
+    now = config()
+    def vip(address, vrid, interface="lan"):
+        return {"interface": interface, "address": address, "vrid": vrid}
+    doc = {"ha": {"secret": "other", "virtual_ips": [vip("192.168.50.9/24", 10), vip("192.168.50.1/24", 1), vip("10.10.1.4/24", 1, "wan1")]}}
+    assert [v["vrid"] for v in keep_pairing(doc, now)["ha"]["virtual_ips"]] == [1, 10, 11] and doc["ha"]["secret"] == now.ha.secret

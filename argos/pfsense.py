@@ -19,6 +19,7 @@ from xml.parsers import expat
 from pydantic.v1 import ValidationError
 
 from . import model as m
+from .auth import keep_pairing
 from .engine import explain
 from .modules.services import _nrpe
 from .modules.vpn import Refused, read_ovpn
@@ -1306,7 +1307,7 @@ def merge(doc: Dict[str, Any], current: m.Config) -> List[str]:
     doc["services"] = {**{k: v for k, v in now.get("services", {}).items() if k in kept}, **doc["services"]}
     doc["packages"] = sorted({*current.packages, *doc["packages"]})
     if doc["ha"].get("enabled") and current.ha.secret:
-        doc["ha"]["secret"] = current.ha.secret
+        keep_pairing(doc, current)
     return [OURS[k] for k in OURS if now.get(k)]
 
 

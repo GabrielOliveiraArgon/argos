@@ -21,7 +21,7 @@ from pydantic import BaseModel, Extra, Field
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from . import __version__
-from .auth import SESSION_S, Auth, Denied, hash_password, keep_identity, mask, seal, unmask, unresolved, unseal
+from .auth import SESSION_S, Auth, Denied, hash_password, keep_identity, keep_pairing, mask, seal, unmask, unresolved, unseal
 from .contracts import Context
 from .engine import ApplyError, Engine, as_dict, explain, load_document
 from .model import Config, norm_domain
@@ -571,7 +571,7 @@ def create_app(engine: Engine, ctx: Context, *, metrics, wizard, setup_cli, sync
         try:
             doc = unseal(x.file, x.passphrase)["config"]
             if cur.ha.secret:
-                doc.setdefault("ha", {})["secret"] = cur.ha.secret
+                keep_pairing(doc, cur)
             cfg = load_document(doc)
         except ValueError as e:
             raise ApplyError(explain(e))
