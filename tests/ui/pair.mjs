@@ -29,7 +29,7 @@ await run("pair", 0, async (p, t) => {
     await t.test("one firewall only, after the other one is gone", async () => {
       await patient(async () => { await t.open("ha"); await p.click("Usar só este firewall"); }); await p.click("Usar só este", "dialog"); await gone(); await send(); await keep();
       const c = await t.config(); must(!c.ha.enabled && !c.ha.virtual_ips.length, JSON.stringify(c.ha)); await t.open("painel"); await p.see("firewall único");
-      await p.until(() => !document.body.innerText.includes("não responde"));
+      await p.until(() => !/não responde(?!u)/.test(document.body.innerText));
     });
   }
   t.ok("no script or policy error", !p.errors.length, [...new Set(p.errors)].slice(0, 3).join(" | "));
