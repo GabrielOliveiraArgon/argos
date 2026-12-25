@@ -87,7 +87,7 @@ stop) U=https://127.0.0.1:9443/api; sleep 5; (timeout 20 $A -N $U/stream >/root/
 power) U=https://127.0.0.1:9443/api; start; for i in $(seq 40); do [ "$(code $U/session)" = 200 ] && break; sleep .5; done
   $A $U/login -d '{"username":"chefe","password":"senha-de-teste-1"}' >/dev/null
   $A $U/system/power -d "{\"action\":\"$2\",\"confirm\":\"outro\"}" | grep -o '"code":"[a-z]*"'
-  $A $U/system/power -d "{\"action\":\"$2\",\"confirm\":\"argos-a\"}"; journalctl -u argos-core -o cat | grep -c "EVENT warn chefe mandou";;
+  $A $U/system/power -d "{\"action\":\"$2\",\"confirm\":\"argos-a\"}"; echo; journalctl -u argos-core -o cat | grep -c "EVENT warn chefe mandou";;
 esac 2>/dev/null
 EOF
 $PY lab/lab.py push $LAB fw1 "$tmp/" /opt/argos
