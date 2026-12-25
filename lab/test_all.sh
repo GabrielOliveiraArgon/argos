@@ -96,8 +96,8 @@ if [ "$PART" = pair ]; then
     echo "== $FAILS falha(s)"; [ "$FAILS" = 0 ]; exit
 fi
 if [ "$PART" = 2 ]; then
-    phase role 1 master; phase locked; sleep 12               # the addresses go to the other firewall every 5 s
-    lab kill "$L" fw1; phase role 2 master; phase still_locked "firewall 1 desligado"
+    phase role 1 master; phase locked; phase pause; sleep 12  # the addresses and the pause go to the other firewall every 5 s
+    lab kill "$L" fw1; phase role 2 master; phase pause_held "firewall 1 desligado"; phase still_locked "firewall 1 desligado"
     lab up "$L" fw1 >/dev/null 2>&1; phase role 1 master; phase still_locked "firewall 1 de volta"
     phase restore; phase daily_copy; phase hostile; sleep 60
 
@@ -138,7 +138,7 @@ for a in "10.10.1.2", "10.10.1.3", "10.10.1.4":
         try: socket.create_connection((a, p), 0.4).close(); print(a, p)
         except OSError: pass
 P'); [ -z "$open" ]; ok $? "nada aberto do lado da internet $open"
-phase devices; phase more; phase state
+phase devices; phase more; phase names; phase state
 
 stream() { lab ssh "$L" client 'systemctl stop stream 2>/dev/null; rm -f /tmp/gap; systemd-run -q --collect --unit=stream python3 /root/all_client.py stream; sleep 4'; }
 # ---------- failures, with one download running through all of them ----------

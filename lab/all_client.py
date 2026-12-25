@@ -407,6 +407,42 @@ def phase_locked():
     check("modo restrito: site do governo abre, IP direto não", until(20, lambda: ask("www.gov.br") == [WEB]) and opens(WEB) and not opens(OTHER))
 
 
+def phase_pause():
+    a = Api(); a.login()
+    code, x = a.call("POST", "/api/dns/pause", {"minutes": 30})
+    check("pausa o filtro", code == 200, (code, x))
+    check("pausa: IP direto abre no modo restrito", until(8, lambda: opens(OTHER)))
+    check("pausa: o painel mostra até quando", until(8, lambda: a.call("GET", "/api/status")[1].get("dns_paused_until")))
+
+
+def phase_pause_held(text):
+    check(f"{text}: a pausa continua", until(10, lambda: opens(OTHER)))
+    a = Api(); a.login()
+    check(f"{text}: o painel mostra a pausa", until(8, lambda: a.call("GET", "/api/status")[1].get("dns_paused_until")))
+    code, x = a.call("DELETE", "/api/dns/pause")
+    check("retoma o filtro", code == 200, (code, x))
+    check("retomado: IP direto volta a ser recusado", until(8, lambda: not opens(OTHER)))
+
+
+def phase_names():
+    """A group of host names, resolved by ARGOS's own DNS, the same on both firewalls."""
+    a = Api(); a.login()
+
+    def group(c):
+        c["firewall"]["aliases"].append({"id": "nomes", "name": "Nomes", "kind": "host", "values": ["loja.gov.br"]})
+        rule(c, id="pornome", protocol="tcp", destination={"address_aliases": ["nomes"], "ports": ["8443"]})
+    apply(a, "grupo por nome de host", group)
+    check("grupo por nome: bloqueia só o endereço do nome", until(40, lambda: not opens(WEB, 8443)) and opens(OTHER, 8443))
+    for n in (1, 2):
+        check(f"firewall {n} tem o endereço do nome", until(40, lambda: WEB in fw(n, "nft list set inet argos alias_nomes")), fw(n, "nft list set inet argos alias_nomes"))
+        check(f"firewall {n} tem o que os dois resolveram", until(15, lambda: "loja.gov.br" in fw(n, f"cat /var/lib/argos/shared/hosts-{'ab'[2 - n]}.json")))
+
+    def undo(c):
+        drop_rule("pornome")(c)
+        c["firewall"]["aliases"] = [x for x in c["firewall"]["aliases"] if x["id"] != "nomes"]
+    apply(a, "sem o grupo por nome", undo)
+
+
 def phase_still_locked(text):
     """No new question to the DNS: a browser keeps the address it has."""
     check(f"{text}: o site já aberto continua, sem perguntar de novo", until(8, lambda: opens(WEB)))

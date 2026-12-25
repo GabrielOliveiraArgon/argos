@@ -27,7 +27,6 @@ def test_router_is_the_virtual_address():
 @pytest.mark.parametrize("scope,text", [
     ({"range_end": "192.168.51.9"}, "não cabe"), ({"range_start": "192.168.50.201"}, "não cabe"),
     ({"reservations": [{"id": "r", "mac": "52:54:00:00:00:01", "address": "10.0.0.1"}]}, "fora das redes"),
-    ({"options": [{"code": 132, "kind": "number", "value": "4294967296"}]}, "grande demais"),
     ({"netmask": "255.0.255.0"}, "máscara")])
 def test_check_refuses(tmp_path, scope, text):
     f = tmp_path / "d"

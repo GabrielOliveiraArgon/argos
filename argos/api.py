@@ -606,7 +606,7 @@ def create_app(engine: Engine, ctx: Context, *, metrics, wizard, setup_cli, sync
             value = {"node": ctx.node, "name": own_name(),
                      "uptime_s": int(float(Path("/proc/uptime").read_text().split()[0])), "time": time.time(),
                      "version": __version__, "ha_role": state.get("ha_role", "standalone"), "peer": peer,
-                     "gateways": state.get("gateways") or {}, "services": units, "warnings": warnings, **live}
+                     "gateways": state.get("gateways") or {}, "dns_paused_until": state.get("dns_paused_until"), "services": units, "warnings": warnings, **live}
             cache.update(at=time.monotonic(), value=value)
             return value
 

@@ -394,7 +394,8 @@ class Network:
                 cmd("ifdown", dev, check=False)      # stops its dhclient too
         for dev in before - devices:
             cmd("systemctl", "unmask", _ifup_unit(dev))
-        return before - devices
+        # Only the cards described there: the others belong to networkd, and clearing them would lose their addresses.
+        return {d for d in before - devices if not subprocess.run(["/sbin/ifquery", d], capture_output=True).returncode}
 
     def _sessions(self, want, changed):
         """One pppd per PPPoE link. It keeps redialing by itself, so do not wait for the session."""
