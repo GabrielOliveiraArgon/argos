@@ -422,3 +422,13 @@ def test_check_accepts_a_network_made_by_the_same_change(tmp_path, monkeypatch):
     vlan.write_text("[NetDev]\nName=lan0.30\nKind=vlan\n")
     assert ha.module.check({str(ha.KEEPALIVED): conf}) == []
     assert "10.30.0.1/24 dev lan0 no_track" in seen[0] and "dev eth9" in seen[0] and "lan0.30" in conf.read_text()
+
+
+def test_leaving_the_pair_keeps_the_address_the_computers_use(monkeypatch):
+    """keepalived takes the shared address off when it stops, and by then it is this firewall's own."""
+    done = []
+    monkeypatch.setattr(ha, "_run", lambda *cmd: done.append(cmd) or SimpleNamespace(returncode=0, stdout="", stderr=""))
+    cfg = config(enabled=False, virtual_ips=[])
+    cfg.iface("lan").addresses["b"] = ["192.168.50.1/24", "192.168.50.3/24"]
+    ha.module.apply(cfg, "b", [])
+    assert done[0][:2] == ("systemctl", "stop") and ("ip", "addr", "replace", "192.168.50.1/24", "dev", "lan0") in done[1:]

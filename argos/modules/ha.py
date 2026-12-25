@@ -189,7 +189,12 @@ class Ha:
 
     def apply(self, cfg: Config, node: str, changed: List[str]) -> None:
         if not cfg.ha.enabled:
-            return self.unload()
+            self.unload()
+            # A shared address that became this firewall's own was put there by network and taken off by keepalived just now.
+            for i in cfg.interfaces:
+                for a in i.addresses.get(node, []) if i.enabled and i.mode == "static" else []:
+                    _run("ip", "addr", "replace", a, "dev", i.device)
+            return
         RUN.mkdir(parents=True, exist_ok=True)
         if not cfg.ha.sync_states:
             _ctl("stop", "argos-conntrackd")
