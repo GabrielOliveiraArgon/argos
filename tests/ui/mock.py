@@ -444,7 +444,7 @@ def dns_row(i, t):
         return {"id": i, "ts": t, "client": "192.168.0.104", "name": "intranet.example.com", "qtype": "A", "status": "blocked", "reason": "rebind", "policy": "default", "ms": 12}
     b = n in ("anuncios.example.org", "apostas.example", "rastreador.example.net")
     return {"id": i, "ts": t, "client": f"192.168.0.{r.randint(100, 118)}", "name": n, "qtype": r.choice(["A", "A", "AAAA", "HTTPS"]), "status": "blocked" if b else r.choice(["allowed", "cached"]),
-            "reason": ("Domínio bloqueado na política" if n == "apostas.example" else "Lista: Anúncios e rastreadores") if b else "", "policy": "default", "ms": 0 if b else r.randint(1, 40)}
+            "reason": ("rule" if n == "apostas.example" else "list:anuncios") if b else "", "policy": "default", "ms": 0 if b else r.randint(1, 40)}
 
 
 def fw_row(i, t):
@@ -494,14 +494,16 @@ async def dns_pause(request: Request):
     m = (await request.json()).get("minutes")
     if not isinstance(m, int) or not 1 <= m <= 1440:
         return err(422, "Escolha de 1 a 1440 minutos.")
+    if MODE["ha_role"] == "backup" or not S["cfg"].dns.enabled:
+        return err(409, "O filtro está desligado, ou este não é o firewall principal.")
     S["dns_paused"] = time.time() + m * 60
-    return {"until": S["dns_paused"]}
+    return {"dns_paused_until": S["dns_paused"]}
 
 
 @app.delete("/api/dns/pause")
 def dns_resume():
     S["dns_paused"] = None
-    return {}
+    return {"dns_paused_until": None}
 
 
 @app.post("/api/system/power")
@@ -587,8 +589,8 @@ def dns_check(domain: str, client: str = ""):
     p = S["cfg"].dns.policies[0]
     hit = next((d for d in p.blocked_domains if domain == d or domain.endswith("." + d)), None)
     if hit:
-        return {"status": "blocked", "reason": f"Bloqueado na política por {hit}", "policy": "default"}
-    return {"status": "blocked", "reason": "Lista: Anúncios e rastreadores", "policy": "default"} if "anuncio" in domain else {"status": "allowed", "reason": "Nenhum bloqueio se aplica", "policy": "default"}
+        return {"status": "blocked", "reason": "rule", "policy": "default"}
+    return {"status": "blocked", "reason": "list:anuncios", "policy": "default"} if "anuncio" in domain else {"status": "allowed", "reason": "", "policy": "default"}
 
 
 @app.get("/api/dhcp/leases")
