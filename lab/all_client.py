@@ -458,7 +458,7 @@ def phase_names():
     a = Api(); a.login()
 
     def group(c):
-        c["firewall"]["aliases"].append({"id": "nomes", "name": "Nomes", "kind": "host", "values": ["loja.gov.br"]})
+        c["firewall"]["aliases"].append({"id": "nomes", "description": "Nomes", "kind": "host", "values": ["loja.gov.br"]})
         rule(c, id="pornome", protocol="tcp", destination={"address_aliases": ["nomes"], "ports": ["8443"]})
     apply(a, "grupo por nome de host", group)
     check("grupo por nome: bloqueia só o endereço do nome", until(40, lambda: not opens(WEB, 8443)) and opens(OTHER, 8443))
