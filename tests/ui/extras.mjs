@@ -51,9 +51,12 @@ await run("extras", Number(process.argv[2] || 8106), async (p, t) => {
     try { await p.eval(() => { location.hash = "#/rede"; }); await p.see("Rede do cartório"); await p.eval(() => { location.hash = "#/registros"; }); await p.see("tenta de novo sozinho"); } finally { await net(false); }
     await p.until(() => document.querySelectorAll("main tbody tr").length > 5); must(!(await seen("Não foi possível carregar")), "stuck on the error");
   });
-  await t.test("pages left behind give their connection back", async () => {
-    await start(); for (let i = 0; i < 9; i++) await t.open(i % 2 ? "rede" : "regras");
-    must(await p.eval(() => Promise.race([fetch("/api/status").then(() => true), new Promise((done) => setTimeout(done, 4000))])), "the browser has no connection left");
+  // Over HTTPS the browser keeps the page for the "back" button; the simulated server is HTTP, so the events are sent by hand.
+  await t.test("a page left behind gives its live connection back, and takes it again on return", async () => {
+    await start(); await p.eval(() => { const Real = EventSource; window.made = []; window.EventSource = class extends Real { constructor(u) { super(u); window.made.push(this); } }; });
+    const turn = (type) => p.eval((x) => { dispatchEvent(new PageTransitionEvent(x, { persisted: true })); }, type);
+    await turn("pagehide"); await turn("pageshow"); await p.until(() => window.made.length === 1 && window.made[0].readyState === 1);
+    await turn("pagehide"); must(await p.eval(() => window.made[0].readyState === 2), "still open");
   });
   await t.test("an answer lost on the way: nothing is sent twice", async () => {
     await start(); await t.open("regras"); await p.eval(() => { const real = fetch; window.sent = []; window.fetch = async (u, o) => { const w = o?.method === "POST", r = await real(u, o); if (w) { window.sent.push(u); if (window.sent.filter((x) => x === u).length === 1) throw new TypeError("Failed to fetch"); } return r; }; });
