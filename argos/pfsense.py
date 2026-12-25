@@ -28,7 +28,8 @@ MAX_BYTES, MAX_ELEMENTS, MAX_DEPTH, MAX_VALUES = 10 << 20, 400_000, 40, 20_000
 TESTED = "23.3"                                      # config revision: docs.netgate.com, "Versions of pfSense software"
 IMPORTED, ADAPTED, SKIPPED = "imported", "adapted", "skipped"
 LZO = ("lzo", "yes", "no", "adaptive", "noadapt")             # every form of comp-lzo changes the packets
-PROTOCOLS = {"": "any", "any": "any", "tcp": "tcp", "udp": "udp", "tcp/udp": "tcp_udp", "icmp": "icmp"}
+# Only the names that the model does not know by the same word.
+PROTOCOLS = {"": "any", "tcp/udp": "tcp_udp", "carp": "vrrp", "ipv6": "41", "etherip": "97", "pim": "103", "pfsync": "240"}
 BONDS = {"lacp": "802.3ad", "loadbalance": "balance-xor"}
 FAMILIES = {"": "ipv4", "inet": "ipv4", "inet6": "ipv6", "inet46": "any"}
 
@@ -158,6 +159,14 @@ def networks(value: str) -> List[str]:
 
 def port(value: str) -> str:
     return m.norm_port(value.replace(":", "-"))
+
+
+def protocol_of(e: ET.Element) -> str:
+    name = text(e, "protocol").lower()
+    try:
+        return m.norm_protocol(PROTOCOLS.get(name, name))
+    except ValueError:
+        raise Cannot(f"o protocolo {clean(name, 20)} não é aceito") from None
 
 
 # ---------- the conversion ----------
@@ -754,9 +763,9 @@ class Import:
             raise Cannot("é flutuante sem \"quick\", e no ARGOS vale sempre a primeira regra que combina")
         if any(text(r, k) for k in ("tagged", "os", "dscp", "vlanprio", "tcpflags1", "tcpflags2")):
             raise Cannot("depende de marca, sistema operacional ou outro critério que o ARGOS não tem")
-        protocol, family = PROTOCOLS.get(text(r, "protocol").lower()), FAMILIES.get(text(r, "ipprotocol"))
-        if not protocol or not family:
-            raise Cannot(f"o protocolo {clean(text(r, 'protocol'), 20)} não é aceito em regras")
+        protocol, family = protocol_of(r), FAMILIES.get(text(r, "ipprotocol"))
+        if not family:
+            raise Cannot("não é de IPv4 nem de IPv6")
         keys = [k for k in words(text(r, "interface")) if k != "any"]
         if keys == [self.sync] and action == "allow":
             raise Cannot("não é preciso, o ARGOS abre sozinho o que os dois firewalls usam entre si")
@@ -807,7 +816,8 @@ class Import:
         forced = False
         for e in self.all("nat/rule"):
             name, target = clean(text(e, "descr"), 80) or "Sem descrição", text(e, "target")
-            label = f"{name} [{self.names.get(text(e, 'interface'), '?')}, porta {clean(text(e, 'destination/port'), 30) or 'qualquer'}]"
+            what = f"porta {clean(text(e, 'destination/port'), 30)}" if text(e, "destination/port") else clean(text(e, "protocol"), 10).upper() or "qualquer porta"
+            label = f"{name} [{self.names.get(text(e, 'interface'), '?')}, {what}]"
             if target in ("127.0.0.1", "::1", *self.own) and text(e, "local-port") == "53":
                 if not has(e, "disabled"):
                     forced = True
@@ -826,9 +836,9 @@ class Import:
             raise Cannot("é uma exceção de redirecionamento")
         if target in self.own or target.startswith("127."):
             raise Cannot("aponta para um serviço do próprio firewall")
-        protocol = PROTOCOLS.get(text(e, "protocol").lower())
-        if protocol not in ("tcp", "udp", "tcp_udp"):
-            raise Cannot("só TCP e UDP são redirecionados")
+        protocol = protocol_of(e)
+        if protocol not in ("tcp", "udp", "tcp_udp", "gre", "esp"):
+            raise Cannot("só TCP, UDP, GRE e ESP são redirecionados")
         interface = self.one(text(e, "interface"))
         if target in self.raw:
             found, lost = self.expand(target, ())
@@ -853,7 +863,9 @@ class Import:
             except ValueError:
                 raise Cannot("o endereço externo não é um IP") from None
         outside, inside = text(e, "destination/port"), text(e, "local-port")
-        if outside in self.raw:
+        if protocol in ("gre", "esp"):               # they have no ports
+            outside, inside, opened = "", "", []
+        elif outside in self.raw:
             opened, lost = self.expand(outside, ())
             if lost or text(self.raw[outside], "type") != "port":
                 raise Cannot("o grupo de portas veio incompleto")
@@ -874,8 +886,8 @@ class Import:
                                                     "No ARGOS, ligar o redirecionamento já abre a porta.")
         mirror = text(e, "natreflection")
         reflection = mirror in ("enable", "purenat") or not mirror and not has(self.root, "system/disablenatreflection")
-        for p in opened:
-            self.add(self.fw["port_forwards"], "Redirecionamentos", label, m.PortForward, id=self.ident("pf", text(e, "descr") or f"porta_{p}"),
+        for p in opened or [None]:
+            self.add(self.fw["port_forwards"], "Redirecionamentos", label, m.PortForward, id=self.ident("pf", text(e, "descr") or f"porta_{p or protocol}"),
                      interface=interface, protocol=protocol, external_address=external, external_port=p, target=target, target_port=first, source=source,
                      reflection=reflection, enabled=enabled, description=clean(text(e, "descr")))
 

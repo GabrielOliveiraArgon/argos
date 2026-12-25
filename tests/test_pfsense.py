@@ -266,13 +266,13 @@ def test_what_cannot_be_exact_closes():
     cfg, notes = run(backup(rules(
         rule(name="menos", ends=to.format("<not/>")),                         # would open what the name used to protect
         rule(name="bloqueia", kind="block", ends=to.format("")),
-        rule("<protocol>gre</protocol>", name="gre"), rule("<os>Linux</os>", name="so"), rule("<sched>nada</sched>", name="hora"),
+        rule("<protocol>inventado</protocol>", name="estranho"), rule("<os>Linux</os>", name="so"), rule("<sched>nada</sched>", name="hora"),
         rule("<floating>yes</floating>", kind="block", name="frouxa"), rule(interface="opt5", name="sumida"),
         rule("<protocol>tcp</protocol>", interface="wan", name="painel", ends="<source><any/></source><destination><network>wanip</network><port>443</port></destination>"),
         rule("<protocol>icmp</protocol>", interface="wan", name="ping", ends="<source><any/></source><destination><network>(self)</network></destination>"),
         more=a)))
     assert [r.id for r in cfg.firewall.rules] == ["bloqueia"] and cfg.firewall.ping_wan
-    for name in ("menos", "gre", "so", "hora", "frouxa", "sumida", "painel"):
+    for name in ("menos", "estranho", "so", "hora", "frouxa", "sumida", "painel"):
         assert said(notes, f"{name} [", "skipped"), name
     assert "Era um bloqueio" in said(notes, "frouxa")[0] and said(notes, "bloqueia menos do que antes")
 
@@ -313,6 +313,22 @@ def test_port_forwards():
                    "82": (80, [], False), "85": (80, [], False)}
     assert not cfg.firewall.rules                    # the forwards open the way by themselves
     assert said(notes, "porta 83", "skipped") and said(notes, "porta 84", "skipped") and said(notes, "mistura endereços e nomes", "skipped") and said(notes, "forçar o DNS", "adapted")
+
+
+def test_protocols_without_ports():
+    names = ("GRE", "esp", "ah", "igmp", "ospf", "sctp", "carp", "ipv6", "pim", "47", "200")
+    fw = "<rule><source><any/></source><destination><network>wanip</network></destination><protocol>{}</protocol><target>192.0.2.50</target>" \
+         "<interface>wan</interface><descr>{}</descr><associated-rule-id>{}</associated-rule-id></rule>"
+    cfg, notes = run(backup("<nat>" + fw.format("gre", "pptp", "g1") + fw.format("ESP", "", "pass") + fw.format("ah", "assinado", "pass")
+                            + fw.format("tcp", "sem porta", "pass") + "</nat>"
+                            + rules(*(rule(f"<protocol>{n}</protocol>", name=n) for n in names),
+                                    rule("<protocol>sctp</protocol>", name="porta", ends="<source><any/></source><destination><any/><port>5060</port></destination>"),
+                                    linked("g1").replace("<protocol>tcp<", "<protocol>gre<").replace("<port>80</port>", ""),
+                                    rule(kind="block", interface="wan", name="fim"))))
+    assert [r.protocol for r in cfg.firewall.rules] == ["gre", "esp", "ah", "igmp", "ospf", "sctp", "vrrp", "41", "103", "gre", "200", "sctp", "gre", "any"]
+    assert [(p.id, p.protocol, p.external_port, p.target_port, p.enabled) for p in cfg.firewall.port_forwards] == [
+        ("pptp", "gre", None, None, True), ("porta_esp", "esp", None, None, True)]
+    assert said(notes, "assinado [LINK A, AH]: só TCP, UDP, GRE e ESP", "skipped") and said(notes, "sem porta [LINK A, TCP]: a porta não foi entendida", "skipped")
 
 
 def test_a_later_block_does_not_close_the_port_forward():
