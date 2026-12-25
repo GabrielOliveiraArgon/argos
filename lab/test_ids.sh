@@ -223,7 +223,7 @@ if [ "$REAL" != 0 ]; then
     within 400 "loaded by Suricata" loaded; echo "MEASURED in use $((SECONDS - t)) s after asking for them"
     echo "MEASURED rules sent: $(state fw1 "d['ids']['rules']"), refused by Suricata: $(on fw1 "journalctl -b -u argos-ids --no-pager | grep 'error parsing signature' | grep -vc 'sid:9000003'")"
     sleep 5; echo "MEASURED memory after the first load: $(memory fw1)"
-    ids_is fw1 on; ok $? "protection is on" "$(state fw1 "d['ids']")"
+    within 300 "protection is on" ids_is fw1 on; echo "MEASURED on $((SECONDS - t)) s after asking for them"
     probe; n=$(reloads)
     apply "{\"ids\": {\"rule_urls\": [\"$REAL_URL\"], \"mode\": \"detect\"}}" "all of them loaded again, beside the ones in use"
     within 400 "and are in use" newer "$n"
