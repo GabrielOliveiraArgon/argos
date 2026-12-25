@@ -3,6 +3,7 @@ import socket
 import subprocess
 import threading
 import time
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
@@ -402,3 +403,21 @@ def test_the_pair_keeps_its_groups_when_another_configuration_comes_in():
         return {"interface": interface, "address": address, "vrid": vrid}
     doc = {"ha": {"secret": "other", "virtual_ips": [vip("192.168.50.9/24", 10), vip("192.168.50.1/24", 1), vip("10.10.1.4/24", 1, "wan1")]}}
     assert [v["vrid"] for v in keep_pairing(doc, now)["ha"]["virtual_ips"]] == [1, 10, 11] and doc["ha"]["secret"] == now.ha.secret
+
+
+def test_check_accepts_a_network_made_by_the_same_change(tmp_path, monkeypatch):
+    """keepalived refuses unknown devices, and a second firewall joining the pair has none of the VLANs yet."""
+    seen = []
+    def keepalived(*cmd):
+        seen.append(Path(cmd[-1]).read_text())
+        return SimpleNamespace(returncode=0, stdout="", stderr="")
+    monkeypatch.setattr(ha, "_run", keepalived)
+    monkeypatch.setattr(ha, "NET", tmp_path / "net")
+    for name in ("lan0", "lo"):
+        (tmp_path / "net" / name).mkdir(parents=True)
+        (tmp_path / "net" / name / "type").write_text("1\n" if name == "lan0" else "772\n")
+    conf, vlan = tmp_path / "k.conf", tmp_path / "v"
+    conf.write_text("  10.30.0.1/24 dev lan0.30 no_track\n  10.31.0.1/24 dev eth9 no_track\n")
+    vlan.write_text("[NetDev]\nName=lan0.30\nKind=vlan\n")
+    assert ha.module.check({str(ha.KEEPALIVED): conf, "/etc/systemd/network/x.netdev": vlan}) == []
+    assert "10.30.0.1/24 dev lan0 no_track" in seen[0] and "dev eth9" in seen[0] and "lan0.30" in conf.read_text()

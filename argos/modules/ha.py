@@ -7,6 +7,7 @@ silent member takes the whole group to MASTER.
 """
 import asyncio
 import os
+import re
 import subprocess
 import time
 from pathlib import Path
@@ -20,6 +21,7 @@ from ..sync import RELEASED
 KEEPALIVED, CONNTRACKD = RENDERED / "keepalived.conf", RENDERED / "conntrackd.conf"
 NOTIFY = RENDERED / "ha-notify.sh"
 STATE = RUN / "ha.state"            # written by NOTIFY: MASTER, BACKUP or FAULT
+NET = Path("/sys/class/net")
 YIELD = RUN / "ha.yield"            # 1: keepalived gives the addresses up; watched by keepalived
 BOTH = "Os dois firewalls estão no comando ao mesmo tempo. Confira o switch e os cabos da rede local."
 PREEMPT_DELAY = 30                  # a returning node first copies connections and configuration
@@ -75,6 +77,13 @@ def _keepalived(cfg: Config, node: str) -> str:
         out += ["    track_interface {", *[f"        {i.device}" for i in beats[1:]], "    }"]
     out += ["    track_file {", "        argos_yield", "    }", f'    notify "{NOTIFY}"', "}"]
     return "\n".join(out) + "\n"
+
+
+def _type(device: Path) -> str:
+    try:
+        return (device / "type").read_text().strip()
+    except OSError:                                  # it went away meanwhile
+        return ""
 
 
 def ports_down(cfg: Config) -> int:
@@ -159,7 +168,17 @@ class Ha:
         conf = staged.get(str(KEEPALIVED))
         if not conf:
             return []
-        r = _run("keepalived", "-t", "-l", "-f", str(conf))
+        # keepalived refuses a device that is not there, and a VLAN, bridge or bond of this very change is made only
+        # after the check: a card that exists (type 1, Ethernet) stands in. One that is really missing is still refused.
+        text, card = Path(conf).read_text(), next((p.name for p in sorted(NET.iterdir()) if _type(p) == "1"), "lo")
+        for path, f in staged.items():
+            name = path.endswith(".netdev") and re.search(r"^Name=(\S+)$", Path(f).read_text(), re.M)
+            if name and not (NET / name[1]).exists():
+                text = re.sub(rf"^ *{re.escape(name[1])}\n", "", text, flags=re.M)       # in the list of tracked cards
+                text = re.sub(rf"(?<=\s){re.escape(name[1])}(?=\s)", card, text)
+        trial = Path(conf).with_name("keepalived-check.conf")
+        trial.write_text(text)
+        r = _run("keepalived", "-t", "-l", "-f", str(trial))
         return [f"keepalived: {(r.stderr or r.stdout).strip()[-800:]}"] if r.returncode else []
 
     def unload(self) -> None:
