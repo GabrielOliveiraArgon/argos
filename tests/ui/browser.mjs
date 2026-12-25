@@ -7,7 +7,7 @@ import { join } from "node:path";
 export const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 export async function launch() {
   const dir = mkdtempSync(join(tmpdir(), "argos-ui-"));
-  const proc = spawn(process.env.CHROME || "google-chrome", ["--headless=new", "--remote-debugging-port=0", `--user-data-dir=${dir}`, "--no-first-run", "--no-default-browser-check", "--hide-scrollbars", "--disable-extensions", "--disable-background-networking", "about:blank"], { stdio: ["ignore", "ignore", "pipe"] });
+  const proc = spawn(process.env.CHROME || "google-chrome", ["--headless=new", "--remote-debugging-port=0", `--user-data-dir=${dir}`, "--no-first-run", "--no-default-browser-check", "--hide-scrollbars", "--disable-extensions", ...(process.env.REAL ? ["--ignore-certificate-errors"] : []), "--disable-background-networking", "about:blank"], { stdio: ["ignore", "ignore", "pipe"] });
   const url = await new Promise((ok, no) => { let s = ""; proc.stderr.on("data", (d) => { const m = /DevTools listening on (\S+)/.exec((s += d)); if (m) ok(m[1]); }); proc.on("exit", () => no(new Error("Chrome did not start: " + s))); });
   const list = await (await fetch(`http://${new URL(url).host}/json`)).json();
   const ws = new WebSocket(list.find((t) => t.type === "page").webSocketDebuggerUrl);

@@ -1,7 +1,7 @@
 #!/bin/bash
 # The whole system: installs the pair as a person would and uses it through the panel's API and from a computer behind it.
 #   ARGOS_LAB_DIR=... ARGOS_LAB_LIMIT=3600 lab/lab.py turn int lab/test_all.sh int      PYTHON: interpreter with pycdlib. KEEP=1 leaves it up.
-# PART: 1 (default) installs, uses and cuts cables; 2 is attack, bad luck and load; import brings an invented pfSense backup to a single firewall, pair to two.
+# PART: 1 (default) installs, uses and cuts cables; 2 is attack, bad luck and load; import brings an invented pfSense backup to a single firewall, pair to two, ui opens the panel.
 set -u
 L=${1:?lab name}; ROOT=$(cd "$(dirname "$0")/.." && pwd); T=$(mktemp -d); FAILS=0; PART=${PART:-1}
 [ "$PART" = 2 ] && export ARGOS_LAB_MEM=${ARGOS_LAB_MEM:-1024}
@@ -93,6 +93,16 @@ wait_install 2 >"$T/out" 2>&1; r=$?; ok $r "o firewall 2 entra com o código"; [
 if [ "$PART" = pair ]; then
     phase role 1 master; phase import_pair; phase state
     lab kill "$L" fw1; phase role 2 master; phase broken "importado, firewall 1 desligado"
+    echo "== $FAILS falha(s)"; [ "$FAILS" = 0 ]; exit
+fi
+if [ "$PART" = ui ]; then                            # the panel in a browser of this computer, through the client
+    phase role 1 master; phase filter; phase devices
+    P=$("${PYTHON:-python3}" -c 'import sys; sys.path.insert(0, "lab"); import lab; print(*lab.ssh_args(lab.port(sys.argv[1], "client")))' "$L")
+    ssh -N -L 127.0.0.1:18443:192.168.50.1:8443 $P root@127.0.0.1 & tunnel=$!; sleep 3
+    export REAL=https://127.0.0.1:18443 PASSWORD=senha-de-laboratorio VERBOSE=1
+    node tests/ui/screens.mjs real || FAILS=$((FAILS + 1))
+    node tests/ui/real.mjs || FAILS=$((FAILS + 1))
+    kill $tunnel; fw 1 'grep -h "^dhcp-option=tag:lan,160," -r /etc/argos/rendered; journalctl -u argos -p warning -o cat | tail -20'
     echo "== $FAILS falha(s)"; [ "$FAILS" = 0 ]; exit
 fi
 if [ "$PART" = 2 ]; then

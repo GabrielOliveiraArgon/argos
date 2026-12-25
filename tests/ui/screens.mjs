@@ -1,11 +1,11 @@
-// Every screen, in the state given: node screens.mjs [full|empty|fail|viewer] PORT
+// Every screen, in the state given: node screens.mjs [full|empty|fail|viewer|real] PORT
 import { run } from "./harness.mjs";
 import { ROUTES } from "./routes.mjs";
 const mode = process.argv[2] || "full";
 const FAIL = ["status", "stream", "metrics", "logs", "top", "rules/counters", "dns/lists", "dns/services", "dns/profile", "feeds", "dhcp/leases", "system/devices", "devices", "packages", "services", "portal", "ids", "vpn", "revisions", "update"];
 
 await run("screens-" + mode, Number(process.argv[3] || 8101), async (p, t) => {
-  await t.post("/mock/reset", mode === "empty" ? { empty: true } : {});
+  if (mode !== "real") await t.post("/mock/reset", mode === "empty" ? { empty: true } : {});
   await t.login(mode === "viewer" ? "consulta" : "admin");
   if (mode === "fail") await t.post("/mock", { fail: FAIL });
   for (const width of [390, 1440]) for (const theme of mode === "full" ? ["light", "dark"] : ["light"]) {
