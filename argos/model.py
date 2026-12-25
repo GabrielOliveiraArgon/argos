@@ -97,6 +97,20 @@ def norm_port(v: str) -> str:
     return str(lo) if lo == hi else f"{lo}-{hi}"
 
 
+# IP protocols a rule can name besides tcp, udp and icmp. Any other goes by its number.
+PROTOCOLS = {"igmp": 2, "gre": 47, "esp": 50, "ah": 51, "ospf": 89, "vrrp": 112, "sctp": 132}
+
+
+def norm_protocol(v: str) -> str:
+    """A name, or a number from 0 to 255. "icmp" is both versions; the numbers 1 and 58 are one each."""
+    v = str(v).strip().lower()
+    if v in ("any", "tcp", "udp", "tcp_udp", "icmp", *PROTOCOLS):
+        return v
+    if not re.match(r"^[0-9]{1,3}\Z", v) or int(v) > 255:
+        raise ValueError(f"invalid protocol: {v[:20]!r}")
+    return {"6": "tcp", "17": "udp", **{str(n): name for name, n in PROTOCOLS.items()}}.get(str(int(v)), str(int(v)))
+
+
 def norm_country(v: str) -> str:
     if not re.match(r"^[A-Za-z]{2}\Z", v):
         raise ValueError(f"invalid country code: {v[:10]!r}")
@@ -276,7 +290,7 @@ class Rule(Item):
     interfaces: List[str] = []                       # ingress interface ids, empty = any
     out_interfaces: List[str] = []                   # forward only
     family: Literal["any", "ipv4", "ipv6"] = "any"
-    protocol: Literal["any", "tcp", "udp", "tcp_udp", "icmp"] = "any"
+    protocol: str = "any"                            # any, tcp, udp, tcp_udp, icmp, a name in PROTOCOLS or a number
     source: Endpoint = Endpoint()
     destination: Endpoint = Endpoint()
     gateway: Optional[str] = None                    # policy routing: pin to a gateway id
@@ -284,12 +298,13 @@ class Rule(Item):
     log: bool = False
     qos_class: Optional[str] = None                  # id in cfg.qos.classes
     max_conn_per_source: Optional[int] = Field(None, ge=1, le=1000000)
+    _pr = validator("protocol", allow_reuse=True, pre=True)(norm_protocol)
 
     @root_validator(skip_on_failure=True)
     def _ports(cls, v):
         has = any(v[e].ports or v[e].port_aliases for e in ("source", "destination"))
-        if has and v["protocol"] not in ("tcp", "udp", "tcp_udp"):
-            raise ValueError("ports need protocol tcp, udp or tcp_udp")
+        if has and v["protocol"] not in ("tcp", "udp", "tcp_udp", "sctp"):
+            raise ValueError("ports need protocol tcp, udp, tcp_udp or sctp")
         if v["direction"] == "input" and (v["out_interfaces"] or v["gateway"]):
             raise ValueError("out_interfaces and gateway are for forward rules")
         return v
@@ -297,15 +312,28 @@ class Rule(Item):
 
 class PortForward(Item):
     interface: str = Field(..., regex=ID)
-    protocol: Literal["tcp", "udp", "tcp_udp"] = "tcp"
+    # gre and esp: a VPN server inside. ah signs the addresses, so it does not survive a redirect.
+    protocol: Literal["tcp", "udp", "tcp_udp", "gre", "esp"] = "tcp"
     external_address: Optional[str] = None           # None: any address of the interface
-    external_port: str
+    external_port: Optional[str] = None              # required for tcp and udp; gre and esp have no ports
     target: str
     target_port: Optional[int] = Field(None, ge=1, le=65535)  # None: keep. Range start if a range.
     source: List[str] = []
     reflection: bool = True                          # reachable from inside by the external address
     log: bool = False
-    _p = validator("external_port", allow_reuse=True, pre=True)(norm_port)
+
+    @validator("external_port", pre=True)
+    def _p(cls, v):
+        return v if v is None else norm_port(v)
+
+    @root_validator(skip_on_failure=True)
+    def _ports(cls, v):
+        if v["protocol"] in ("gre", "esp"):
+            if v["external_port"] or v["target_port"]:
+                raise ValueError("gre and esp have no ports")
+        elif not v["external_port"]:
+            raise ValueError("a tcp or udp redirect needs external_port")
+        return v
 
     @validator("external_address", "target")
     def _ip(cls, v):
