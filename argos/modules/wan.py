@@ -72,7 +72,7 @@ class Link:
         self.hop, self.carrier = None, False
         self.probes = deque(maxlen=40)       # [seq, sent, rtt_ms | None], long enough for late answers
         self.ident, self.seq, self.next_at = secrets.randbelow(65536), 0, 0.0
-        self.last_bad, self.downs = float("-inf"), []
+        self.last_bad, self.last_answer, self.downs = float("-inf"), float("-inf"), []
         self.fresh = False                   # never up yet: waiting for the first lease is not a failure
 
     def tune(self, gw):
@@ -110,7 +110,7 @@ class Link:
     def answered(self, seq, now):
         for p in self.probes:
             if p[0] == seq and p[2] is None:
-                p[2] = (now - p[1]) * 1000
+                p[2], self.last_answer = (now - p[1]) * 1000, now
 
     def _bad(self, p):
         return p[2] is None or p[2] > self.limit
@@ -123,6 +123,11 @@ class Link:
         rtts = [p[2] for p in d if p[2] is not None]
         return (round(sum(rtts) / len(rtts), 1) if rtts else None,
                 round(100 * (len(d) - len(rtts)) / len(d), 1) if d else 0.0)
+
+    def dead(self, now):
+        """Nothing comes back at all. A crowded or slow link is down too, but it is not this node's fault: the other one
+        shares it, and passing the addresses to and fro would cut everybody's connections."""
+        return not self.up and (not self.carrier or not self.hop or now - self.last_answer > WINDOW * self.interval)
 
     def hold(self, now):
         """Seconds without a failure before traffic returns; doubles for a link that keeps flapping."""
@@ -399,7 +404,7 @@ class Wan:
         out = {}
         for l in self.links:
             latency, loss = l.figures(now)
-            out[l.id] = {"up": l.up, "latency_ms": latency, "loss_pct": loss, "since": l.since, "active": l.active}
+            out[l.id] = {"up": l.up, "latency_ms": latency, "loss_pct": loss, "since": l.since, "active": l.active, "dead": l.dead(now)}
         return out
 
 

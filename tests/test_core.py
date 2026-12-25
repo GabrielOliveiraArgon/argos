@@ -358,7 +358,7 @@ def test_account_changes_are_audited(tmp_path):
 
 
 @pytest.mark.parametrize("doc,want", [
-    ({"services": {"auto_backup_passphrase": "curta"}}, "use ao menos 12 caracteres"),
+    ({"services": {"auto_backup_passphrase": ""}}, "use ao menos 1 caractere(s)"),
     ({"services": {"auto_backup_passphrase": "x" * 129}}, "use no máximo 128 caracteres"),
     ({"services": {"auto_backup_passphrase": "uma frase\nem duas linhas"}}, "use uma única linha, sem caracteres de controle"),
     ({"services": {"ups_driver": "outro"}}, "opção inválida"),
@@ -378,8 +378,9 @@ def test_password():
     assert auth.verify_password(PW, HASHED) and not auth.verify_password("outra-senha-1", HASHED)
     assert not auth.verify_password(PW, "lixo")
     assert auth.HASH.match(HASHED) and auth.HASH.match(auth._DUMMY)
+    assert auth.verify_password("1", auth.hash_password("1"))        # no minimum: the owner's choice
     with pytest.raises(ValueError):
-        auth.hash_password("curta")
+        auth.hash_password("")
 
 
 def test_totp_rfc6238():
@@ -429,7 +430,7 @@ def test_secrets_round_trip():
 
     doc = auth.mask(cur)
     doc["system"]["users"] += [{"username": "novo", "password": "uma-senha-boa", "totp_code": None},
-                               {"username": "sem", "password_hash": auth.SECRET}, {"username": "fraca", "password": "123"},
+                               {"username": "sem", "password_hash": auth.SECRET}, {"username": "fraca", "password": ""},
                                {"username": "app", "password": "uma-senha-boa", "totp_secret": "B" * 32, "totp_code": "000"}]
     assert [x["path"] for x in auth.unmask(doc, cur)] == [
         "system.users.3.password", "system.users.4.password", "system.users.5.totp_code"]
@@ -459,7 +460,7 @@ def test_backup_file():
         with pytest.raises(ValueError):
             auth.unseal(bad, phrase)
     with pytest.raises(ValueError):
-        auth.seal({}, "curta")
+        auth.seal({}, "")
 
 
 # ---------- directory ----------

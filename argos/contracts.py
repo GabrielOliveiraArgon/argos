@@ -28,7 +28,7 @@ class Context:
     state: Dict[str, Any] = field(default_factory=dict)  # shared live state, keys below
     # state["ha_role"]        "standalone" | "master" | "backup" | "fault"     written by ha
     # state["gateways"]       {gateway_id: {"up": bool, "latency_ms": float|None, "loss_pct": float,
-    #                          "since": unix, "active": bool}}                 written by wan
+    #                          "since": unix, "active": bool, "dead": bool}}   written by wan; dead: nothing comes back at all
     # state["peer"]           {"reachable": bool, "revision": int, "in_sync": bool, "name": str}  by ha
 
 

@@ -26,14 +26,13 @@ SECRET = "__secret__"
 SESSION_S = 12 * 3600
 DIRECTORY_SESSION_S = 4 * 3600                       # the directory is asked again only at sign in
 DIRECTORY_NAME = re.compile(r"^[a-z0-9][a-z0-9._@-]{0,63}\Z")
-MIN_PASSWORD = 10
 BACKUP = b"argos-backup-1"                           # scrypt n=2^16 r=8 p=1, AES-256-GCM
 HASH = re.compile(r"^scrypt\$16384\$8\$1\$[A-Za-z0-9+/=]{24}\$[A-Za-z0-9+/=]{44}\Z")
 
 
 def hash_password(password: str) -> str:
-    if len(password) < MIN_PASSWORD:
-        raise ValueError(f"a senha precisa de ao menos {MIN_PASSWORD} caracteres")
+    if not password:
+        raise ValueError("a senha não pode ficar vazia")
     if len(password) > 200:
         raise ValueError("a senha é longa demais")
     salt = secrets.token_bytes(16)
@@ -353,8 +352,8 @@ def _backup_key(passphrase: str, salt: bytes) -> bytes:
 
 def seal(doc: Dict[str, Any], passphrase: str) -> str:
     from cryptography.hazmat.primitives.ciphers.aead import AESGCM
-    if len(passphrase) < MIN_PASSWORD:
-        raise ValueError(f"a senha do backup precisa de ao menos {MIN_PASSWORD} caracteres")
+    if not passphrase:
+        raise ValueError("a senha do backup não pode ficar vazia")
     salt, nonce = secrets.token_bytes(16), secrets.token_bytes(12)
     data = AESGCM(_backup_key(passphrase, salt)).encrypt(nonce, json.dumps(doc).encode(), BACKUP)
     return json.dumps({"format": BACKUP.decode(), "salt": salt.hex(), "nonce": nonce.hex(),

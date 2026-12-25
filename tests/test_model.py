@@ -229,8 +229,8 @@ def test_openvpn_client_addresses():
 
 
 def test_backup_passphrase():
-    assert Services().auto_backup_passphrase is None and Services(auto_backup_passphrase="x" * 12)
-    for bad in ("short", "x" * 12 + "\n"):
+    assert Services().auto_backup_passphrase is None and Services(auto_backup_passphrase="x")
+    for bad in ("", "x" * 12 + "\n"):
         with pytest.raises(ValueError):
             Services(auto_backup_passphrase=bad)
 
