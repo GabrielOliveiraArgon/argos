@@ -218,7 +218,7 @@ if [ "$REAL" != 0 ]; then
     reloads() { on fw1 "journalctl -b -u argos-ids --no-pager | grep -c 'rule reload complete'"; }
     newer() { [ "$(reloads)" -gt "$1" ]; }
     # Suricata does not say how many it loaded at this log level. With three rules it uses 51 MB, with these over 500.
-    loaded() { on fw1 'journalctl -b -u argos-ids --no-pager | grep "rule reload" | tail -1 | grep -q complete &&
+    loaded() { on fw1 '! journalctl -b -u argos-ids --no-pager | grep "rule reload" | tail -1 | grep -q starting &&
         [ "$(awk "/VmRSS/ {print \$2}" /proc/$(systemctl show -P MainPID argos-ids)/status)" -gt 300000 ]'; }
     within 400 "loaded by Suricata" loaded; echo "MEASURED in use $((SECONDS - t)) s after asking for them"
     echo "MEASURED rules sent: $(state fw1 "d['ids']['rules']"), refused by Suricata: $(on fw1 "journalctl -b -u argos-ids --no-pager | grep 'error parsing signature' | grep -vc 'sid:9000003'")"

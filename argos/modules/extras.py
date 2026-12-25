@@ -52,6 +52,9 @@ def run(*args, timeout=40):
 
 def systemctl(*args):
     r = run("systemctl", *args)
+    if "canceled" in r.stderr:                       # the daemon, still on the old revision, asked for the opposite
+        time.sleep(1)
+        r = run("systemctl", *args)
     if r.returncode:
         raise RuntimeError(f"systemctl {' '.join(args)}: {r.stderr.strip()[-300:]}")
 

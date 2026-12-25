@@ -140,7 +140,8 @@ def phase_filter():
     check("perfil do cartório: site do governo abre", until(20, lambda: ask("www.gov.br")) == [WEB] and opens(WEB), ask("www.gov.br"))
     check("perfil do cartório: o resto não resolve", not ask("cassino.example.com"))
     check("acesso direto por IP, sem consultar o nome, é recusado", not opens(OTHER))
-    check("sai pelo IP virtual do link", opens(WEB) == "10.10.1.4", opens(WEB))
+    mine = "10.10.1.4" if a.call("GET", "/api/config")[1]["config"]["ha"]["enabled"] else "10.10.1.2"
+    check("sai pelo IP do link, virtual quando há par", opens(WEB) == mine, opens(WEB))
     check("saída em 8443 funciona", ask("www.receita.fazenda.gov.br") and opens(WEB, 8443))
     check("DNS de fora é desviado para o ARGOS", not ask("cassino.example.com", "8.8.8.8") and ask("www.gov.br", "8.8.8.8") == [WEB])
 

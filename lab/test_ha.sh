@@ -118,7 +118,7 @@ def main():
                 await asyncio.to_thread(eng.tick)
                 if os.path.exists("/run/argos/test-gw"):
                     up = open("/run/argos/test-gw").read().strip() == "up"
-                    ctx.state["gateways"] = {"g": {"up": up, "latency_ms": 5.0 if up else None}}
+                    ctx.state["gateways"] = {"g": {"up": up, "dead": not up, "latency_ms": 5.0 if up else None}}
                 await asyncio.sleep(0.5)
         app.state.tasks = [asyncio.create_task(ticks()), asyncio.create_task(ha.module.run(ctx))]
     uvicorn.run(app, host="0.0.0.0", port=8443, ssl_certfile="/etc/argos/tls.crt", ssl_keyfile="/etc/argos/tls.key", access_log=False)

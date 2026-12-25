@@ -261,6 +261,13 @@ def test_backup_node_is_read_only(ready):
     assert ready.admin.post("/api/revisions/1/restore").status_code == 409
     ready.ctx.state["ha_role"] = "master"
     assert ready.admin.post("/api/config/apply", json=body).status_code == 200
+    ready.admin.post("/api/config/confirm")
+    alone = {"base_revision": 3, "config": {**got["config"], "ha": {**got["config"]["ha"], "enabled": False}}}
+    ready.ctx.state["peer"] = {"reachable": True}                              # both would answer for the same addresses
+    r = ready.admin.post("/api/config/apply", json=alone)
+    assert r.status_code == 422 and "Desligue-o" in r.json()["error"]["message"]
+    ready.ctx.state["peer"] = {"reachable": False}
+    assert ready.admin.post("/api/config/apply", json=alone).status_code == 200
 
 
 def test_first_access(s, monkeypatch):

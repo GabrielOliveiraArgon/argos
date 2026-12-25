@@ -396,6 +396,9 @@ def create_app(engine: Engine, ctx: Context, *, metrics, wizard, setup_cli, sync
             raise Denied(409, "self_lockout", why)
 
     def apply(request: Request, cfg: Config, comment: str, base: Optional[int]) -> Dict[str, Any]:
+        if engine.current()[1].ha.enabled and not cfg.ha.enabled and (ctx.state.get("peer") or {}).get("reachable"):
+            # Both would answer for the same addresses: the other one keeps the pair's configuration.
+            raise HTTPException(422, "o segundo firewall ainda responde. Desligue-o antes de usar só este")
         need_writable()
         keep_access(request, cfg)
         n = engine.apply(cfg, who(request), comment, base=base)

@@ -79,9 +79,10 @@ if [ "$PART" = solo ]; then                          # one firewall, no SYNC car
 fi
 start=$SECONDS
 lab ssh "$L" fw1 "systemd-run -q sh -c 'umask 077; bash /root/push/install.sh --source /root/push/argos.tar.gz --answers /root/push/answers.json >/root/inst.log 2>&1; echo \$? >/root/inst.rc'"
+[ "$PART" != solo ] || fw() { lab ssh "$L" "fw$1" "$2"; }      # alone, it has the address the pair would share
 wait_install 1 >"$T/out" 2>&1; r=$?; ok $r "instala o firewall 1 com as respostas"; [ $r = 0 ] || { cat "$T/out"; exit 1; }
 echo "MEASURED instalação do firewall 1: $((SECONDS - start)) s"
-[ "$PART" != solo ] || { phase solo; phase grow; }
+[ "$PART" != solo ] || { phase filter; phase solo; phase grow; }
 code=$(lab ssh "$L" client 'python3 - <<P
 import json, ssl, urllib.request as u, http.cookiejar as c, time
 o = u.build_opener(u.HTTPSHandler(context=ssl._create_unverified_context()), u.HTTPCookieProcessor(c.CookieJar()))
@@ -95,7 +96,7 @@ lab ssh "$L" fw2 "systemd-run -q sh -c $(printf %q "python3 /root/push/drive.py 
 wait_install 2 >"$T/out" 2>&1; r=$?; ok $r "o firewall 2 entra com o código"; [ $r = 0 ] || { cat "$T/out"; exit 1; }
 
 if [ "$PART" = solo ]; then
-    phase role 1 master; phase role 2 backup; phase state; phase filter
+    phase role 1 master; phase role 2 backup; phase state
     lab kill "$L" fw1; phase role 2 master; phase link 10.10.1
     echo "== $FAILS falha(s)"; [ "$FAILS" = 0 ]; exit
 fi
@@ -105,7 +106,7 @@ if [ "$PART" = pair ]; then
     echo "== $FAILS falha(s)"; [ "$FAILS" = 0 ]; exit
 fi
 if [ "$PART" = crowd ]; then                         # both providers crowded: slow and losing, but answering
-    phase role 1 master
+    phase role 1 master; phase filter
     turns() { for n in 1 2; do fw $n "journalctl -b -u argos-keepalived -o cat --no-pager | grep -c 'Entering'"; done | paste -sd' '; }
     before=$(turns)
     for w in wan0 wan1; do isp "tc qdisc add dev $w root netem delay 600ms 500ms loss 35%"; done
