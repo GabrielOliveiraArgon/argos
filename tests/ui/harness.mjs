@@ -13,7 +13,7 @@ export async function run(name, port, body) {
   const t = {
     base, post, sleep,
     ok(what, good, more = "") { total++; if (!good) bad++; if (!good || process.env.VERBOSE) console.log(`${good ? "PASS" : "FAIL"} ${name}: ${what} ${good ? "" : more}`); },
-    async test(what, fn) { if (turn++ % parts !== part - 1) return; try { await fn(); t.ok(what, true); } catch (e) { t.ok(what, false, e.message + " | " + await page.eval(() => ([...document.querySelectorAll("dialog")].at(-1) || document.querySelector("main") || document.body).innerText.replace(/\s+/g, " ").slice(0, 600)).catch(() => "")); if (process.env.SHOT) await page.shot(`${process.env.SHOT}/fail-${name}-${turn}.png`); } },
+    async test(what, fn) { if (turn++ % parts !== part - 1) return; try { await fn(); t.ok(what, true); } catch (e) { t.ok(what, false, e.message + " | " + await page.eval(() => [...document.querySelectorAll("[aria-invalid=true], [aria-busy=true]")].map((e) => `<${e.textContent || e.value || e.id}> ${e.closest(".field")?.innerText || ""} `).join("") + ([...document.querySelectorAll("dialog")].at(-1) || document.querySelector("main") || document.body).innerText.replace(/\s+/g, " ").slice(0, 400)).catch(() => "")); if (process.env.SHOT) await page.shot(`${process.env.SHOT}/fail-${name}-${turn}.png`); } },
     async login(username = "admin") {
       if (!real) return post("/api/login", { username, password: "argos-demo-1" });
       await page.goto(base);
