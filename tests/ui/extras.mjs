@@ -81,7 +81,7 @@ await run("extras", Number(process.argv[2] || 8106), async (p, t) => {
     await p.click("Desconectar 10.99.0.51"); await p.click("Desconectar", "dialog"); await p.see("Nenhum visitante agora");
   });
   await t.test("daily copy: asks for the password beside the switch", async () => {
-    await start(); await t.open("servicos/copia"); await p.see("Sem ela a cópia não abre"); await p.fill("Senha da cópia", "abc"); await p.fill("Repita a senha", "outra-coisa-aqui"); await p.click("Guardar alteração"); await p.see("não são iguais"); await p.fill("Repita a senha", "uma-senha-bem-longa"); await p.click("Guardar alteração"); await p.see("aguardando"); await apply();
+    await start(); await t.open("servicos/copia"); await p.see("Sem ela a cópia não abre"); await p.fill("Senha da cópia", "abc"); await p.fill("Repita a senha", "outra-coisa-aqui"); await p.click("Guardar alteração"); await p.see("não são iguais"); await p.fill("Repita a senha", "abc"); await p.click("Guardar alteração"); await p.see("aguardando"); await apply();
     const s = (await t.config()).services; must(s.auto_backup && s.auto_backup_passphrase && !("again" in s), JSON.stringify(s));
   });
   await t.test("services: Nagios and dynamic DNS", async () => {

@@ -53,7 +53,7 @@ const allowFw = (r) => { const tcp = ["tcp", "udp"].includes(r.proto) && r.dport
 
 export default function (root, ctx) {
   const kind = { dns: "dns", eventos: "events" }[ctx.params[0]] || "fw", K = KINDS[kind], f = { q: ctx.params[1] || "", status: "" };
-  let refused = "", rows = [], live = true, held = 0, more = true, gen = 0, ready = false, wait;
+  let refused = "", rows = [], live = true, held = 0, more = true, gen = 0, ready = false, buffer = [], wait;
   const box = h("div"), foot = h("div.row", { style: { justifyContent: "center", padding: "12px" } }), liveBox = h("div.row");
   const people = kind !== "dns" || seesClients();
   const filter = () => { const ip = kind === "dns" && people && isIp(f.q); return { q: ip ? "" : f.q, client: ip ? f.q : "", status: f.status }; };
@@ -68,11 +68,11 @@ export default function (root, ctx) {
     mount(foot, rows.length > 0 && more && btn("Carregar mais antigos", (e) => busy(e.currentTarget, async () => { const r = await query(rows.at(-1).id); more = r.length === PAGE; rows = rows.concat(r); live = false; paint(); }), { k: "more" }));
     mount(liveBox, btn(live ? "Pausar" : held ? `Retomar (${held} novos)` : "Retomar", () => { live = !live; if (live) reload(); else paint(); }, { ic: live ? "pause" : "play", k: "live" }), !S.live ? tag("Sem atualização ao vivo", "warn") : live ? tag("Ao vivo", "good", "play") : tag("Pausado", "", "pause"));
   };
-  async function reload() { const g = ++gen; held = 0; ready = false; foot.replaceChildren(); refused = ""; await load(box, () => query().catch((e) => { if (e.status !== 422) throw e; if (g === gen) refused = e.message; return []; }), (r) => { if (g !== gen) return ""; rows = r; ready = true; more = r.length === PAGE; queueMicrotask(paint); return ""; }, ctx.signal); }
+  async function reload() { const g = ++gen; held = 0; ready = false; foot.replaceChildren(); refused = ""; await load(box, () => query().catch((e) => { if (e.status !== 422) throw e; if (g === gen) { refused = e.message; buffer = []; } return []; }), (r) => { if (g !== gen) return ""; rows = r; ready = true; more = r.length === PAGE; queueMicrotask(paint); return ""; }, ctx.signal); }
   mount(root, head("Registros", "O que o firewall e o filtro de sites fizeram, e por quê.", btn("Exportar CSV", exportCsv, { ic: "save", k: "csv" }), liveBox), tabs([["#/registros", "Firewall"], ["#/registros/dns", "Sites consultados"], ["#/registros/eventos", "Acontecimentos"]], { fw: "#/registros", dns: "#/registros/dns", events: "#/registros/eventos" }[kind], "Tipo de registro"),
     h("div.stack", h("div.row", search(f.q, (v) => { f.q = v.trim(); clearTimeout(wait); wait = setTimeout(reload, 300); }, people ? K.ph : "Buscar site"), seg(K.states, "", (v) => { f.status = v; reload(); }, "Resultado")), h("section.panel", box, foot)));
   reload(); on("live", () => { if (S.live && live) reload(); else if (rows.length) paint(); }, ctx.signal);   // back in contact: fetch what was missed
   // Batched: a busy firewall sends many lines a second.
-  let buffer = []; on("log:" + K.stream, (r) => { if (refused || !K.match(r, f)) return; if (live) buffer.push(r); else held++; }, ctx.signal);
+  on("log:" + K.stream, (r) => { if (refused || !K.match(r, f)) return; if (live) buffer.push(r); else held++; }, ctx.signal);
   ctx.every(1000, () => { if (!buffer.length || !live || !ready) { if (!live && held) paint(); return; } const seen = new Set(rows.map((r) => r.id)); rows = [...buffer.reverse().filter((r) => r.id == null || !seen.has(r.id)), ...rows].slice(0, MAX); buffer = []; paint(); });
 }
