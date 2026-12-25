@@ -8,7 +8,7 @@ await run("pair", 0, async (p, t) => {
   const patient = async (what, times = 6) => { for (let i = 1; ; i++) { try { return await what(); } catch (e) { if (i === times) throw e; } } };
   const send = async () => { await p.click("Revisar e aplicar"); await p.see("Revisar alterações"); await p.click("Aplicar agora", "dialog"); await patient(() => p.see("em teste")); };
   const keep = async () => { await p.click("Está funcionando, manter"); await patient(() => p.until(() => !document.querySelector(".changebar"))); };
-  const until = async (seconds, good) => { for (const end = Date.now() + seconds * 1000; Date.now() < end; await t.sleep(1000)) if (await t.config().then(good, () => false)) return true; return false; };
+  const until = async (seconds, good) => { for (const end = Date.now() + seconds * 1000; Date.now() < end; await t.sleep(1000)) if (await p.eval(async () => { const r = await (await fetch("/api/config")).json(); return !r.pending && r.config; }).then((c) => c && good(c), () => false)) return true; return false; };
   const second = async () => {
     await t.open("ha"); await p.click("Adicionar um segundo firewall"); await p.see("Os computadores continuam usando 192.168.50.1");
     await p.eval(() => { const s = [...document.querySelectorAll("dialog select")].find((x) => [...x.options].some((o) => o.value === "dev:sync0")); s.value = "dev:sync0"; s.dispatchEvent(new Event("change", { bubbles: true })); });
@@ -17,7 +17,7 @@ await run("pair", 0, async (p, t) => {
   await p.size(1440, 900); await t.login();
   if (process.env.STEP === "grow") {
     await t.test("without a confirmation, everything goes back by itself", async () => {
-      await second(); await send(); must(await until(110, (c) => !c.ha.enabled && c.interfaces.find((i) => i.role === "lan").addresses.a[0] === "192.168.50.1/24"), "still in test");
+      await second(); await send(); const start = Date.now(); must(await until(110, (c) => !c.ha.enabled && c.interfaces.find((i) => i.role === "lan").addresses.a[0] === "192.168.50.1/24"), "still in test"); console.log(`     voltou ${Math.round((Date.now() - start) / 1000)} s depois`);
     });
     await t.test("the first of a pair, and the panel stays at the same address", async () => {
       await second(); await send(); await keep(); const c = await t.config(), at = (f) => c.interfaces.find(f).addresses, got = JSON.stringify([c.ha, c.interfaces]);

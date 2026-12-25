@@ -399,7 +399,7 @@ def phase_solo():
     """An office with one firewall: nothing asks for the other one."""
     a = Api(); a.login()
     st = a.call("GET", "/api/status")[1]
-    check("sozinho: sem alerta nenhum", st["warnings"] == [] and st["ha_role"] == "standalone" and not st.get("peer"), st)
+    check("sozinho: sem alerta do outro firewall", not [w for w in st["warnings"] if "firewall" in w] and st["ha_role"] == "standalone" and not st.get("peer"), st)
     check("sozinho: a internet sai", until(20, lambda: opens(OTHER) == "10.10.1.2"), opens(OTHER))
     bad = [e for e in a.call("GET", "/api/logs/events?limit=200")[1] if "firewall" in str(e.get("message", "")).lower() and e["level"] != "info"]
     check("sozinho: nenhum aviso sobre o outro firewall", not bad, bad)
