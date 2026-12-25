@@ -157,6 +157,8 @@ is "same content in the kernel" 100001 "$(count)"
 on fw1 'nft delete table inet argos && nft -f /etc/argos/rendered/argos.nft'
 is "and after a restart of the rules" 100001 "$(count)"
 lab link "$LAB" fw1 wan0 on
+on fw1 'sleep 2; ip route replace 198.51.100.0/24 via 10.10.1.1'       # networkd drops it with the cable
+is "the way out is back" open "$(reach 1)"
 
 # ---------- names ----------
 # The isp knows the names; a small forwarder stands in for ARGOS's own DNS on fw1.
