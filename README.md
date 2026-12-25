@@ -10,6 +10,13 @@ Em um Debian 13 sem ambiente gráfico, com pelo menos duas placas de rede e 2 GB
 curl -fsSL https://raw.githubusercontent.com/GabrielOliveiraArgon/argos/main/install.sh | sudo bash
 ```
 
+Um Debian recém-instalado pode não ter `curl` nem `sudo`. Nesse caso, entre como root (`su -`) e rode:
+
+```bash
+apt update && apt install -y curl
+curl -fsSL https://raw.githubusercontent.com/GabrielOliveiraArgon/argos/main/install.sh | bash
+```
+
 O instalador baixa tudo, faz algumas perguntas e coloca o firewall no ar. Enter aceita o valor
 sugerido. Ele pergunta:
 
