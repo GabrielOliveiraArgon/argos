@@ -14,7 +14,7 @@ Safe search,dns,must,yes,yes,module dns
 Encrypted upstream DNS and DNSSEC,dns,must,yes,yes,module dns
 Own DNS records,dns,must,yes,yes,module dns
 Stop clients from bypassing the DNS,dns,must,yes,yes,module dns
-DHCP server with reservations,dhcp,must,yes,partial,"module dns; built, VM test on Debian 13 pending"
+DHCP server with reservations,dhcp,must,yes,yes,"module dns; passed on Debian 13 VMs"
 Virtual IP shared by two firewalls,ha,must,yes,yes,module ha
 Configuration replicated between firewalls,ha,must,yes,yes,module ha
 Open connections survive failover,ha,must,yes,yes,module ha
@@ -30,24 +30,24 @@ Automatic rollback of unconfirmed changes,system,must,no,yes,module core; ours
 Installer from one link,install,must,yes,yes,module installer
 Diagnostics ping traceroute dns connections,tools,must,yes,yes,module core
 VLAN interfaces,network,must,yes,yes,module wan
-Remote syslog,logs,must,yes,partial,"module logs; built, VM test on Debian 13 pending"
-WireGuard VPN,vpn,must,yes,partial,"module vpn; built, VM test on Debian 13 pending"
-OpenVPN and IPsec,vpn,must,yes,partial,"module vpn; built, VM test on Debian 13 pending"
-Traffic shaping,qos,must,yes,partial,"module qos; built, VM test on Debian 13 pending"
-Intrusion detection,ids,must,yes,partial,"module ids; built, VM test on Debian 13 pending"
-Captive portal,portal,must,yes,partial,"module portal; built, VM test on Debian 13 pending"
-Dynamic DNS,services,must,yes,partial,"module services; built, VM test on Debian 13 pending"
-Block by country and address reputation lists,firewall,must,yes,partial,"module feeds; built, VM test on Debian 13 pending"
+Remote syslog,logs,must,yes,yes,"module logs; passed on Debian 13 VMs"
+WireGuard VPN,vpn,must,yes,yes,"module vpn; passed on Debian 13 VMs"
+OpenVPN and IPsec,vpn,must,yes,yes,"module vpn; passed on Debian 13 VMs"
+Traffic shaping,qos,must,yes,yes,"module qos; passed on Debian 13 VMs"
+Intrusion detection,ids,must,yes,yes,"module ids; passed on Debian 13 VMs"
+Captive portal,portal,must,yes,yes,"module portal; passed on Debian 13 VMs"
+Dynamic DNS,services,must,yes,yes,"module services; passed on Debian 13 VMs"
+Block by country and address reputation lists,firewall,must,yes,yes,"module feeds; passed on Debian 13 VMs"
 1:1 NAT,nat,must,yes,yes,module firewall
-Aliases fed from a URL,firewall,must,yes,partial,"module feeds; built, VM test on Debian 13 pending"
+Aliases fed from a URL,firewall,must,yes,yes,"module feeds; passed on Debian 13 VMs"
 Limit connections per source,firewall,must,yes,yes,module firewall
-Site-to-site VPN with other brands,vpn,must,yes,partial,"module vpn; built, VM test on Debian 13 pending"
-VPN profiles with QR code,vpn,must,yes,partial,"module vpn; built, VM test on Debian 13 pending"
-Limits per client,qos,must,yes,partial,"module qos; built, VM test on Debian 13 pending"
+Site-to-site VPN with other brands,vpn,must,yes,yes,"module vpn; passed on Debian 13 VMs"
+VPN profiles with QR code,vpn,must,yes,yes,"module vpn; passed on Debian 13 VMs"
+Limits per client,qos,must,yes,yes,"module qos; passed on Debian 13 VMs"
 PPPoE links,wan,must,yes,yes,module wan
 Bridge and link aggregation,network,must,yes,yes,module wan
-IPv6 router advertisements,network,must,yes,partial,"module wan; built, VM test on Debian 13 pending"
-IPv6 automatic address and delegated prefix,network,must,yes,partial,"module wan; contract in INTERFACES.md; built, VM test on Debian 13 pending"
+IPv6 router advertisements,network,must,yes,yes,"module wan; passed on Debian 13 VMs"
+IPv6 automatic address and delegated prefix,network,must,yes,yes,"module wan; contract in INTERFACES.md; passed on Debian 13 VMs"
 Conditional forwarding by domain,dns,must,yes,yes,module dns
 Wildcard own records,dns,must,yes,yes,module dns
 Encrypted DNS server for clients,dns,must,yes,yes,module dns
@@ -59,21 +59,21 @@ Encrypted backup and restore,system,must,yes,yes,module core
 Directory login (LDAP),system,must,yes,yes,module core
 Package system,system,must,yes,yes,module packages
 Automatic signed updates with rollback,system,must,yes,yes,module packages
-Alerts by e-mail and Telegram and daily report,services,must,yes,partial,"module services; built, VM test on Debian 13 pending"
-Time server,services,must,yes,partial,"module services; built, VM test on Debian 13 pending"
-Certificates from Let's Encrypt,services,must,yes,partial,"module services; built, VM test on Debian 13 pending"
-Discovery between networks (mDNS),services,must,yes,partial,"module services; built, VM test on Debian 13 pending"
-SNMP,services,must,yes,partial,"module services; built, VM test on Debian 13 pending"
-LLDP,services,must,yes,partial,"module services; built, VM test on Debian 13 pending"
-UPS,services,must,yes,partial,"module services; built, VM test on Debian 13 pending"
-Inbound load balancer,services,must,yes,partial,"module services; built, VM test on Debian 13 pending"
+Alerts by e-mail and Telegram and daily report,services,must,yes,yes,"module services; passed on Debian 13 VMs"
+Time server,services,must,yes,yes,"module services; passed on Debian 13 VMs"
+Certificates from Let's Encrypt,services,must,yes,yes,"module services; passed on Debian 13 VMs"
+Discovery between networks (mDNS),services,must,yes,yes,"module services; passed on Debian 13 VMs"
+SNMP,services,must,yes,yes,"module services; passed on Debian 13 VMs"
+LLDP,services,must,yes,yes,"module services; passed on Debian 13 VMs"
+UPS,services,must,yes,yes,"module services; passed on Debian 13 VMs"
+Inbound load balancer,services,must,yes,yes,"module services; passed on Debian 13 VMs"
 Packet capture and port test,tools,must,yes,yes,module core
 Wake on LAN,tools,must,yes,yes,module core
 ARP table and new device alert,tools,must,yes,yes,module logs
-UPnP and NAT-PMP,firewall,must,yes,partial,"module extras; built, VM test on Debian 13 pending"
-IGMP proxy,network,must,yes,partial,"module extras; built, VM test on Debian 13 pending"
-Dynamic routing OSPF and BGP,routing,must,yes,partial,"module extras; built, VM test on Debian 13 pending"
-RADIUS server,services,must,yes,partial,"module extras; built, VM test on Debian 13 pending"
+UPnP and NAT-PMP,firewall,must,yes,yes,"module extras; passed on Debian 13 VMs"
+IGMP proxy,network,must,yes,yes,"module extras; passed on Debian 13 VMs"
+Dynamic routing OSPF and BGP,routing,must,yes,yes,"module extras; passed on Debian 13 VMs"
+RADIUS server,services,must,yes,yes,"module extras; passed on Debian 13 VMs"
 L2TP VPN,vpn,could,yes,skip,"weak and obsolete; WireGuard, OpenVPN and IPsec cover it"
 Web proxy (Squid),proxy,could,yes,skip,pfSense itself deprecated it for unfixed security holes
 Regex DNS blocking,dns,could,yes,skip,the resolver has no regex; domain with subdomains and services cover it
@@ -84,15 +84,15 @@ Front panel display (LCDproc),system,could,yes,skip,hardware of specific applian
 Arbitrary third-party packages,system,could,yes,skip,"closed catalog, for safety"
 FTP proxy,nat,could,yes,skip,passive FTP works without it; active FTP and FTP servers need their own rules
 Vendor cloud wizards and firmware,system,could,yes,skip,belong to Netgate hardware and services
-DNS rebinding protection,dns,should,yes,no,"pfSense; refuse public names that answer with an inside address, with exceptions; proposed for this version"
-Pause all filtering for some minutes,dns,should,yes,no,AdGuard Home and Pi-hole; today only a device's internet can be paused; proposed for this version
-Own TXT MX and SRV records,dns,should,yes,no,today A AAAA and CNAME; proposed for this version
-Alias by host name,firewall,should,yes,no,"pfSense resolves names in aliases; today only addresses, countries and URL lists; proposed for this version"
-Change the MAC address of a card,wan,should,yes,no,pfSense; some providers tie the line to a MAC; proposed for this version
-Extra DHCP options and network boot,dhcp,should,yes,no,pfSense; IP phones and PXE; proposed for this version
-Restart and power off from the panel,core,should,yes,no,pfSense Diagnostics; proposed for this version
-LACP and other bond modes,wan,should,yes,no,today only active-backup; proposed for this version
-Export records to a file,logs,should,yes,no,CSV; proposed for this version
+DNS rebinding protection,dns,should,yes,yes,"pfSense; refuse public names that answer with an inside address, with exceptions; added and passed on Debian 13 VMs"
+Pause all filtering for some minutes,dns,should,yes,yes,AdGuard Home and Pi-hole; added and passed on Debian 13 VMs
+Own TXT MX and SRV records,dns,should,yes,yes,added and passed on Debian 13 VMs
+Alias by host name,firewall,should,yes,yes,"pfSense resolves names in aliases; added and passed on Debian 13 VMs"
+Change the MAC address of a card,wan,should,yes,yes,pfSense; some providers tie the line to a MAC; added and passed on Debian 13 VMs
+Extra DHCP options and network boot,dhcp,should,yes,yes,pfSense; IP phones and PXE; added and passed on Debian 13 VMs
+Restart and power off from the panel,core,should,yes,yes,pfSense Diagnostics; added and passed on Debian 13 VMs
+LACP and other bond modes,wan,should,yes,yes,added and passed on Debian 13 VMs
+Export records to a file,logs,should,yes,yes,CSV; added and passed on Debian 13 VMs
 DHCP relay,dhcp,could,yes,no,needs a separate DHCP server; for later
 DHCP only for known devices,dhcp,could,yes,no,device approval already holds unknown devices; for later
 Upstream DNS per client,dns,could,yes,no,AdGuard Home; forwarding by domain exists; for later
