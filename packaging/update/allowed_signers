@@ -1,1 +1,2 @@
 # Keys that may sign an ARGOS release. Written by "packaging/release.sh key". While there is none, no update is accepted.
+argos namespaces="argos-release" ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMnbFK/70tyYEmcxN+uog6ICSxTQ152IZ66OhlOCfQ6
