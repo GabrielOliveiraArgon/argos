@@ -16,7 +16,7 @@ from typing import Any, Dict, List
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from ..contracts import RENDERED, Context, File
-from ..model import Alias, Config, Endpoint, OneToOneNat, PortForward, Rule, Schedule, locked_policies
+from ..model import PROTOCOLS, Alias, Config, Endpoint, OneToOneNat, PortForward, Rule, Schedule, locked_policies
 
 log = logging.getLogger("argos.firewall")
 PATH = str(RENDERED / "argos.nft")
@@ -24,6 +24,8 @@ FEEDS = RENDERED / "feeds"
 FED = ("country", "url", "host")                                 # aliases filled by the feeds module
 LOG_GROUP = 5
 FAMILIES = {4: ("ipv4", "ip"), 6: ("ipv6", "ip6")}
+# In IPv6 these are extension headers: "meta l4proto" steps over them to what they carry.
+EXTENSIONS = {"0", "43", "44", "51", "60"}
 ACTIONS = {"allow": "accept", "drop": "drop"}
 WEEK = 7 * 1440
 FORWARDING = [Path("/proc/sys/net/ipv4/ip_forward"), Path("/proc/sys/net/ipv6/conf/all/forwarding")]
@@ -167,10 +169,13 @@ class _Ruleset:
             head.append(f"iifname {_names(self.devices(r.interfaces))}")
         if r.out_interfaces and out:
             head.append(f"{out} {_names(self.devices(r.out_interfaces))}")
-        head.append({"any": "", "tcp": "meta l4proto tcp", "udp": "meta l4proto udp",
-                     "tcp_udp": "meta l4proto { tcp, udp }", "icmp": "meta l4proto { icmp, ipv6-icmp }"}[r.protocol])
+        # A number, because names depend on /etc/protocols.
+        number = PROTOCOLS.get(r.protocol, r.protocol)
+        proto = {"any": "", "tcp": "meta l4proto tcp", "udp": "meta l4proto udp", "tcp_udp": "meta l4proto { tcp, udp }",
+                 "icmp": "meta l4proto { icmp, ipv6-icmp }"}.get(r.protocol, f"meta l4proto {number}")
+        header = str(number) in EXTENSIONS
         addressed = any(e.addresses or e.address_aliases for e in (r.source, r.destination))
-        split = r.family != "any" or addressed or r.max_conn_per_source
+        split = r.family != "any" or addressed or r.max_conn_per_source or header
         times = _schedule(r.schedule, self.cfg.system.timezone) if r.schedule else [""]
         found = []
         for version in (4, 6) if split else (None,):
@@ -180,7 +185,8 @@ class _Ruleset:
             sides = [self._addresses(e, s, version) if version else [""]
                      for e, s in ((r.source, "s"), (r.destination, "d"))]
             for parts in product(*sides, self._portmatch(r.source, "s"), self._portmatch(r.destination, "d"), times):
-                found.append((version, " ".join(x for x in (*head, family, *parts) if x)))
+                how = f"ip6 nexthdr {number}" if header and version == 6 else proto
+                found.append((version, " ".join(x for x in (*head, how, family, *parts) if x)))
         return found
 
     # ----- filter chains -----
@@ -320,8 +326,9 @@ class _Ruleset:
             self.counters.add(f"pf_{p.id}")
             key = FAMILIES[_net(p.target).version][1]
             log = f" {_log('pf_' + p.id, 'allow')}" if p.log else ""
-            out.append(f"ct status dnat {key} daddr {p.target} {self._proto(p)} "
-                       f"th dport {_set(self._target_ports(p))} counter name pf_{p.id}{log} accept")
+            ports = f"th dport {_set(self._target_ports(p))} " if p.external_port else ""
+            out.append(f"ct status dnat {key} daddr {p.target} {self._proto(p)} {ports}"
+                       f"counter name pf_{p.id}{log} accept")
         return out + self.extras() + self.default_drop()
 
     def extras(self) -> List[str]:
@@ -401,7 +408,7 @@ class _Ruleset:
     # ----- NAT -----
     @staticmethod
     def _proto(p: PortForward) -> str:
-        return "meta l4proto { tcp, udp }" if p.protocol == "tcp_udp" else f"meta l4proto {p.protocol}"
+        return "meta l4proto { tcp, udp }" if p.protocol == "tcp_udp" else f"meta l4proto {PROTOCOLS.get(p.protocol, p.protocol)}"
 
     @staticmethod
     def _range(p: PortForward):
@@ -416,8 +423,10 @@ class _Ruleset:
         return _ports([f"{first}-{first + hi - lo}"])
 
     def _dnat(self, p: PortForward) -> str:
-        lo, hi = self._range(p)
         key = FAMILIES[_net(p.target).version][1]
+        if not p.external_port:
+            return f"dnat {key} to {p.target}"
+        lo, hi = self._range(p)
         if p.target_port in (None, lo):
             return f"dnat {key} to {p.target}"
         if lo == hi:
@@ -440,7 +449,7 @@ class _Ruleset:
             if (p.external_address and _net(p.external_address).version != version) or (p.source and not sources):
                 raise ValueError(f"redirecionamento {p.id}: origem, endereço externo e destino precisam ser da mesma família IP")
             tail = " ".join(x for x in (f"{key} saddr {_set(sources)}" if sources else "", self._proto(p),
-                                        f"th dport {p.external_port}", self._dnat(p)) if x)
+                                        f"th dport {p.external_port}" if p.external_port else "", self._dnat(p)) if x)
             iface = cfg.iface(p.interface)
             known = [p.external_address] if p.external_address else [
                 a.split("/")[0] for a in iface.addresses.get(self.node, []) + [v.address for v in cfg.vips_on(iface.id)]]
