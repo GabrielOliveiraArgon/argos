@@ -100,3 +100,6 @@ Se o arquivo de regras estiver corrompido, o ARGOS bloqueia tudo.
 - Importação do pfSense: usuários, senhas do painel, chaves de SSH e certificados não são importados. VLAN, PPPoE e
   agregação de placas foram testadas só com arquivos inventados. Confira a senha do DNS dinâmico depois de importar.
 - Login pelo diretório: testado com OpenLDAP, ainda não com um Active Directory de verdade.
+- Quem tem o perfil de consulta não troca a própria senha: o administrador troca em Sistema, Usuários.
+- Trocar o MAC de uma placa em máquina virtual do VirtualBox com placa virtio só funciona com a placa em modo promíscuo
+  dentro do Debian (`ip link set PLACA promisc on`).
