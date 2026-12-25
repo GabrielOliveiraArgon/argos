@@ -28,7 +28,7 @@ export function edit(change) {
     if (!canEdit()) throw new ApiError(S.pending ? "Confirme ou desfaça a alteração em teste antes de editar." : S.reason || "Seu usuário só pode consultar.");
     const next = structuredClone(S.draft);
     change(next); next.firewall.rules.forEach(complete); for (const p of next.dns.policies) for (const k of ["clients", "blocklists", "blocked_domains", "allowed_domains", "blocked_services", "allowed_addresses"]) p[k] ??= [];
-    const r = await api("config/validate", { config: next });
+    const r = await api("config/validate", { config: next }, { again: true });
     if (!r.ok) throw new ApiError("Esta alteração não é válida.", { errors: r.errors });
     S.draft = next; emit("draft");
   });
@@ -52,13 +52,34 @@ export async function send(path, body, back = "Voltar sem aplicar") {
     return yes ? api(path + "?allow_lockout=true", body) : null;
   }
 }
+/** Applying can cut the very connection that carries the answer. Ask what is in test instead of sending it twice. */
+async function arrived() {
+  for (let i = 0; i < 5; i++) {
+    const p = await api("config").then((c) => c.pending, () => null);
+    if (p?.revision > S.revision) return { revision: p.revision, confirm_by: p.expires_at };
+    await new Promise((done) => setTimeout(done, 1500));
+  }
+  return null;
+}
 /** False when the person went back. */
 export async function apply(comment) {
-  const r = await send("config/apply", { base_revision: S.revision, config: S.draft, comment }); if (!r) return false;
+  let r;
+  try { r = await send("config/apply", { base_revision: S.revision, config: S.draft, comment }); } catch (e) { r = e.code === "offline" && (await arrived()); if (!r) throw e; }
+  if (!r) return false;
   await loadConfig();
   S.pending ||= { revision: r.revision, expires_at: r.confirm_by }; emit("draft"); return true;
 }
-export async function confirm() { await api("config/confirm", {}); await loadConfig(); }
+export async function confirm() {
+  const { revision } = S.pending;
+  try { await api("config/confirm", {}); }
+  catch (e) {
+    if (e.code !== "offline") throw e;
+    const c = await api("config");
+    if (c.pending?.revision === revision) await api("config/confirm", {});
+    else if (c.revision < revision) { await loadConfig(); throw new ApiError(`A revisão ${revision} não foi confirmada a tempo e foi desfeita.`); }
+  }
+  await loadConfig();
+}
 export async function rollback() { if (!(await send("config/rollback", {}, "Voltar sem desfazer"))) return false; await loadConfig(); return true; }
 
 export const newId = (p) => p + "_" + [...crypto.getRandomValues(new Uint8Array(4))].map((b) => b.toString(16).padStart(2, "0")).join("");
@@ -76,7 +97,7 @@ export const ifOpts = (roles) => allIfs().filter((i) => !roles || roles.includes
 
 const LISTS = [
   ["interfaces", "Interface", (x) => x.description || x.id], ["gateways", "Link", (x) => x.description || x.id], ["static_routes", "Rota", (x) => x.network],
-  ["firewall.aliases", "Grupo", (x) => x.description || x.id], ["firewall.rules", "Regra", (x) => x.description || x.id], ["firewall.port_forwards", "Redirecionamento", (x) => x.description || `porta ${x.external_port}`],
+  ["firewall.aliases", "Grupo", (x) => x.description || x.id], ["firewall.rules", "Regra", (x) => x.description || x.id], ["firewall.port_forwards", "Redirecionamento", (x) => x.description || (x.external_port ? `porta ${x.external_port}` : x.protocol.toUpperCase())],
   ["firewall.outbound", "NAT de saída", (x) => x.description || x.id], ["dns.blocklists", "Lista de bloqueio", (x) => x.name], ["dns.policies", "Política de sites", (x) => x.name],
   ["dns.records", "Nome local", (x) => x.name], ["dhcp", "Faixa DHCP", (x) => `${x.range_start} a ${x.range_end}`], ["ha.virtual_ips", "IP virtual", (x) => x.address], ["system.users", "Usuário", (x) => x.username],
   ["firewall.one_to_one", "NAT um para um", (x) => x.description || x.external], ["dns.forward_zones", "Domínio encaminhado", (x) => x.domain],

@@ -30,7 +30,7 @@ export async function launch() {
       if (r.exceptionDetails) throw new Error(r.exceptionDetails.exception?.description || r.exceptionDetails.text);
       return r.result.value;
     },
-    async until(fn, ...args) { for (let i = 0; i < 100; i++) { try { if (await page.eval(fn, ...args)) return; } catch { /* navigating */ } await sleep(60); } throw new Error(`timed out waiting for ${fn} ${JSON.stringify(args)}`); },
+    async until(fn, ...args) { for (let i = 0; i < 250; i++) { try { if (await page.eval(fn, ...args)) return; } catch { /* navigating */ } await sleep(60); } throw new Error(`timed out waiting for ${fn} ${JSON.stringify(args)}`); },
     size: (width, height, scale = 1) => send("Emulation.setDeviceMetricsOverride", { width, height, deviceScaleFactor: scale, mobile: width < 700 }),
     media: (theme, reduce = true) => send("Emulation.setEmulatedMedia", { features: [{ name: "prefers-color-scheme", value: theme }, { name: "prefers-reduced-motion", value: reduce ? "reduce" : "no-preference" }] }),
     goto: async (u) => { await send("Page.navigate", { url: u }); await page.until(() => document.readyState === "complete"); },

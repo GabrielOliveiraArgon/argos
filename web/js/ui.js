@@ -70,7 +70,13 @@ export const kv = (pairs) => h("dl.kv", pairs.filter(Boolean).map(([k, v]) => [h
 export const head = (title, sub, ...actions) => h("div.head", h("div", h("h1", title), sub && h("p", sub)), h("div.row", actions));
 export const skeleton = (n = 5) => h("div.skel", { role: "status", "aria-label": "Carregando" }, Array.from({ length: n }, () => h("i")));
 export const empty = (title, text, ...actions) => h("div.empty", helm(), h("h3", title), text && h("p", text), actions.length > 0 && h("div.row", actions));
-export const failed = (err, retry) => h("div.empty", { role: "alert" }, helm("warn"), h("h3", "Não foi possível carregar"), h("p", err.message), retry && h("div.row", btn("Tentar de novo", retry, { ic: "refresh" })));
+/** Without contact it tries again by itself, for as long as it is on the screen. */
+export function failed(err, retry) {
+  const auto = retry && err.code === "offline";
+  const el = h("div.empty", { role: "alert" }, helm("warn"), h("h3", "Não foi possível carregar"), h("p", err.message), auto && h("p.muted", "O painel tenta de novo sozinho a cada 5 segundos."), retry && h("div.row", btn("Tentar de novo", retry, { ic: "refresh" })));
+  if (auto) { const t = setInterval(() => { if (!el.isConnected) clearInterval(t); else if (!document.hidden) { clearInterval(t); retry(); } }, 5000); }
+  return el;
+}
 
 /** Skeleton while loading, then content, empty state or an error with a retry. */
 export async function load(el, get, draw, signal) {
@@ -141,6 +147,7 @@ const words = (s) => [...new Set(s.split(/[\s,;]+/).filter(Boolean))];
 /**
  * fields: {k, label, type, opts, help, ph, check, req, nul, if(values), off, more}
  * type: longtext text number select switch list checks seg password note. `nul`: empty means null.
+ * A select option may carry a third value, the name of its group.
  * `off`: value to store when the field is hidden. `more`: goes under "Mais opções".
  */
 export function form(fields, value) {
@@ -162,7 +169,7 @@ export function form(fields, value) {
       if (!f.opts.length) input.append(h("span.muted", f.none || "Nada cadastrado ainda."));
     } else {
       if (f.type === "select") {
-        input = h("select", { id, "aria-describedby": desc }, f.opts.map(([o, text]) => h("option", { value: o ?? "" }, text))); input.value = v ?? "";
+        input = h("select", { id, "aria-describedby": desc }, [...new Set(f.opts.map((o) => o[2]))].map((g) => { const list = f.opts.filter((o) => o[2] === g).map(([o, text]) => h("option", { value: o ?? "" }, text)); return g ? h("optgroup", { label: g }, list) : list; })); input.value = v ?? "";
         read = () => { const o = f.opts.find(([o]) => String(o ?? "") === input.value); return o ? o[0] : null; };
       } else if (f.type === "list") {
         input = h("textarea", { id, rows: f.rows || 3, placeholder: f.ph, spellcheck: "false", "aria-describedby": desc, value: (v || []).join("\n") });
@@ -210,7 +217,7 @@ export function form(fields, value) {
   };
 }
 
-/** Side sheet with a form. save(values) may throw; the message is shown in the sheet. waiting: what to say while a slow save runs. */
+/** Side sheet with a form. save(values) may throw, and the message is shown in the sheet, or return false to stay open. waiting: what to say while a slow save runs. */
 export function sheet(title, fields, value, save, { label = "Salvar", intro, danger, waiting } = {}) {
   const f = form(fields, value), wait = h("p.muted", { role: "status" });
   const ok = btn(label, () => f.el.requestSubmit(), { kind: "primary" });
@@ -220,7 +227,7 @@ export function sheet(title, fields, value, save, { label = "Salvar", intro, dan
     if (ok.disabled) return;
     const v = f.read(); if (!v) return;
     ok.disabled = true; ok.setAttribute("aria-busy", "true"); mount(wait, waiting);
-    try { await save(v); d.close(); } catch (err) { f.fail(err); } finally { mount(wait); ok.disabled = false; ok.removeAttribute("aria-busy"); }
+    try { if ((await save(v)) !== false) d.close(); } catch (err) { f.fail(err); } finally { mount(wait); ok.disabled = false; ok.removeAttribute("aria-busy"); }
   });
   (f.el.querySelector(".field:not([hidden]) :is(input,select,textarea)"))?.focus();
   return d;

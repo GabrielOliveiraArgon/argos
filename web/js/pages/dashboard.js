@@ -18,7 +18,8 @@ export function problems(s) {
   else if (s.peer && !s.peer.in_sync && !S.pending) out.push(["warn", "Os dois firewalls estão com configurações diferentes"]);
   for (const [u, st] of Object.entries(s.services || {})) if (st === "failed") out.push(["bad", `O serviço ${u} parou`]);
   if (s.dns_paused_until > now()) out.push(["warn", "O filtro de sites está pausado"]);
-  for (const w of s.warnings || []) out.push(["warn", w]);
+  // The server repeats in its own words what the lines above already say.
+  for (const w of s.warnings || []) if (!/^(O link .+ está fora do ar|O serviço .+ falhou|O outro firewall não responde|A configuração dos dois firewalls está diferente)$/.test(w)) out.push(["warn", w]);
   return out;
 }
 const title = () => h("h1.sr", "Painel");   // until the verdict takes its place
@@ -39,7 +40,7 @@ export default function (root, ctx) {
     const s = S.status;
     if (!s) { if (S.statusError) { mount(top, title(), failed(S.statusError)); mount(links, failed(S.statusError)); mount(health, failed(S.statusError)); } return; }
     const bad = problems(s), worst = bad.some((p) => p[0] === "bad") ? "bad" : bad.length ? "warn" : "good";
-    const role = { master: "Principal", backup: "Reserva", standalone: "Sozinho", fault: "Em falha" }[s.ha_role] || "–", d = s.dns;
+    const role = { master: "Principal", backup: "Reserva", standalone: "Firewall único", fault: "Em falha" }[s.ha_role] || "–", d = s.dns;
     mount(top, h("div.verdict", worst === "good" ? laurel() : helm(worst), h("div", h("h1", worst === "good" ? "Tudo em ordem" : bad.length === 1 ? bad[0][1] : `${bad.length} pontos pedem atenção`),
       bad.length > 1 ? h("ul", bad.map((p) => h("li", p[1]))) : h("p.muted", worst === "good" ? "Links, filtro de sites e serviços funcionando." : "O restante está funcionando.")),
       h("div.row", tag(`${s.name}: ${role.toLowerCase()}`, s.ha_role === "fault" ? "bad" : "info", "shield"), S.live ? tag("Ao vivo", "good", "play") : tag("Reconectando", "warn"))),

@@ -14,11 +14,13 @@ const NAV = [
   ["Acompanhamento", [["registros", "Registros", "list", "logs"], ["metricas", "Métricas", "chart", "metrics"], ["sistema", "Sistema", "gear", "system"]]],
 ];
 const PAGES = Object.fromEntries(NAV.flatMap(([, items]) => items.map(([id, label, , file]) => [id, { label, file }])));
+// Every screen is loaded on entry: the browser remembers a module that failed to load, and "try again" could not open it.
+const FILES = [...new Set(Object.values(PAGES).map((p) => p.file))], MODS = Object.fromEntries(await Promise.all(FILES.map(async (f) => [f, await import(`./pages/${f}.js`)])));
 const root = document.getElementById("app");
 let page = null, main, bar, session = null;
 
 const brand = () => h("a.brand", { href: "#/painel" }, helm(), "ARGOS");
-const roleTag = { master: ["Principal", "info"], backup: ["Reserva", ""], standalone: ["Sozinho", ""], fault: ["Com falha", "bad"] };
+const roleTag = { master: ["Principal", "info"], backup: ["Reserva", ""], standalone: ["Firewall único", ""], fault: ["Com falha", "bad"] };
 
 function themeButton() {
   const order = ["auto", "light", "dark"], label = { auto: "Tema: igual ao sistema", light: "Tema: claro", dark: "Tema: escuro" }, ic = { auto: "auto", light: "sun", dark: "moon" };
@@ -84,7 +86,7 @@ function drawPending() {
 }
 
 // ---------- routing ----------
-async function route() {
+function route() {
   const [id, ...params] = location.hash.replace(/^#\/?/, "").split("/").map(decodeURIComponent);
   if (!PAGES[id]) return location.replace("#/painel");
   const same = page?.id === id;
@@ -94,7 +96,6 @@ async function route() {
   document.title = `${PAGES[id].label} · ARGOS`;
   const side = h("aside.side", sideContent(id, signal));
   root.querySelector(".shell > .side").replaceWith(side);
-  mount(main, skeleton(7));
   if (!same) scrollTo(0, 0);
   const ctx = {
     params, signal,
@@ -102,10 +103,8 @@ async function route() {
     every(ms, fn) { const t = setInterval(() => document.hidden || fn(), ms); signal.addEventListener("abort", () => clearInterval(t)); },
   };
   try {
-    const mod = await import(`./pages/${PAGES[id].file}.js`);
-    if (signal.aborted) return;
     const box = h("div"); main.replaceChildren(box);
-    mod.default(box, ctx);
+    MODS[PAGES[id].file].default(box, ctx);
     box.querySelector(".tabs [aria-current]")?.scrollIntoView({ block: "nearest", inline: "center" });
     if (!same && drawer) main.focus({ preventScroll: true });
   } catch (e) { console.error(e); if (!signal.aborted) mount(main, failed(new Error("Esta tela não abriu. Atualize a página e tente de novo."), route)); }
@@ -120,7 +119,7 @@ function openDrawer() {
 
 // ---------- live data ----------
 function live(signal) {
-  let es, retry;
+  let es, retry, rest;
   const open = () => {
     es = new EventSource("/api/stream");
     es.addEventListener("open", () => { S.live = true; emit("live"); });
@@ -128,9 +127,15 @@ function live(signal) {
     for (const k of ["event", "dns", "fw"]) es.addEventListener(k, (e) => emit("log:" + k, JSON.parse(e.data)));
     es.addEventListener("error", () => { S.live = false; emit("live"); if (es.readyState === 2) { clearTimeout(retry); retry = setTimeout(open, 5000); } });
   };
-  const poll = async () => { if (S.live) return; try { setStatus(await api("status")); } catch (e) { S.statusError = e; emit("status", null); } };
+  const poll = async () => { if (S.live || document.hidden) return; try { setStatus(await api("status")); } catch (e) { S.statusError = e; emit("status", null); } };
   open(); poll(); const t = setInterval(poll, 5000);
-  signal.addEventListener("abort", () => { es.close(); clearTimeout(retry); clearInterval(t); S.live = false; });
+  // The browser allows six connections to one address, and each open tab holds one: a forgotten tab gives its own back.
+  const stop = () => { es.close(); clearTimeout(retry); S.live = false; };
+  document.addEventListener("visibilitychange", () => {
+    clearTimeout(rest);
+    if (document.hidden) rest = setTimeout(stop, 60000); else if (es.readyState === 2) { clearTimeout(retry); open(); poll(); }
+  }, { signal });
+  signal.addEventListener("abort", () => { stop(); clearTimeout(rest); clearInterval(t); });
 }
 
 async function openPanel() {
