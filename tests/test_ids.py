@@ -264,6 +264,19 @@ def test_a_frozen_one_is_killed_and_a_slow_one_is_not(lab):
     assert ("systemctl", "kill", "--signal=KILL", ids.UNIT) in lab.calls
 
 
+def test_changing_the_source_is_not_a_fall(lab):
+    m = lab.module
+    m.apply(config(), "a", [])
+    m._pass()
+    lab.queues(0, 0, 0, 0)
+    m._pass()
+    new = config(rule_urls=["https://other.example.org/x"])
+    m.apply(new, "a", [])                                         # stopped until the new rules arrive
+    assert not lab.active and m.state == "waiting"
+    lab.queues()
+    assert m._pass() == [] and lab.active and m.state == "starting"
+
+
 def test_never_started(lab):
     m = lab.module
     m.apply(config(), "a", [])

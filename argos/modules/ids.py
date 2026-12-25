@@ -435,6 +435,7 @@ class IdsModule:
             if r.returncode:
                 raise RuntimeError(f"nftables não carregou as regras da detecção de invasões: {r.stderr.strip()[:300]}")
         if not self.rules:                           # nothing downloaded yet: the queue is bypassed meanwhile
+            self.state = "waiting"                   # stopped on purpose, so the next start is not a fall
             if unit_active():
                 systemctl("stop")
             return
