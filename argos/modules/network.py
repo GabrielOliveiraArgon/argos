@@ -4,6 +4,7 @@ systemd-networkd and pppd do the work, so the links come up at boot without the 
 Interfaces in mode "unmanaged" stay with Debian.
 """
 import asyncio
+import hashlib
 import ipaddress
 import json
 import re
@@ -113,6 +114,21 @@ def ra_packet(networks, dns, lifetime):
     return out
 
 
+def neighbour_packet(address, mac):
+    """Neighbour Advertisement: `address` is at `mac` from now on (router, override)."""
+    return struct.pack("!BBHI", 136, 0, 0, 0xa0000000) + address.packed + b"\2\1" + bytes.fromhex(mac.replace(":", ""))
+
+
+def router_addresses(cfg):
+    """device -> the address both firewalls of a pair use as router, one at a time. With each announcing its own,
+    clients keep using a firewall that lost power until they notice by themselves, which takes up to a minute."""
+    if not cfg.ha.enabled:
+        return {}
+    return {i.device: ipaddress.IPv6Address(b"\xfe\x80" + bytes(6) + hashlib.sha256(
+                f"argos-router:{cfg.ha.secret}:{i.id}".encode()).digest()[:8])
+            for i in managed(cfg) if i.ipv6_ra or i.ipv6_from}
+
+
 def announced(cfg, node):
     """device -> (networks, dns) for the interfaces that announce IPv6. Clients only use /64 networks."""
     out = {}
@@ -133,11 +149,20 @@ class Announcer:
     def __init__(self):
         self.socks = {}
         self.sent = {}
+        self.source = {}                             # device -> address shared by the pair
+        self.dropped = set()                         # devices where we made sure not to hold it
 
-    def step(self, wanted, now):
+    def step(self, wanted, now, shared={}, standby=False, inside={}):
+        """shared: router_addresses(). standby: the other firewall is, or will be, the router.
+        inside: device -> our other addresses there that also changed firewall."""
         for dev in set(self.socks) - set(wanted):    # role lost or setting removed: stop being a router
-            self._send(dev, ([], None), 0)
+            if not (standby and dev in self.source):         # the other one goes on with the same address
+                self._send(dev, ([], None), 0)
             self.socks.pop(dev).close()
+        for dev in (set(shared) if standby else set(self.source) - set(wanted)) - self.dropped:
+            cmd("ip", "-6", "addr", "del", f"{shared.get(dev) or self.source[dev]}/64", "dev", dev, check=False)
+            self.source.pop(dev, None)
+            self.dropped.add(dev)
         for dev, what in wanted.items():
             try:
                 asked = self._solicited(dev)
@@ -151,7 +176,13 @@ class Announcer:
             count = count if known == key else 0
             every = self.FIRST_EVERY_S if count < self.FIRST else self.EVERY_S
             if known != key or now - last >= every or (asked and now - last >= 3):
+                if dev in shared:                    # every time, in case something took it away
+                    cmd("ip", "-6", "addr", "replace", f"{shared[dev]}/64", "dev", dev, "nodad", check=False)
+                    self.source[dev] = shared[dev]
+                    self.dropped.discard(dev)
                 self._send(dev, what, self.LIFETIME_S if any(p for _, p, _ in networks) else 0)
+                if dev in shared:
+                    self._move(dev, [shared[dev], *inside.get(dev, [])])
                 self.sent[dev] = (key, now, count + 1)
 
     def _solicited(self, dev):
@@ -178,11 +209,27 @@ class Announcer:
         except BlockingIOError:
             return asked
 
-    def _send(self, dev, what, lifetime):
+    def _packet(self, dev, data, source):
         try:
-            self.socks[dev].sendto(ra_packet(*what, lifetime), ("ff02::1", 0))
+            if source:
+                info = source.packed + struct.pack("@I", socket.if_nametoindex(dev))
+                self.socks[dev].sendmsg([data], [(socket.IPPROTO_IPV6, socket.IPV6_PKTINFO, info)], 0, ("ff02::1", 0))
+            else:
+                self.socks[dev].sendto(data, ("ff02::1", 0))
         except OSError:                              # no carrier or no link-local address yet: next round
             pass
+
+    def _send(self, dev, what, lifetime):
+        self._packet(dev, ra_packet(*what, lifetime), self.source.get(dev))
+
+    def _move(self, dev, addresses):
+        """Clients still have the other firewall's MAC for these addresses."""
+        try:
+            mac = (SYS / dev / "address").read_text().strip()
+        except OSError:
+            return
+        for a in addresses:
+            self._packet(dev, neighbour_packet(a, mac), a)
 
     def close(self):
         for s in self.socks.values():                # a daemon restart is not a reason to drop the router
@@ -491,14 +538,17 @@ class Network:
                 now = time.monotonic()
                 try:
                     cfg = self.cfg = self.cfg or ctx.get_config()
-                    serving = ctx.state.get("ha_role", "standalone" if not cfg.ha.enabled else "") in ("standalone", "master")
+                    role = ctx.state.get("ha_role", "standalone" if not cfg.ha.enabled else "")
+                    serving = role in ("standalone", "master")
                     if self.auto.step(cfg, serving, now):
                         await asyncio.to_thread(self.auto.sync, cfg, self._fixed(cfg, ctx.node))
                     wanted = announced(cfg, ctx.node)
+                    inside = {}
                     for dev, networks in self.auto.announced(cfg).items():
+                        inside[dev] = [n[1] for n, preferred, _ in networks if preferred]
                         fixed, dns = wanted.get(dev, ([], None))
                         wanted[dev] = (fixed + networks, dns)
-                    announcer.step(wanted if serving else {}, now)
+                    announcer.step(wanted if serving else {}, now, router_addresses(cfg), bool(role) and not serving, inside)
                     if now >= repair_at:
                         repair_at = now + 5
                         await asyncio.to_thread(self._routes, cfg, False)

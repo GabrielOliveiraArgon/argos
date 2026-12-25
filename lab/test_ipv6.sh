@@ -119,7 +119,9 @@ g=$(gap /root/g2); w=$(seen); under "$g" 8 && [[ "$w" == ${P2%::}:* ]]; check "p
 on fw1 "! ip -6 addr show dev lan0 | grep -q '${P2}1/64' && ! ip -6 route show type unreachable | grep -q $P2"; check "node that left holds nothing" $?
 n=$(on isp 'journalctl -u p0 -o cat | grep pd=True | grep -o "client=[0-9a-f]*" | sort -u | wc -l'); f=$(on isp 'journalctl -u p0 -o cat | grep pd=True | grep -o "from=[0-9a-f:]*" | sort -u | wc -l'); [ "$n $f" = "1 2" ]; check "provider saw one client identity from two nodes ($n, $f)" $?
 share fw2 fw1; watch /root/g3; lab kill "$LAB" fw2; on fw1 'echo master > /run/role'; sleep 25
-g=$(gap /root/g3); w=$(seen); under "$g" 20 && [[ "$w" == ${P2%::}:* ]]; check "power loss of the active node, outage ${g}s (limit 20) ($w)" $?
+g=$(gap /root/g3); w=$(seen); under "$g" 8 && [[ "$w" == ${P2%::}:* ]]; r=$?; check "power loss of the active node, outage ${g}s (limit 8) ($w)" $r
+[ $r = 0 ] || { on client 'ip -6 route; ip -6 neigh show dev lan0' | sed 's/^/  client: /'; on fw1 'ip -6 addr show dev lan0; ip -6 route; cat /run/events.log' | sed 's/^/  fw1: /'; }
+n=$(on client 'ip -6 route show default | grep "dev lan0" | grep -o "via [0-9a-f:]*" | sort -u | wc -l'); [ "$n" = 1 ]; check "clients know a single router, the same on both firewalls ($n)" $?
 
 echo "== PPPoE"
 lab push "$LAB" fw1 packaging/units/ /root/units/; on fw1 'cp /root/units/argos-pppoe@.service /etc/systemd/system/; systemctl daemon-reload'

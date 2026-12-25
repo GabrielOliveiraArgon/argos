@@ -415,3 +415,48 @@ def test_warns_about_ports_the_switch_left_out(tmp_path, monkeypatch):
     assert len(n._outside_bond(cfg)) == 2    # nobody on the other side talks LACP
     put("eth8/bonding_slave/mii_status", "down")
     assert len(n._outside_bond(cfg)) == 1    # no cable is another problem
+
+
+def test_pair_shares_the_router_address(monkeypatch):
+    lan = {**config().dict()["interfaces"][0], "ipv6_ra": True}
+    ifs = [lan, *config().dict()["interfaces"][1:], {"id": "s", "device": "eth3", "role": "sync", "mode": "static",
+                                                     "addresses": {"a": ["172.31.0.1/30"], "b": ["172.31.0.2/30"]}}]
+    assert network.router_addresses(config(interfaces=ifs)) == {}        # a single firewall uses its own
+    pair = config(interfaces=ifs, ha={"enabled": True, "secret": "s" * 40, "sync_interface": "s", "nodes": {
+        "a": {"name": "fw1", "sync_address": "172.31.0.1"}, "b": {"name": "fw2", "sync_address": "172.31.0.2"}}})
+    shared = network.router_addresses(pair)
+    address = shared["eth2"]
+    assert list(shared) == ["eth2"] and address.is_link_local
+
+    log = []
+    monkeypatch.setattr(network, "cmd", lambda *a, check=True: log.append(a[3]) or "")
+    a = network.Announcer()
+
+    def solicited(dev):
+        if dev not in a.socks:               # like the real one: a new socket announces at once
+            a.socks[dev] = SimpleNamespace(close=lambda: None)
+            a.sent.pop(dev, None)
+        return False
+    monkeypatch.setattr(a, "_solicited", solicited)
+    monkeypatch.setattr(a, "_packet", lambda dev, data, source: log.append((data[0], int.from_bytes(data[6:8], "big"), source)))
+    monkeypatch.setattr(a, "_move", lambda dev, addresses: log.append(addresses))
+    wanted, inside = {"eth2": ([(network.ipaddress.ip_network("2001:db8:1::/64"), 1, 1)], None)}, ["x"]
+    a.step({}, 100, shared, True)
+    a.step({}, 101, shared, True)
+    assert log == ["del"]                    # a leftover from before the daemon started, looked at once
+    log.clear()
+    a.step(wanted, 102, shared, False, {"eth2": inside})
+    assert log == ["replace", (134, 1800, address), [address, "x"]]
+    log.clear()
+    a.step({}, 103, shared, True)            # the other one takes over: withdrawing the router would undo its announcement
+    assert log == ["del"]
+    a.step(wanted, 104, shared)
+    log.clear()
+    a.step({}, 105, {}, False)               # announcements switched off
+    assert log == [(134, 0, address), "del"]
+
+
+def test_neighbour_packet():
+    a = network.ipaddress.IPv6Address("fe80::1")
+    p = network.neighbour_packet(a, "02:00:00:00:00:0a")
+    assert len(p) == 32 and p[0] == 136 and p[4] == 0xa0 and p[8:24] == a.packed and p[24:] == bytes([2, 1, 2, 0, 0, 0, 0, 10])
