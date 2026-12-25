@@ -47,5 +47,4 @@ export const V = {
   port: each(isPort, "não é uma porta nem uma faixa (ex.: 443 ou 5000-5100)."),
   domain: each((v) => isDomain(domainOf(v)), "não é um domínio válido."),
   mac: each((v) => /^([0-9a-f]{2}:){5}[0-9a-f]{2}$/i.test(v), "não é um endereço MAC (ex.: 3c:52:82:10:aa:01)."),
-  password: (v) => (v && v.length < 10 ? "Use pelo menos 10 caracteres." : null),
 };

@@ -3,17 +3,28 @@ export class ApiError extends Error {
 }
 const FALLBACK = { 403: "Seu usuário não tem permissão para isso.", 404: "Não encontrado.", 409: "A configuração mudou em outro lugar.", 429: "Muitas tentativas. Espere um pouco e tente de novo." };
 
-export async function api(path, body, { method, headers } = {}) {
-  const write = body !== undefined || method === "POST";
-  let r;
+const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+/** A read that gets no answer is repeated by itself. A write never is, unless `again` says it changes nothing: the first one may have arrived. */
+export async function api(path, body, { method, headers, again } = {}) {
+  const write = body !== undefined || method === "POST", repeat = again || (!write && !method);
+  for (const pause of [600, 2000]) {
+    try { return await once(path, body, { method, headers, write, repeat }); } catch (e) { if (!repeat || e.code !== "offline" || e.slow) throw e; }
+    await wait(pause);
+  }
+  return once(path, body, { method, headers, write, repeat });
+}
+async function once(path, body, { method, headers, write, repeat }) {
+  let r, data;
   try {
     r = await fetch("/api/" + path, {
       method: method || (write ? "POST" : "GET"), credentials: "same-origin", cache: "no-store",
       headers: { ...(write ? { "Content-Type": "application/json", "X-Argos": "1" } : {}), ...headers },
-      body: write ? JSON.stringify(body ?? {}) : undefined,
+      body: write ? JSON.stringify(body ?? {}) : undefined, signal: repeat ? AbortSignal.timeout(30000) : undefined,
     });
-  } catch { throw new ApiError("O ARGOS não respondeu. Verifique se este computador ainda alcança o firewall.", { code: "offline" }); }
-  const data = await r.json().catch(() => null);
+    data = await r.json().catch((e) => { if (r.ok && repeat) throw e; return null; });
+  } catch (e) {
+    throw Object.assign(new ApiError(repeat ? "O ARGOS não respondeu. Verifique se este computador ainda alcança o firewall." : "O ARGOS não respondeu, e não dá para saber se o pedido chegou. Confira a situação antes de repetir.", { code: "offline" }), { slow: e.name === "TimeoutError" });
+  }
   if (r.ok) return data;
   const e = data?.error || {};
   const err = new ApiError(e.message || FALLBACK[r.status] || `O ARGOS respondeu com o erro ${r.status}.`, { status: r.status, code: e.code, errors: e.errors || data?.errors || [] });

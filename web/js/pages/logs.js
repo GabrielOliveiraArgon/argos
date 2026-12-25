@@ -4,6 +4,7 @@ import { api, qs, download } from "../api.js";
 import { S, on, canEdit, seesClients, ifName, newId } from "../state.js";
 import { tryEdit } from "../crud.js";
 import { dateTime, stamp, time, isIp } from "../format.js";
+import { PROTO } from "../ports.js";
 import { dnsReason } from "./dns.js";
 import { ACTION, ruleName } from "./rules.js";
 
@@ -47,12 +48,12 @@ function detail(kind, r) {
       r.rule === "default" && h("p.muted", "Nenhuma regra permitia esta conexão, então ela foi bloqueada.")], foot);
   } else d = dialog("box", "Acontecimento", [h("p", r.message), kv([["Nível", (LV[r.level] || [r.level])[0]], ["Parte", r.source], ["Horário", dateTime(r.ts)]])], foot);
 }
-const allowFw = (r) => { const tcp = ["tcp", "udp"].includes(r.proto) && r.dport, input = !r.iface_out, wan = S.base.interfaces.find((i) => i.id === r.iface_in)?.role === "wan"; sheet("Permitir esta conexão", [{ k: "description", label: "Descrição", req: true, len: 200 }], { description: `Permitir ${r.src} até ${r.dst}${r.dport ? ":" + r.dport : ""}` }, (v) => tryEdit((c) => c.firewall.rules.unshift({ id: newId("r"), enabled: true, description: v.description, action: "allow", direction: input ? "input" : "forward", interfaces: S.base.interfaces.some((i) => i.id === r.iface_in) ? [r.iface_in] : [], protocol: tcp ? r.proto : r.proto === "icmp" ? "icmp" : "any", source: { addresses: [r.src] }, destination: { addresses: [r.dst], ports: tcp ? [String(r.dport)] : [] } })),
+const allowFw = (r) => { const tcp = ["tcp", "udp"].includes(r.proto) && r.dport, input = !r.iface_out, wan = S.base.interfaces.find((i) => i.id === r.iface_in)?.role === "wan"; sheet("Permitir esta conexão", [{ k: "description", label: "Descrição", req: true, len: 200 }], { description: `Permitir ${r.src} até ${r.dst}${r.dport ? ":" + r.dport : ""}` }, (v) => tryEdit((c) => c.firewall.rules.unshift({ id: newId("r"), enabled: true, description: v.description, action: "allow", direction: input ? "input" : "forward", interfaces: S.base.interfaces.some((i) => i.id === r.iface_in) ? [r.iface_in] : [], protocol: PROTO[r.proto] || /^\d+$/.test(r.proto) ? r.proto : "any", source: { addresses: [r.src] }, destination: { addresses: [r.dst], ports: tcp ? [String(r.dport)] : [] } })),
   { label: "Criar regra", intro: wan ? note("warn", "Esta conexão veio da internet. Permita somente se você conhece a origem.") : note("", `Vale só de ${r.src} para ${r.dst}${tcp ? `, porta ${r.dport}` : ""}.`) }); };
 
 export default function (root, ctx) {
   const kind = { dns: "dns", eventos: "events" }[ctx.params[0]] || "fw", K = KINDS[kind], f = { q: ctx.params[1] || "", status: "" };
-  let refused = "", rows = [], live = true, held = 0, more = true, gen = 0, wait;
+  let refused = "", rows = [], live = true, held = 0, more = true, gen = 0, ready = false, wait;
   const box = h("div"), foot = h("div.row", { style: { justifyContent: "center", padding: "12px" } }), liveBox = h("div.row");
   const people = kind !== "dns" || seesClients();
   const filter = () => { const ip = kind === "dns" && people && isIp(f.q); return { q: ip ? "" : f.q, client: ip ? f.q : "", status: f.status }; };
@@ -67,11 +68,11 @@ export default function (root, ctx) {
     mount(foot, rows.length > 0 && more && btn("Carregar mais antigos", (e) => busy(e.currentTarget, async () => { const r = await query(rows.at(-1).id); more = r.length === PAGE; rows = rows.concat(r); live = false; paint(); }), { k: "more" }));
     mount(liveBox, btn(live ? "Pausar" : held ? `Retomar (${held} novos)` : "Retomar", () => { live = !live; if (live) reload(); else paint(); }, { ic: live ? "pause" : "play", k: "live" }), !S.live ? tag("Sem atualização ao vivo", "warn") : live ? tag("Ao vivo", "good", "play") : tag("Pausado", "", "pause"));
   };
-  async function reload() { const g = ++gen; held = 0; foot.replaceChildren(); refused = ""; await load(box, () => query().catch((e) => { if (e.status !== 422) throw e; if (g === gen) refused = e.message; return []; }), (r) => { if (g !== gen) return ""; rows = r; more = r.length === PAGE; queueMicrotask(paint); return ""; }, ctx.signal); }
+  async function reload() { const g = ++gen; held = 0; ready = false; foot.replaceChildren(); refused = ""; await load(box, () => query().catch((e) => { if (e.status !== 422) throw e; if (g === gen) refused = e.message; return []; }), (r) => { if (g !== gen) return ""; rows = r; ready = true; more = r.length === PAGE; queueMicrotask(paint); return ""; }, ctx.signal); }
   mount(root, head("Registros", "O que o firewall e o filtro de sites fizeram, e por quê.", btn("Exportar CSV", exportCsv, { ic: "save", k: "csv" }), liveBox), tabs([["#/registros", "Firewall"], ["#/registros/dns", "Sites consultados"], ["#/registros/eventos", "Acontecimentos"]], { fw: "#/registros", dns: "#/registros/dns", events: "#/registros/eventos" }[kind], "Tipo de registro"),
     h("div.stack", h("div.row", search(f.q, (v) => { f.q = v.trim(); clearTimeout(wait); wait = setTimeout(reload, 300); }, people ? K.ph : "Buscar site"), seg(K.states, "", (v) => { f.status = v; reload(); }, "Resultado")), h("section.panel", box, foot)));
-  reload(); on("live", () => rows.length && paint(), ctx.signal);
+  reload(); on("live", () => { if (S.live && live) reload(); else if (rows.length) paint(); }, ctx.signal);   // back in contact: fetch what was missed
   // Batched: a busy firewall sends many lines a second.
   let buffer = []; on("log:" + K.stream, (r) => { if (refused || !K.match(r, f)) return; if (live) buffer.push(r); else held++; }, ctx.signal);
-  ctx.every(1000, () => { if (!buffer.length || !live) { if (!live && held) paint(); return; } const seen = new Set(rows.map((r) => r.id)); rows = [...buffer.reverse().filter((r) => r.id == null || !seen.has(r.id)), ...rows].slice(0, MAX); buffer = []; paint(); });
+  ctx.every(1000, () => { if (!buffer.length || !live || !ready) { if (!live && held) paint(); return; } const seen = new Set(rows.map((r) => r.id)); rows = [...buffer.reverse().filter((r) => r.id == null || !seen.has(r.id)), ...rows].slice(0, MAX); buffer = []; paint(); });
 }

@@ -4,11 +4,10 @@ import { h, mount, head, btn, iconBtn, table, tag, tabs, search, toggle, sheet, 
 import { api } from "../api.js";
 import { S, edit, canEdit, newId, saveItem, dropItem, ifName, ifOpts, gwName } from "../state.js";
 import { V, bytes, compact } from "../format.js";
+import { SERVICES, asksPorts, protoName, serviceOf, serviceOpts, serviceFields, serviceValue, withService } from "../ports.js";
 
 export const ACTION = { allow: ["Permitir", "good", "check"], drop: ["Bloquear", "bad", "block"], reject: ["Recusar", "warn", "reject"] };
-const PROTO = { any: "Qualquer", tcp: "TCP", udp: "UDP", tcp_udp: "TCP e UDP", icmp: "Ping (ICMP)" };
 const DAYS = ["seg", "ter", "qua", "qui", "sex", "sáb", "dom"];
-const hasPorts = (p) => ["tcp", "udp", "tcp_udp"].includes(p);
 export const aliasName = (id) => { const a = S.draft.firewall.aliases.find((x) => x.id === id); return a?.description || id; };
 const place = (e, ifs, any) => {
   const what = [...e.address_aliases.map(aliasName), ...e.addresses];
@@ -16,22 +15,22 @@ const place = (e, ifs, any) => {
   const where = ifs.map((i) => ifName(i)).join(", ");
   return [text || where || any, text && where && h("span.sub", where)];
 };
-const ports = (r) => { const p = [...r.destination.port_aliases.map(aliasName), ...r.destination.ports], s = [...r.source.port_aliases.map(aliasName), ...r.source.ports]; return [r.protocol === "any" ? "Qualquer" : `${PROTO[r.protocol]}${p.length ? " " + p.join(", ") : ""}`, s.length > 0 && h("span.sub", `saindo da porta ${s.join(", ")}`)]; };
+const ports = (r) => { const p = [...r.destination.port_aliases.map(aliasName), ...r.destination.ports], s = [...r.source.port_aliases.map(aliasName), ...r.source.ports], known = serviceOf(r), raw = `${protoName(r.protocol)}${p.length ? " " + p.join(", ") : ""}`; return [known?.ports ? known.name : raw, known?.ports && h("span.sub", raw), s.length > 0 && h("span.sub", `saindo da porta ${s.join(", ")}`)]; };
 const lasting = () => ({ k: "lasting", type: "note", label: h("p.muted", "Vale para conexões novas; as já abertas continuam até terminar.") });
-export const ruleName = (r) => r.description || `${ACTION[r.action][0]} ${PROTO[r.protocol]}`;
+export const ruleName = (r) => r.description || `${ACTION[r.action][0]} ${serviceOf(r)?.name || protoName(r.protocol)}`;
 
 function ruleForm(rule, dir) {
   const fresh = !rule, v = structuredClone(rule || { action: "allow", direction: dir, protocol: "any", family: "any", interfaces: dir === "input" ? [] : ["lan"].filter((i) => S.draft.interfaces.some((x) => x.id === i)), out_interfaces: [], source: {}, destination: {}, gateway: null, log: false });
-  v.sched = !!v.schedule; v.schedule ??= { days: [0, 1, 2, 3, 4], start: "08:00", end: "18:00" };
+  Object.assign(v, serviceValue(v)); v.sched = !!v.schedule; v.schedule ??= { days: [0, 1, 2, 3, 4], start: "08:00", end: "18:00" };
   const al = (kind) => S.draft.firewall.aliases.filter((a) => (a.kind === "port") === (kind === "port")).map((a) => [a.id, a.description || a.id]);
-  const fwd = dir !== "input", hp = (x) => hasPorts(x.protocol);
+  const fwd = dir !== "input", hp = asksPorts;
   sheet(fresh ? "Nova regra" : "Editar regra", [
     { k: "description", label: "Descrição", ph: "Ex.: Impressoras sem internet", len: 200 },
     { k: "action", label: "Ação", type: "seg", opts: [["allow", "Permitir"], ["drop", "Bloquear"], ["reject", "Recusar"]], help: "Bloquear descarta em silêncio. Recusar avisa quem tentou, e o programa desiste na hora." },
     { ...lasting(), if: (o) => o.action !== "allow" },
     { k: "interfaces", label: "Entra por", type: "checks", opts: ifOpts(), help: "Nenhuma marcada vale para todas." },
     ...(fwd ? [{ k: "out_interfaces", label: "Sai por", type: "checks", opts: ifOpts(), help: "Nenhuma marcada vale para todas." }] : []),
-    { k: "protocol", label: "Protocolo", type: "select", opts: Object.entries(PROTO) },
+    ...serviceFields(),
     { k: "destination.ports", label: "Portas de destino", type: "list", rows: 2, ph: "443\n5000-5100", check: V.port, if: hp, off: [], help: "Uma por linha ou separadas por vírgula. Vazio vale para todas." },
     ...(al("port").length ? [{ k: "destination.port_aliases", label: "Grupos de portas de destino", type: "checks", opts: al("port"), if: hp, off: [] }] : []),
     { k: "source.addresses", label: "Origem", type: "list", rows: 2, ph: "192.168.0.50", check: V.net, help: "IPs ou redes. Vazio vale para qualquer origem." },
@@ -50,7 +49,7 @@ function ruleForm(rule, dir) {
     { k: "max_conn_per_source", label: "Máximo de conexões por origem", type: "number", min: 1, max: 1000000, more: true, ph: "sem limite" },
     { k: "log", label: "Registrar no histórico", type: "switch", more: true, help: "Cada conexão que cair nesta regra aparece em Registros." },
   ], v, (x) => edit((c) => {
-    const { sched, ...r } = x; if (!sched) r.schedule = null;
+    const { sched, service, number, ...r } = withService(x); if (!sched) r.schedule = null;
     const item = { ...(rule || { id: newId("r"), enabled: true, direction: dir }), ...r, source: { ...rule?.source, ...r.source }, destination: { ...rule?.destination, ...r.destination } };
     // A new rule goes first: first match wins, so at the end it would sit behind "allow everything".
     fresh ? c.firewall.rules.unshift(item) : saveItem(c.firewall.rules, item);
@@ -59,17 +58,19 @@ function ruleForm(rule, dir) {
 async function remove(r) { if (await ask("Remover regra", `A regra “${ruleName(r)}” será removida quando você aplicar as alterações.`, "Remover")) edit((c) => dropItem(c.firewall.rules, r.id)).catch((e) => toast(e.message, "bad")); }
 
 /** F01: block a port in one small form. */
+const own = (v) => v.service === "custom";
 export function blockPort() {
   const lan = S.draft.interfaces.filter((i) => ["lan", "opt"].includes(i.role)).map((i) => i.id), wan = S.draft.interfaces.filter((i) => i.role === "wan").map((i) => i.id);
   sheet("Bloquear porta", [
-    { k: "ports", label: "Portas", type: "list", rows: 2, req: true, check: V.port, ph: "3389", help: "Uma porta, várias ou uma faixa como 5000-5100." },
-    { k: "protocol", label: "Protocolo", type: "seg", opts: [["tcp_udp", "TCP e UDP"], ["tcp", "Só TCP"], ["udp", "Só UDP"]] },
+    { k: "service", label: "Serviço", type: "select", opts: [["custom", "Informar a porta"], ...serviceOpts()] },
+    { k: "ports", label: "Portas", type: "list", rows: 2, req: true, check: V.port, ph: "3389", if: own, help: "Uma porta, várias ou uma faixa como 5000-5100." },
+    { k: "protocol", label: "Protocolo", type: "seg", opts: [["tcp_udp", "TCP e UDP"], ["tcp", "Só TCP"], ["udp", "Só UDP"]], if: own },
     { k: "to", label: "Impedir o acesso", type: "seg", opts: [["wan", "à internet"], ["any", "a qualquer destino"]] },
     { k: "who", label: "Para quem", type: "seg", opts: [["all", "Toda a rede"], ["some", "Só alguns IPs"]] },
     { k: "addresses", label: "IPs ou redes", type: "list", rows: 2, req: true, check: V.net, ph: "192.168.0.50", if: (v) => v.who === "some", off: [] },
     { k: "log", label: "Registrar as tentativas", type: "switch" }, lasting(),
-  ], { protocol: "tcp_udp", to: "wan", who: "all", log: true }, (v) => edit((c) => c.firewall.rules.unshift({
-    id: newId("r"), enabled: true, description: `Porta ${v.ports.join(", ")} bloqueada${v.who === "some" ? " para " + v.addresses.slice(0, 2).join(", ") : ""}`.slice(0, 200), action: "drop", direction: "forward", interfaces: lan, out_interfaces: v.to === "wan" ? wan : [], protocol: v.protocol, source: { addresses: v.addresses }, destination: { ports: v.ports }, log: v.log })),
+  ], { service: "custom", protocol: "tcp_udp", to: "wan", who: "all", log: true }, (v) => { const known = SERVICES[v.service]; if (known) Object.assign(v, { protocol: known.protocol, ports: known.ports }); return edit((c) => c.firewall.rules.unshift({
+    id: newId("r"), enabled: true, description: `${known ? known.name + ":" : "Porta"} ${v.ports.join(", ")} bloqueada${v.who === "some" ? " para " + v.addresses.slice(0, 2).join(", ") : ""}`.slice(0, 200), action: "drop", direction: "forward", interfaces: lan, out_interfaces: v.to === "wan" ? wan : [], protocol: v.protocol, source: { addresses: v.addresses }, destination: { ports: v.ports }, log: v.log })); },
   { label: "Bloquear", intro: note("", "Conexões vindas da internet já são bloqueadas por padrão. Aqui você impede que computadores da rede usem a porta.") });
 }
 

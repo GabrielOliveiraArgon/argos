@@ -49,7 +49,7 @@ function userForm(x) {
     ...(x ? [] : [{ k: "username", label: "Usuário", req: true, map: (v) => v.toLowerCase(), check: (v) => (!/^[a-z][a-z0-9._-]{0,31}$/.test(v) ? "Comece com letra e use só letras sem acento, números, ponto, hífen ou _." : S.draft.system.users.some((u) => u.username === v) ? "Este usuário já existe." : null) }]),
     { k: "role", label: "Pode", type: "seg", opts: [["admin", "Alterar tudo"], ["viewer", "Só consultar"]], check: (v) => (x?.role === "admin" && v !== "admin" && admins === 1 ? "Este é o único administrador." : null) },
     { k: "site_reports", label: "Ver o relatório de sites por pessoa", type: "switch", help: "Permissão à parte: nem o administrador tem por padrão. Cada abertura pede um motivo e fica registrada." },
-    { k: "password", label: x ? "Nova senha" : "Senha", type: "password", req: !x, auto: "new-password", check: V.password, help: x ? "Mínimo de 10 caracteres. Vazio mantém a atual." : "Mínimo de 10 caracteres." }, { k: "password2", label: "Repita a senha", type: "password", auto: "new-password", if: (v) => !!v.password, req: true, check: (v, o) => (v === o.password ? null : "As senhas são diferentes.") },
+    { k: "password", label: x ? "Nova senha" : "Senha", type: "password", req: !x, auto: "new-password", help: x ? "Vazio mantém a atual." : null }, { k: "password2", label: "Repita a senha", type: "password", auto: "new-password", if: (v) => !!v.password, req: true, check: (v, o) => (v === o.password ? null : "As senhas são diferentes.") },
     { k: "totp", label: "Pedir código do celular ao entrar", type: "switch", help: "Protege a conta mesmo que a senha vaze." },
     { k: "key", type: "note", if: (v) => v.totp && !had, label: note("", h("p", "No aplicativo de autenticação, adicione uma conta com esta chave:"), h("p.break.tn", h("strong", { style: { userSelect: "all" } }, secret.match(/.{4}/g).join(" "))), h("p", h("a", { href: uri }, "Abrir no aplicativo deste aparelho"))) },
     { k: "totp_code", label: "Código que o aplicativo mostra", req: true, ph: "000000", auto: "one-time-code", if: (v) => v.totp && !had, check: (v) => (/^\d{6}$/.test(v) ? null : "São seis números."), help: "O código muda a cada 30 segundos. Aplique logo depois de salvar." },
@@ -89,10 +89,10 @@ function update(body, ctx) {
 }
 
 // ---------- backup ----------
-const phrase = (k, extra) => ({ k, label: "Senha do arquivo", type: "password", req: true, check: V.password, auto: "off", help: "Mínimo de 10 caracteres.", ...extra });
+const phrase = (k, extra) => ({ k, label: "Senha do arquivo", type: "password", req: true, auto: "off", ...extra });
 function backup(body) {
   if (S.session.role !== "admin") return mount(body, panel(null, empty("Somente administradores", "O backup contém senhas e chaves da rede.")));
-  const out = form([phrase("passphrase", { auto: "new-password", help: "Mínimo de 10 caracteres. Sem ela, ninguém abre o arquivo, nem o suporte." }), phrase("again", { label: "Repita a senha", help: null, auto: "new-password", check: (v, o) => (v === o.passphrase ? null : "As senhas são diferentes.") })], {}), save = h("button.btn.primary", { type: "submit" }, icon("save"), "Baixar backup");
+  const out = form([phrase("passphrase", { auto: "new-password", help: "Sem ela, ninguém abre o arquivo, nem o suporte." }), phrase("again", { label: "Repita a senha", auto: "new-password", check: (v, o) => (v === o.passphrase ? null : "As senhas são diferentes.") })], {}), save = h("button.btn.primary", { type: "submit" }, icon("save"), "Baixar backup");
   out.el.style.display = ""; out.el.classList.add("stack"); out.el.append(h("div", save));
   out.el.addEventListener("submit", async (e) => { e.preventDefault(); const v = out.read(); if (v) await busy(save, async () => {
     await download("backup", { passphrase: v.passphrase }, `argos-${new Date().toISOString().slice(0, 10)}.backup`); out.el.reset(); toast("Backup baixado. Guarde a senha em lugar seguro.");

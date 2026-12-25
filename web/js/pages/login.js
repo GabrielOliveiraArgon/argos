@@ -66,7 +66,7 @@ function wizard(root, done) {
       { k: "token", label: "Código de instalação", req: true },
       { k: "second", label: "Este é", type: "seg", opts: [[false, "o primeiro firewall"], [true, "o segundo, para fazer par"]] },
       { k: "username", label: "Usuário administrador", req: true, auto: "username", if: (v) => !v.second, map: (v) => v.toLowerCase(), check: (v) => (/^[a-z][a-z0-9._-]{0,31}$/.test(v) ? null : "Comece com letra e use só letras sem acento, números, ponto, hífen ou _.") },
-      { k: "password", label: "Senha", type: "password", req: true, auto: "new-password", if: (v) => !v.second, help: "Mínimo de 10 caracteres.", check: V.password },
+      { k: "password", label: "Senha", type: "password", req: true, auto: "new-password", if: (v) => !v.second, },
       { k: "password2", label: "Repita a senha", type: "password", req: true, auto: "new-password", if: (v) => !v.second, check: (v, o) => (v === o.password ? null : "As senhas são diferentes.") }],
       async leave() { devices = await api("system/devices", undefined, { headers: { "X-Argos-Token": a.token } }); devices.forEach((d, i) => { a[["w1_dev", "w2_dev", "lan_dev", "sync_dev"][i]] ??= d.device; }); } },
     { title: "O cartório e a rede interna", text: "Estes dados mudam de um cartório para outro.", skip: () => a.second, fields: () => [
@@ -84,8 +84,8 @@ function wizard(root, done) {
     { title: "Sites", text: "O perfil de cartório já libera governo, Justiça, centrais dos cartórios e certificado digital.", skip: () => a.second, fields: () => [
       { k: "filter", label: "Navegação dos computadores", type: "seg", opts: [["deny", "Bloquear tudo, menos o liberado"], ["allow", "Liberar tudo, menos o bloqueado"]], help: "O primeiro modo é o mais seguro. Dá para liberar outros sites depois, no painel." },
       { k: "exempt", label: "Computadores sem filtro (opcional)", type: "list", rows: 2, check: V.ip4, ph: "192.168.0.10", help: "Por exemplo, o servidor. Um IP por linha." }] },
-    { title: "Dois firewalls", text: "Com dois firewalls, um assume o lugar do outro sem trocar o gateway dos computadores.", skip: () => a.second, fields: () => [
-      { k: "ha", label: "Usar alta disponibilidade", type: "switch" },
+    { title: "Um ou dois firewalls", text: "Com dois, um assume o lugar do outro sem trocar o gateway dos computadores.", skip: () => a.second, fields: () => [
+      { k: "ha", label: "Este cartório terá", type: "seg", opts: [[false, "Só este firewall"], [true, "Dois firewalls"]], help: "Dá para adicionar o segundo depois, no painel." },
       { k: "sync_dev", label: "Porta de sincronização (SYNC)", type: "select", opts: devOpts(), req: true, if: (v) => v.ha, help: "Ligue um cabo direto entre os dois firewalls.", check: (v) => ([a.lan_dev, a.w1_dev, a.wans === 2 && a.w2_dev].includes(v) ? "Esta porta já foi escolhida para outra função." : null) },
       { k: "node_a", label: "IP deste firewall na rede interna", req: true, check: V.cidr, if: (v) => v.ha }, { k: "node_b", label: "IP do segundo firewall na rede interna", req: true, check: V.cidr, if: (v) => v.ha },
       { k: "vip1", label: "IP virtual no link 1 (opcional)", check: V.cidr, nul: true, if: (v) => v.ha && a.w1_mode === "static", help: "IP público que acompanha o firewall ativo." },

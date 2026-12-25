@@ -2,7 +2,7 @@
 import { h, mount, head, table, tag, sheet, empty, panel, kv, btn, note, dialog, ask, busy, toast, helm, icon } from "../ui.js";
 import { api } from "../api.js";
 import { S, on, edit, canEdit, newId, saveItem, ifName, ifOpts, loadConfig } from "../state.js";
-import { actions, addBtn, onOff } from "../crud.js";
+import { actions, addBtn, onOff, tryEdit } from "../crud.js";
 import { V, time } from "../format.js";
 import { settings } from "./dns.js";
 
@@ -29,11 +29,21 @@ const enableForm = () => sheet("Ativar alta disponibilidade", [
 ], { sync_interface: ifOpts(["sync", "opt"])[0]?.[0], a: S.draft.interfaces.find((i) => i.role === "sync")?.addresses.a?.[0]?.split("/")[0] || "172.31.255.1", b: "172.31.255.2" },
 (v) => edit((c) => { const s = [...crypto.getRandomValues(new Uint8Array(24))].map((b) => b.toString(16).padStart(2, "0")).join(""); Object.assign(c.ha, { enabled: true, sync_interface: v.sync_interface, secret: c.ha.secret || s }); c.ha.nodes.a.sync_address = v.a; c.ha.nodes.b.sync_address = v.b; }), { label: "Ativar" });
 
+/** The virtual addresses become this firewall's own, so the computers keep the same gateway. */
+const alone = async () => {
+  if (!(await ask("Usar só este firewall", "Use somente se o segundo firewall não existe ou está desligado. Os IPs virtuais passam a ser fixos deste equipamento, e os computadores continuam com o mesmo gateway. O aviso de par ausente some.", "Usar só este", { danger: false }))) return;
+  const me = S.status?.node || "a";
+  await tryEdit((c) => {
+    for (const v of c.ha.virtual_ips) { const i = c.interfaces.find((x) => x.id === v.interface); if (v.enabled && i) i.addresses[me] = [v.address, ...(i.addresses[me] || []).filter((a) => a !== v.address)]; }
+    c.ha.virtual_ips = []; c.ha.enabled = false;
+  }).catch(() => {});
+};
+
 export default function (root, ctx) {
-  const pair = h("div"), rest = h("div.stack"), acts = h("div.row");
+  const pair = h("div"), lone = h("div"), rest = h("div.stack"), acts = h("div.row");
   mount(root, head("Alta disponibilidade", "Dois firewalls com a mesma configuração. Se um parar, o outro assume os IPs virtuais e as conexões abertas continuam.", acts), h("div.stack", pair, rest));
   const paint = () => {
-    const s = S.status, ha = S.base.ha; if (!ha.enabled) return mount(pair); if (!s) return mount(pair, panel(null, h("p.muted", S.statusError?.message || "Consultando os dois firewalls…")));
+    const s = S.status, ha = S.base.ha; mount(lone, ha.enabled && S.draft.ha.enabled && s?.peer && !s.peer.reachable && canEdit() && note("", h("p", "Este cartório tem um firewall só?"), btn("Usar só este firewall", alone, { kind: "sm", k: "alone" }))); if (!ha.enabled) return mount(pair); if (!s) return mount(pair, panel(null, h("p.muted", S.statusError?.message || "Consultando os dois firewalls…")));
     const me = s.node || "a", other = me === "a" ? "b" : "a", master = s.ha_role === "master" || s.ha_role === "standalone", ok = s.peer?.reachable, sync = ok && s.peer.in_sync;
     const active = ha.virtual_ips.filter((v) => v.enabled);
     const node = (id, on, up, extra) => h("section.node" + (on ? ".master" : ""), { "aria-label": ha.nodes[id].name }, h("div.row.between", h("div.row", helm(!up ? "bad" : on ? "" : "idle"), h("h2", ha.nodes[id].name)), !up ? tag("Sem contato", "bad") : on ? tag("Principal", "good") : tag("Reserva", "info", "clock")),
@@ -48,7 +58,7 @@ export default function (root, ctx) {
   ctx.draw(() => {
     const ha = S.draft.ha; paint();
     if (!ha.enabled) { mount(acts); return mount(rest, panel(null, empty("Este firewall trabalha sozinho", "Com um segundo equipamento, a rede continua no ar mesmo que este desligue. Os dois precisam de uma porta de rede livre, ligada por um cabo direto.", canEdit() && btn("Este será o primeiro do par", enableForm, { kind: "primary" }), canEdit() && btn("Entrar em um par existente", joinForm)))); }
-    mount(rest, S.base.ha.enabled ? null : note("", "A alta disponibilidade começa quando você aplicar as alterações. Depois, volte aqui para adicionar o segundo firewall."),
+    mount(rest, S.base.ha.enabled ? lone : note("", "A alta disponibilidade começa quando você aplicar as alterações. Depois, volte aqui para adicionar o segundo firewall."),
       panel("IPs virtuais", table([{ label: "", cls: "keep", cell: (v) => onOff(v.address, vips, v) }, { label: "Endereço", cell: (v) => h("strong", v.address) }, { label: "Descrição", cell: (v) => v.description || "–" }, { label: "Porta de rede", cell: (v) => ifName(v.interface) }, { label: "Grupo", cell: (v) => v.vrid }, { label: "", cls: "act", cell: (v) => actions(v.address, vips, v, vipForm) }], ha.virtual_ips,
         { rowProps: (v) => ({ class: v.enabled ? null : "off" }), empty: empty("Nenhum IP virtual", "Cadastre pelo menos o IP que os computadores usam como gateway. É ele que muda de firewall.", addBtn("Novo IP virtual", () => vipForm())) }), { flush: true, sub: "Endereços que acompanham o firewall principal.", actions: [addBtn("Novo IP virtual", () => vipForm(), "sm")] }),
       settings("Funcionamento do par", null, [{ k: "preempt", label: "Voltar ao firewall preferido quando ele se recuperar", type: "switch" }, { k: "sync_states", label: "Copiar as conexões abertas", type: "switch", help: "Downloads, chamadas e sistemas não caem na troca." }, { k: "failover_on_wan_loss", label: "Trocar também quando todos os links caírem", type: "switch" },

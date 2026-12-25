@@ -17,9 +17,39 @@ await run("extras", Number(process.argv[2] || 8106), async (p, t) => {
   await t.test("devices: pause works at once and can be undone", async () => {
     await start(); await t.open("aparelhos"); await p.click("Pausar Balcão 1"); await p.click("Pausar agora", "dialog"); await gone(); await p.click("Tirar Balcão 1 da pausa"); await p.see("A internet voltou"); must(!(await p.eval(() => !!document.querySelector(".changebar"))), "it became a draft");
   });
+  const choose = (label, text) => p.eval((l, x) => { const lb = [...document.querySelectorAll("dialog label")].find((e) => e.checkVisibility() && e.textContent.trim() === l), s = document.getElementById(lb.htmlFor); s.value = [...s.options].find((o) => o.text.startsWith(x)).value; s.dispatchEvent(new Event("change", { bubbles: true })); }, label, text);
+  await t.test("rules: a service by name, and any protocol by number", async () => {
+    await start(); await t.open("regras"); await p.click("Nova regra"); await choose("Serviço", "HTTPS"); must(!(await p.eval(() => [...document.querySelectorAll("dialog label")].some((l) => l.checkVisibility() && l.textContent === "Protocolo"))), "protocol asked with a known service"); await p.click("Salvar", "dialog"); await gone(); await p.see("Permitir HTTPS");
+    await p.click("Permitir HTTPS", "main"); must(await p.eval(() => [...document.querySelectorAll("dialog select")].some((s) => s.value === "https")), "the service is not recognised"); await p.click("Cancelar", "dialog"); await gone();
+    await p.click("Nova regra"); await choose("Serviço", "Personalizado"); await p.fill("Portas de destino", "8443"); await p.click("Salvar", "dialog"); await gone(); await p.see("TCP 8443");
+    await p.click("Nova regra"); await choose("Serviço", "Personalizado"); await choose("Protocolo", "Outro"); await p.fill("Número do protocolo", "300"); await p.click("Salvar", "dialog"); await p.see("Use um valor de 0 a 255"); await p.fill("Número do protocolo", "99"); await p.click("Salvar", "dialog"); await gone(); await p.see("Protocolo 99");
+    await p.click("Nova regra"); await choose("Serviço", "Personalizado"); await choose("Protocolo", "Outro"); await p.fill("Número do protocolo", "6"); await p.fill("Portas de destino", "81"); await p.click("Salvar", "dialog"); await gone(); await p.see("TCP 81");
+    await p.click("Bloquear porta"); await choose("Serviço", "AnyDesk"); await p.click("Bloquear", "dialog"); await gone(); await p.see("AnyDesk: 6568, 7070 bloqueada"); await apply();
+    const got = (await t.config()).firewall.rules.slice(0, 5).map((r) => `${r.protocol} ${r.destination.ports.join()}`); must(got.join("|") === "tcp 6568,7070|tcp 81|99 |tcp 8443|tcp_udp 443", got.join("|"));
+  });
+  await t.test("redirect: GRE has no ports", async () => {
+    await start(); await t.open("nat"); await p.click("Novo redirecionamento"); await p.click("GRE", "dialog"); await p.fill("Enviar para o IP interno", "192.168.0.30"); await p.click("Salvar", "dialog"); await gone(); await apply();
+    const x = (await t.config()).firewall.port_forwards.at(-1); must(x.protocol === "gre" && x.external_port === null, JSON.stringify(x));
+  });
+  await t.test("one firewall only: the gateway address stays and the warning goes", async () => {
+    await start(); await t.post("/mock", { peer_down: true }); await t.open("ha"); await p.click("Usar só este firewall"); await p.click("Usar só este", "dialog"); await gone(); await apply(); const c = await t.config();
+    must(!c.ha.enabled && !c.ha.virtual_ips.length && c.interfaces.find((i) => i.id === "lan").addresses.a.join() === "192.168.0.1/24,192.168.0.2/24", JSON.stringify([c.ha, c.interfaces]));
+    await t.open("ha"); await p.see("trabalha sozinho"); must(!(await seen("Sem contato")), "still warns"); await t.open("painel"); await p.see("firewall único"); must(!(await seen("não responde")), "the dashboard still warns");
+  });
+  const net = (offline) => p.send("Network.emulateNetworkConditions", { offline, latency: 0, downloadThroughput: -1, uploadThroughput: -1 });
+  await t.test("a short loss of contact: screens open and come back by themselves", async () => {
+    await start(); await p.send("Network.enable"); await t.open("painel"); await p.see("Tráfego na última hora"); await net(true);
+    try { await p.eval(() => { location.hash = "#/rede"; }); await p.see("Rede do cartório"); await p.eval(() => { location.hash = "#/registros"; }); await p.see("tenta de novo sozinho"); } finally { await net(false); }
+    await p.until(() => document.querySelectorAll("main tbody tr").length > 5); must(!(await seen("Não foi possível carregar")), "stuck on the error");
+  });
+  await t.test("an answer lost on the way: nothing is sent twice", async () => {
+    await start(); await t.open("regras"); await p.eval(() => { const real = fetch; window.sent = []; window.fetch = async (u, o) => { const w = o?.method === "POST", r = await real(u, o); if (w) { window.sent.push(u); if (window.sent.filter((x) => x === u).length === 1) throw new TypeError("Failed to fetch"); } return r; }; });
+    await p.click("Bloquear porta"); await p.fill("Portas", "3389"); await p.click("Bloquear", "dialog"); await gone(); await apply();
+    const sent = (await p.eval(() => window.sent)).map((u) => u.slice(12)); must(sent.join() === "validate,validate,apply,confirm", sent.join()); must((await t.config()).firewall.rules[0].destination.ports.join() === "3389", "not applied");
+  });
   await t.test("site report: only after the staff was told, and with a reason", async () => {
     await start(); await t.open("aparelhos/opcoes"); await p.click("Ligar relatório"); await p.click("Ligar", "dialog"); await t.sleep(200); must(await p.eval(() => !!document.querySelector("dialog")), "turned on without the confirmation");
-    await p.click("O cartório já avisou a equipe", "dialog"); await p.click("Ligar", "dialog"); await gone(); await apply(); const c = await t.config(); must(c.devices.site_reports, "not on");
+    must(await p.eval(() => [...document.querySelectorAll("dialog .checks input")].every((i) => i.checked)), "a group starts out of the report"); await p.click("Recepção", "dialog"); await p.click("O cartório já avisou a equipe", "dialog"); await p.click("Ligar", "dialog"); await gone(); await apply(); const c = await t.config(); must(c.devices.site_reports && c.devices.unrecorded_policies.length === 1, "not on, or the group is not left out");
     await t.open("aparelhos/pessoas"); await p.see("Ana Souza"); must(!(await p.eval(() => !!document.querySelector('[aria-label^="Relatório de sites de"]'))), "shown to a user without the permission");
     c.system.users.find((u) => u.username === "admin").site_reports = true; const { revision } = await (await fetch(t.base + "/api/config")).json(); await t.post("/api/config/apply", { base_revision: revision, config: c }); await t.post("/api/config/confirm"); await t.open("aparelhos/pessoas");
     await p.click("Relatório de sites de Ana Souza"); await p.fill("Motivo da consulta", "abc"); await p.click("Abrir relatório", "dialog"); await p.see("pelo menos 5"); await p.fill("Motivo da consulta", "Apuração da direção"); await p.click("Abrir relatório", "dialog"); await p.see("Motivo: Apuração da direção"); must((await t.post("/mock", {})).reason === "Apuração da direção", "reason not sent");
