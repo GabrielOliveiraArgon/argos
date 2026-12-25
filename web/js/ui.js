@@ -217,7 +217,7 @@ export function form(fields, value) {
   };
 }
 
-/** Side sheet with a form. save(values) may throw; the message is shown in the sheet. waiting: what to say while a slow save runs. */
+/** Side sheet with a form. save(values) may throw, and the message is shown in the sheet, or return false to stay open. waiting: what to say while a slow save runs. */
 export function sheet(title, fields, value, save, { label = "Salvar", intro, danger, waiting } = {}) {
   const f = form(fields, value), wait = h("p.muted", { role: "status" });
   const ok = btn(label, () => f.el.requestSubmit(), { kind: "primary" });
@@ -227,7 +227,7 @@ export function sheet(title, fields, value, save, { label = "Salvar", intro, dan
     if (ok.disabled) return;
     const v = f.read(); if (!v) return;
     ok.disabled = true; ok.setAttribute("aria-busy", "true"); mount(wait, waiting);
-    try { await save(v); d.close(); } catch (err) { f.fail(err); } finally { mount(wait); ok.disabled = false; ok.removeAttribute("aria-busy"); }
+    try { if ((await save(v)) !== false) d.close(); } catch (err) { f.fail(err); } finally { mount(wait); ok.disabled = false; ok.removeAttribute("aria-busy"); }
   });
   (f.el.querySelector(".field:not([hidden]) :is(input,select,textarea)"))?.focus();
   return d;

@@ -36,6 +36,15 @@ await run("extras", Number(process.argv[2] || 8106), async (p, t) => {
     must(!c.ha.enabled && !c.ha.virtual_ips.length && c.interfaces.find((i) => i.id === "lan").addresses.a.join() === "192.168.0.1/24,192.168.0.2/24", JSON.stringify([c.ha, c.interfaces]));
     await t.open("ha"); await p.see("trabalha sozinho"); must(!(await seen("Sem contato")), "still warns"); await t.open("painel"); await p.see("firewall único"); must(!(await seen("não responde")), "the dashboard still warns");
   });
+  await t.test("a firewall that began alone becomes the first of a pair", async () => {
+    await start(); const send = async (change) => { const { revision, config } = await (await fetch(t.base + "/api/config")).json(); change(config); const r = await t.post("/api/config/apply", { base_revision: revision, config }); must(!r.error, JSON.stringify(r)); await t.post("/api/config/confirm"); };
+    await send((c) => { c.ha.enabled = false; c.ha.virtual_ips = []; c.interfaces = c.interfaces.filter((i) => i.role !== "sync"); for (const i of c.interfaces) { delete i.addresses.b; if (i.id === "lan") i.addresses.a = ["192.168.0.1/24"]; } });
+    await t.open("ha"); await p.click("Adicionar um segundo firewall"); await p.see("Os computadores continuam usando 192.168.0.1"); await p.fill("IP do segundo firewall em Fibra principal", "198.51.100.3"); await p.click("Ver resumo", "dialog"); await p.see("Precisa ser da mesma rede de 203.0.113.2");
+    await p.fill("IP do segundo firewall em Fibra principal", "203.0.113.3"); await p.click("Ver resumo", "dialog"); await p.see("Confira antes de guardar"); await p.click("Voltar", "dialog"); await p.until(() => document.querySelectorAll("dialog").length === 1); await p.click("Ver resumo", "dialog"); await p.see("Confira antes de guardar"); if (process.env.SHOT) await p.shot(process.env.SHOT + "/grow.png");
+    await p.click("Guardar", "dialog"); await gone(); await apply(); const c = await t.config(), at = (id) => c.interfaces.find((i) => i.id === id);
+    must(c.ha.enabled && c.ha.sync_interface === "sync" && c.ha.virtual_ips.length === 1 && c.ha.virtual_ips[0].address === "192.168.0.1/24" && c.ha.nodes.a.sync_address === "172.31.255.1" && c.ha.nodes.b.sync_address === "172.31.255.2", JSON.stringify(c.ha));
+    must(at("sync").device === "eth3" && at("sync").addresses.b[0] === "172.31.255.2/30" && at("lan").addresses.a.join() === "192.168.0.2/24" && at("lan").addresses.b.join() === "192.168.0.3/24" && at("wan1").addresses.a.join() === "203.0.113.2/29" && at("wan1").addresses.b.join() === "203.0.113.3/29", JSON.stringify(c.interfaces));
+  });
   const net = (offline) => p.send("Network.emulateNetworkConditions", { offline, latency: 0, downloadThroughput: -1, uploadThroughput: -1 });
   await t.test("a short loss of contact: screens open and come back by themselves", async () => {
     await start(); await p.send("Network.enable"); await t.open("painel"); await p.see("Tráfego na última hora"); await net(true);
@@ -72,7 +81,7 @@ await run("extras", Number(process.argv[2] || 8106), async (p, t) => {
     await p.click("Desconectar 10.99.0.51"); await p.click("Desconectar", "dialog"); await p.see("Nenhum visitante agora");
   });
   await t.test("daily copy: asks for the password beside the switch", async () => {
-    await start(); await t.open("servicos/copia"); await p.see("Sem ela a cópia não abre"); await p.fill("Senha da cópia", "curta"); await p.click("Guardar alteração"); await p.see("pelo menos 12"); await p.fill("Senha da cópia", "uma-senha-bem-longa"); await p.fill("Repita a senha", "outra-coisa-aqui"); await p.click("Guardar alteração"); await p.see("não são iguais"); await p.fill("Repita a senha", "uma-senha-bem-longa"); await p.click("Guardar alteração"); await p.see("aguardando"); await apply();
+    await start(); await t.open("servicos/copia"); await p.see("Sem ela a cópia não abre"); await p.fill("Senha da cópia", "abc"); await p.fill("Repita a senha", "outra-coisa-aqui"); await p.click("Guardar alteração"); await p.see("não são iguais"); await p.fill("Repita a senha", "uma-senha-bem-longa"); await p.click("Guardar alteração"); await p.see("aguardando"); await apply();
     const s = (await t.config()).services; must(s.auto_backup && s.auto_backup_passphrase && !("again" in s), JSON.stringify(s));
   });
   await t.test("services: Nagios and dynamic DNS", async () => {

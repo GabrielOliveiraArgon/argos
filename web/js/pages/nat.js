@@ -13,7 +13,7 @@ const save = (list, prefix, old) => (v) => edit((c) => saveItem(list(c), { enabl
 function forwardForm(x) {
   const wan = ifOpts(["wan"]);
   sheet(x ? "Editar redirecionamento" : "Novo redirecionamento", [
-    { ...desc, ph: "Ex.: Câmeras para a central" }, { k: "interface", label: "Chega por", type: "select", opts: wan, req: true }, { k: "protocol", label: "Protocolo", type: "seg", opts: [...PROTO, ...WHOLE], help: "GRE e ESP são para um servidor de VPN dentro da rede." },
+    { ...desc, ph: "Ex.: Câmeras para a central" }, { k: "interface", label: "Chega por", type: "select", opts: wan, req: true }, { k: "protocol", label: "Protocolo", type: "seg", opts: [...PROTO, ...WHOLE], help: "GRE e ESP são para um servidor de VPN dentro da rede. Num link que já tem um túnel IPsec do próprio ARGOS, redirecionar ESP pode derrubar o túnel." },
     { k: "external_port", label: "Porta na internet", req: true, check: V.port, ph: "8443", if: ported, off: null }, { k: "target", label: "Enviar para o IP interno", req: true, check: V.ip, ph: "192.168.0.30" },
     { k: "target_port", label: "Porta no computador interno", type: "number", min: 1, max: 65535, ph: "a mesma", help: "Vazio mantém a mesma porta.", if: ported, off: null },
     { k: "source", label: "Aceitar somente destas origens", type: "list", rows: 2, check: V.net, ph: "198.51.100.0/24", help: "Vazio aceita de qualquer lugar da internet. Sempre que puder, informe quem vai acessar." },
