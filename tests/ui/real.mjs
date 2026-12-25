@@ -29,7 +29,7 @@ await run("real", 0, async (p, t) => {
   const patient = async (what) => { for (let i = 1; ; i++) { try { return await what(); } catch (e) { if (i === 5) throw e; } } };
   await t.test("rules by a ready service, by protocol name and by number; the answer to the apply is lost and the cable is cut", async () => {
     await t.open("regras");
-    await p.click("Nova regra"); await p.click("Recusar", "dialog"); await pick("Serviço", "HTTP"); await p.click("Salvar", "dialog"); await gone();
+    await p.click("Nova regra"); await p.click("Recusar", "dialog"); await pick("Serviço", "HTTP: 80"); await p.click("Salvar", "dialog"); await gone();
     await p.click("Nova regra"); await p.click("Recusar", "dialog"); await pick("Serviço", "Personalizado"); await pick("Protocolo", "GRE"); await p.click("Salvar", "dialog"); await gone();
     await p.click("Nova regra"); await p.click("Recusar", "dialog"); await pick("Serviço", "Personalizado"); await pick("Protocolo", "Outro"); await p.fill("Número do protocolo", "253"); await p.click("Salvar", "dialog"); await gone(); await p.see("Protocolo 253");
     await p.eval(() => { const real = fetch; window.sent = []; window.fetch = async (u, o) => { const r = await real(u, o); if (o?.method === "POST") { window.sent.push(u); if (u.endsWith("config/apply")) throw new TypeError("Failed to fetch"); } return r; }; });
