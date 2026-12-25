@@ -14,6 +14,14 @@ KEY="ssh -n -i /root/id_lab -o StrictHostKeyChecking=no -o UserKnownHostsFile=/d
 fw() { lab ssh "$L" client "$KEY root@192.168.50.$(($1 + 1)) $(printf %q "$2")"; }
 isp() { lab ssh "$L" isp "$@"; }
 
+to_client() { "${PYTHON:-python3}" -c 'import sys; sys.path.insert(0, "'"$ROOT"'/lab"); import lab; print(*lab.ssh_args(lab.port(sys.argv[1], "client")))' "$L"; }
+screen() {                                           # [VAR=VALUE] FILE [ARGS]: the panel in a browser of this computer, through the client
+    local var=X=; case $1 in *=*) var=$1; shift;; esac
+    ssh -N -L 127.0.0.1:18443:192.168.50.1:8443 $(to_client) root@127.0.0.1 & local tunnel=$!; sleep 3
+    env REAL=https://127.0.0.1:18443 PASSWORD=senha-de-laboratorio VERBOSE=1 "$var" node "$ROOT/$1" "${@:2}" || FAILS=$((FAILS + 1))
+    kill $tunnel
+}
+
 lab up "$L" fw1 fw2 client isp || exit 2
 mkdir "$T/push"
 tar -czf "$T/push/argos.tar.gz" -C "$ROOT" --exclude .git --exclude __pycache__ --exclude .pytest_cache --transform 's,^\.,argos-main,' .
@@ -82,7 +90,7 @@ lab ssh "$L" fw1 "systemd-run -q sh -c 'umask 077; bash /root/push/install.sh --
 [ "$PART" != solo ] || fw() { lab ssh "$L" "fw$1" "$2"; }      # alone, it has the address the pair would share
 wait_install 1 >"$T/out" 2>&1; r=$?; ok $r "instala o firewall 1 com as respostas"; [ $r = 0 ] || { cat "$T/out"; exit 1; }
 echo "MEASURED instalação do firewall 1: $((SECONDS - start)) s"
-[ "$PART" != solo ] || { phase filter; phase solo; phase grow; }
+[ "$PART" != solo ] || { phase filter; phase solo; phase extra; screen STEP=grow tests/ui/pair.mjs; }
 code=$(lab ssh "$L" client 'python3 - <<P
 import json, ssl, urllib.request as u, http.cookiejar as c, time
 o = u.build_opener(u.HTTPSHandler(context=ssl._create_unverified_context()), u.HTTPCookieProcessor(c.CookieJar()))
@@ -96,8 +104,10 @@ lab ssh "$L" fw2 "systemd-run -q sh -c $(printf %q "python3 /root/push/drive.py 
 wait_install 2 >"$T/out" 2>&1; r=$?; ok $r "o firewall 2 entra com o código"; [ $r = 0 ] || { cat "$T/out"; exit 1; }
 
 if [ "$PART" = solo ]; then
-    phase role 1 master; phase role 2 backup; phase state
+    fw() { lab ssh "$L" client "$KEY root@192.168.50.$(($1 + 1)) $(printf %q "$2")"; }
+    phase role 1 master; phase role 2 backup; phase state; phase leave
     lab kill "$L" fw1; phase role 2 master; phase link 10.10.1
+    screen STEP=alone tests/ui/pair.mjs; phase alone
     echo "== $FAILS falha(s)"; [ "$FAILS" = 0 ]; exit
 fi
 if [ "$PART" = pair ]; then
@@ -118,12 +128,9 @@ if [ "$PART" = crowd ]; then                         # both providers crowded: s
 fi
 if [ "$PART" = ui ]; then                            # the panel in a browser of this computer, through the client
     phase role 1 master; phase filter; phase devices
-    P=$("${PYTHON:-python3}" -c 'import sys; sys.path.insert(0, "lab"); import lab; print(*lab.ssh_args(lab.port(sys.argv[1], "client")))' "$L")
-    ssh -N -L 127.0.0.1:18443:192.168.50.1:8443 $P root@127.0.0.1 & tunnel=$!; sleep 3
-    export REAL=https://127.0.0.1:18443 PASSWORD=senha-de-laboratorio VERBOSE=1
-    node tests/ui/screens.mjs real || FAILS=$((FAILS + 1))
-    node tests/ui/real.mjs || FAILS=$((FAILS + 1))
-    kill $tunnel; fw 1 'grep -h "^dhcp-option=tag:lan,160," -r /etc/argos/rendered; journalctl -u argos -p warning -o cat | tail -20'
+    screen tests/ui/screens.mjs real; screen CUT="ssh $(to_client) root@127.0.0.1 'ip link set lan0 down; sleep 12; ip link set lan0 up; ip route replace default via 192.168.50.1'" tests/ui/real.mjs
+    phase protocols
+    fw 1 'grep -h "^dhcp-option=tag:lan,160," -r /etc/argos/rendered; journalctl -u argos -p warning -o cat | tail -20'
     echo "== $FAILS falha(s)"; [ "$FAILS" = 0 ]; exit
 fi
 if [ "$PART" = 2 ]; then

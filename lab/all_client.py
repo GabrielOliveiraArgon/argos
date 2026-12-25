@@ -50,6 +50,10 @@ class Api:
             time.sleep(1)
         return r
 
+    def signed(self):
+        self.login()
+        return self
+
     def change(self, edit, confirm=True):
         """The way of the panel: read, edit, apply, confirm. -> (code, answer)"""
         for _ in range(4):                           # the pair may be saving something of its own
@@ -403,21 +407,29 @@ def phase_solo():
     check("sozinho: não gera código de par, e diz por quê", code in (409, 422) and "Traceback" not in str(r), (code, r))
 
 
-def phase_grow():
-    """Later a second firewall is bought: the address the computers know becomes the shared one."""
-    def edit(c):
-        lan = next(i for i in c["interfaces"] if i["role"] == "lan")
-        lan["addresses"] = {"a": ["192.168.50.2/24"], "b": ["192.168.50.3/24"]}
-        wan = next(i for i in c["interfaces"] if i["device"] == "wan0")
-        wan["addresses"]["b"] = ["10.10.1.3/24"]
-        c["interfaces"].append({"id": "sync", "role": "sync", "device": "sync0", "mode": "static", "addresses": {"a": ["172.31.0.1/30"], "b": ["172.31.0.2/30"]}})
-        c["ha"].update(enabled=True, sync_interface="sync", secret="ab" * 32, virtual_ips=[{"id": "vlan", "interface": lan["id"], "address": "192.168.50.1/24", "vrid": 51}])
-        c["ha"]["nodes"]["a"]["sync_address"], c["ha"]["nodes"]["b"]["sync_address"] = "172.31.0.1", "172.31.0.2"
-    a = Api(); a.login()
-    r = a.change(edit, confirm=False)
-    check("vira o primeiro de um par", r[0] == 200, r)
-    check("o painel volta no mesmo endereço e confirma", until(40, lambda: a.call("POST", "/api/config/confirm", {}, timeout=4)[0] == 200))
-    check("a internet continua saindo", until(20, lambda: opens(OTHER) == "10.10.1.2"), opens(OTHER))
+def phase_extra():
+    """A second inside network with a fixed address, so there is more than the LAN to share later."""
+    apply(Api().signed(), "uma rede extra", lambda c: c["interfaces"].append({"id": "extra", "device": "lan0.30", "role": "opt", "vlan_parent": "lan0",
+          "vlan_id": 30, "mode": "static", "addresses": {"a": ["10.30.0.1/24"]}}))
+
+
+def phase_leave():
+    """Both on: leaving the pair would give two firewalls the same addresses."""
+    code, r = Api().signed().change(lambda c: c["ha"].update(enabled=False, virtual_ips=[]))
+    check("com o segundo no ar, o servidor recusa ficar sozinho e diz o que fazer", code == 422 and "Desligue-o" in str(r), (code, r))
+
+
+def phase_alone():
+    a = Api().signed()
+    st = a.call("GET", "/api/status")[1]
+    check("sozinho de novo, sem alerta de par", st["ha_role"] == "standalone" and not [w for w in st["warnings"] if "firewall" in str(w)], st)
+    check("a internet sai", until(20, lambda: opens(OTHER).startswith("10.10.1.")), opens(OTHER))
+
+
+def phase_protocols():
+    """The rules made on the screen."""
+    check("feito na tela: GRE e o protocolo 253 não passam", not crosses(47) and not crosses(253))
+    check("feito na tela: o serviço pronto fecha a porta 80 e deixa a 8443", not opens(WEB) and opens(WEB, 8443))
 
 
 def phase_import_pair():

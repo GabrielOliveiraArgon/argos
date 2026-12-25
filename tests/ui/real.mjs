@@ -1,5 +1,6 @@
 // What only a running ARGOS can answer. REAL=https://127.0.0.1:PORT PASSWORD=... node real.mjs   (lab/test_all.sh runs it)
 // The log must already have a blocked site.
+import { exec } from "node:child_process";
 import { run } from "./harness.mjs";
 
 await run("real", 0, async (p, t) => {
@@ -23,6 +24,20 @@ await run("real", 0, async (p, t) => {
     for (let i = 0; i < 5; i++) { try { await p.see("em teste"); break; } catch (e) { if (i === 4) throw e; } }                    // a real apply takes seconds
     await p.click("Está funcionando, manter"); await p.until(() => !document.querySelector(".changebar"));
     const o = (await t.config()).dhcp[0].options; must(o.length === 1 && o[0].code === 160 && o[0].size === 16, JSON.stringify(o));
+  });
+  const pick = (label, text) => p.until((l, x) => { const lb = [...document.querySelectorAll("dialog label")].find((e) => e.checkVisibility() && e.textContent.trim() === l), s = lb && document.getElementById(lb.htmlFor), o = s && ([...s.options].find((y) => y.text === x) || [...s.options].find((y) => y.text.startsWith(x))); if (!o) return false; s.value = o.value; s.dispatchEvent(new Event("change", { bubbles: true })); return true; }, label, text);
+  const patient = async (what) => { for (let i = 1; ; i++) { try { return await what(); } catch (e) { if (i === 5) throw e; } } };
+  await t.test("rules by a ready service, by protocol name and by number; the answer to the apply is lost and the cable is cut", async () => {
+    await t.open("regras");
+    await p.click("Nova regra"); await p.click("Recusar", "dialog"); await pick("Serviço", "HTTP"); await p.click("Salvar", "dialog"); await gone();
+    await p.click("Nova regra"); await p.click("Recusar", "dialog"); await pick("Serviço", "Personalizado"); await pick("Protocolo", "GRE"); await p.click("Salvar", "dialog"); await gone();
+    await p.click("Nova regra"); await p.click("Recusar", "dialog"); await pick("Serviço", "Personalizado"); await pick("Protocolo", "Outro"); await p.fill("Número do protocolo", "253"); await p.click("Salvar", "dialog"); await gone(); await p.see("Protocolo 253");
+    await p.eval(() => { const real = fetch; window.sent = []; window.fetch = async (u, o) => { const r = await real(u, o); if (o?.method === "POST") { window.sent.push(u); if (u.endsWith("config/apply")) throw new TypeError("Failed to fetch"); } return r; }; });
+    await p.click("Revisar e aplicar"); await p.see("Revisar alterações"); await p.click("Aplicar agora", "dialog"); await patient(() => p.see("em teste"));
+    const cut = process.env.CUT && new Promise((done) => exec(process.env.CUT, done)); await t.sleep(6000); await cut;
+    await patient(async () => { if (await p.eval(() => !!document.querySelector(".changebar"))) await p.click("Está funcionando, manter"); await p.until(() => !document.querySelector(".changebar")); });
+    const sent = await p.eval(() => window.sent.filter((u) => u.endsWith("apply")).length), rules = (await t.config()).firewall.rules; must(sent === 1, `sent ${sent} times`);
+    must(["tcp", "gre", "253"].every((x) => rules.some((r) => r.protocol === x && r.enabled && r.action === "reject")), JSON.stringify(rules.slice(0, 4)));
   });
   t.ok("no script or policy error", !p.errors.length, [...new Set(p.errors)].slice(0, 3).join(" | "));
 });
