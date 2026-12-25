@@ -5,17 +5,17 @@ import { S, on, now, setStatus } from "./state.js";
 import { duration } from "./format.js";
 
 const left = () => (S.status?.dns_paused_until || 0) - now();
-const admin = () => S.session?.role === "admin";
+const mine = () => S.session?.role === "admin" && !["backup", "fault"].includes(S.status?.ha_role);   // the server takes it only on the main firewall
 const refresh = async () => setStatus(await api("status"));
 
 /** A band with the time left. It lives outside the pages, so no screen can hide it. */
 export function pauseBand(signal) {
-  const el = h("div"), time = h("strong.tn"); let shown = false;
+  const el = h("div"), time = h("strong.tn"); let shown = "";
   const resume = (e) => busy(e.currentTarget, async () => { await api("dns/pause", undefined, { method: "DELETE", headers: { "X-Argos": "1" } }); await refresh(); toast("O filtro de sites voltou a funcionar."); });
   const tick = () => {
-    const s = left(), show = s > 0;
+    const s = left(), show = s > 0 && (mine() ? "mine" : "seen");
     if (show) time.textContent = duration(s >= 60 ? Math.ceil(s / 60) * 60 : s);
-    if (show !== shown) mount(el, show && h("section.pauseband", { "aria-label": "Filtro de sites pausado" }, icon("pause"), h("p", "Filtro de sites pausado para toda a rede. Volta sozinho em ", time, "."), admin() && btn("Voltar a filtrar agora", resume, { kind: "sm", k: "resume" })));
+    if (show !== shown) mount(el, show && h("section.pauseband", { "aria-label": "Filtro de sites pausado" }, icon("pause"), h("p", "Filtro de sites pausado para toda a rede. Volta sozinho em ", time, "."), mine() && btn("Voltar a filtrar agora", resume, { kind: "sm", k: "resume" })));
     shown = show;
   };
   on("status", tick, signal); const t = setInterval(tick, 1000); signal.addEventListener("abort", () => clearInterval(t));
@@ -25,7 +25,7 @@ export function pauseBand(signal) {
 /** "Pausar o filtro", for as long as there is a filter to pause. */
 export function pauseButton(signal) {
   const el = h("div"); let shown = null;
-  const paint = () => { const show = admin() && S.base.dns.enabled && !(left() > 0); if (show !== shown) mount(el, show && btn("Pausar o filtro", open, { ic: "pause", k: "pause" })); shown = show; };
+  const paint = () => { const show = mine() && S.base.dns.enabled && !(left() > 0); if (show !== shown) mount(el, show && btn("Pausar o filtro", open, { ic: "pause", k: "pause" })); shown = show; };
   on("status", paint, signal); on("draft", paint, signal); paint();
   return el;
 }
