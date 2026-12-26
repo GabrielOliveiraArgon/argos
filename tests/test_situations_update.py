@@ -31,7 +31,7 @@ def soon():
 
 @situations(
     "status, headers, words, minutes",
-    case("P62: GitHub recusa por limite de acessos", "o painel explica e espera a hora de liberar", 403, dict(X_RateLimit_Remaining="0", X_RateLimit_Reset=soon()), "excesso de acessos", 30),
+    case("P62: GitHub recusa por limite de acessos", "o painel explica e espera a hora de liberar", 403, dict(X_RateLimit_Remaining="0", X_RateLimit_Reset=soon), "excesso de acessos", 30),
     case("P62: GitHub recusa com código 429 e prazo", "respeita o prazo pedido", 429, dict(Retry_After="1200"), "excesso de acessos", 20),
     case("P62: GitHub recusa sem dizer até quando", "tenta de novo em uma hora", 429, {}, "excesso de acessos", 60),
     case("P62: prazo absurdo de um ano", "tenta de novo em no máximo seis horas", 429, dict(Retry_After="31536000"), "excesso de acessos", 360),
@@ -40,7 +40,7 @@ def soon():
     case("GitHub fora do ar (503)", "mostra o código e tenta em dez minutos", 503, {}, "erro 503", 10),
 )
 def test_github_refuses(hub, status, headers, words, minutes):
-    hub.put("/latest", b"{}", status, **headers)
+    hub.put("/latest", b"{}", status, **{k: v() if callable(v) else v for k, v in headers.items()})
     u = node(Engine())
     with pytest.raises(up.UpdateError, match=words):
         u.check()

@@ -128,13 +128,13 @@ RES = config(scope(reservations=[fix("192.168.50.20", hostname="balcao")]), {**W
 @situations(
     "leases, want",
     case("nenhum aparelho ainda", "mostra só as reservas", "", {"192.168.50.20": True, "192.168.60.20": True}),
-    case("aparelho reservado conectado no cabo", "aparece uma vez no cabo, e a reserva do Wi-Fi continua", f"{NOW + 60} {A} 192.168.50.20 pc *", {"192.168.50.20": True, "192.168.60.20": True}),
-    case("aparelho ainda com o endereço antigo", "mostra o endereço em uso, não o reservado", f"{NOW + 60} {A} 192.168.50.111 pc *", {"192.168.50.111": False, "192.168.60.20": True}),
+    case("aparelho reservado conectado no cabo", "aparece uma vez no cabo, e a reserva do Wi-Fi continua", f"{NOW + 86400} {A} 192.168.50.20 pc *", {"192.168.50.20": True, "192.168.60.20": True}),
+    case("aparelho ainda com o endereço antigo", "mostra o endereço em uso, não o reservado", f"{NOW + 86400} {A} 192.168.50.111 pc *", {"192.168.50.111": False, "192.168.60.20": True}),
     case("empréstimo vencido", "não aparece", f"{NOW - 60} {B} 192.168.50.111 pc *", {"192.168.50.20": True, "192.168.60.20": True}),
     case("empréstimo sem prazo", "aparece", f"0 {B} 192.168.50.111 pc *", {"192.168.50.20": True, "192.168.50.111": False, "192.168.60.20": True}),
-    case("linha cortada por queda de luz", "as outras continuam aparecendo", f"{NOW + 60} {B} 192.168.50.111 pc *\n{NOW + 60} {B} 192.168.5", {"192.168.50.20": True, "192.168.50.111": False, "192.168.60.20": True}),
-    case("endereço estragado no arquivo", "a tela não quebra", f"{NOW + 60} {B} 192.168.50.999 pc *", {"192.168.50.20": True, "192.168.60.20": True}),
-    case("empréstimos IPv6 no arquivo", "ignorados", f"duid 00:01\n{NOW + 60} 1234 fd00::5 pc 00:01", {"192.168.50.20": True, "192.168.60.20": True}),
+    case("linha cortada por queda de luz", "as outras continuam aparecendo", f"{NOW + 86400} {B} 192.168.50.111 pc *\n{NOW + 86400} {B} 192.168.5", {"192.168.50.20": True, "192.168.50.111": False, "192.168.60.20": True}),
+    case("endereço estragado no arquivo", "a tela não quebra", f"{NOW + 86400} {B} 192.168.50.999 pc *", {"192.168.50.20": True, "192.168.60.20": True}),
+    case("empréstimos IPv6 no arquivo", "ignorados", f"duid 00:01\n{NOW + 86400} 1234 fd00::5 pc 00:01", {"192.168.50.20": True, "192.168.60.20": True}),
     case("lixo no arquivo", "ignorado", "\x00\x00\x00\nabc", {"192.168.50.20": True, "192.168.60.20": True}),
 )
 def test_leases(tmp_path, monkeypatch, leases, want):
@@ -147,7 +147,7 @@ def test_leases(tmp_path, monkeypatch, leases, want):
 
 def test_order_and_name(tmp_path, monkeypatch):
     """lista de aparelhos em ordem de endereço (9 antes de 10) e nome desconhecido em branco"""
-    (tmp_path / "l").write_text(f"{NOW + 60} {A} 192.168.50.10 * *\n{NOW + 60} {B} 192.168.50.9 pc *")
+    (tmp_path / "l").write_text(f"{NOW + 86400} {A} 192.168.50.10 * *\n{NOW + 86400} {B} 192.168.50.9 pc *")
     monkeypatch.setattr(H, "LEASES", tmp_path / "l")
     m = H.DhcpModule()
     m.cfg = config(scope())
