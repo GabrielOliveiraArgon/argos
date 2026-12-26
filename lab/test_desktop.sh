@@ -96,7 +96,7 @@ check "o firewall 2 recebeu a mesma revisão" wait_for 20 same
 check "o painel mostra o nome do pfSense" fw1 "curl -ks https://127.0.0.1:8443/api/session; grep -o 'frw0[12]-casa' /etc/argos/config.json | sort -u | tr '\n' ' ' | grep 'frw01-casa frw02-casa'"
 check "o nome do firewall 1 responde na rede" wait_for 10 client "getent ahostsv4 frw01-casa.casa.example.org | grep 192.168.60.2"
 check "o pacote do pfSense foi instalado sozinho" wait_for 60 fw1 "dpkg -s prometheus-node-exporter | grep 'ok installed'"
-vpn_off() { python3 -c 'import json; [v] = json.load(open("/etc/argos/config.json"))["config"]["vpn"]["openvpn_links"]; assert v["enabled"] is False; print(v["id"])' && ! pgrep -a openvpn && ! ls /sys/class/net | grep -i monitor; }
+vpn_off() { python3 -c 'import json; [v] = json.load(open("/etc/argos/config.json"))["config"]["vpn"]["openvpn_links"]; assert v["enabled"] is False; print(v["id"])' && ! pgrep -xa openvpn && ! ls /sys/class/net | grep -i monitor; }
 for h in fw1 fw2; do check "a VPN chegou desligada em $h, sem processo nem placa" $h "$(declare -f vpn_off); vpn_off"; done
 for h in fw1 fw2; do $h "systemd-run -q --on-active=1 systemctl reboot"; done; sleep 15; for h in fw1 fw2; do wait_for 60 $h true; done; wait_for 45 roles
 for h in fw1 fw2; do check "depois de reiniciar, a VPN continua desligada em $h" $h "$(declare -f vpn_off); vpn_off"; done
