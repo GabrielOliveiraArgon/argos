@@ -490,8 +490,8 @@ class DevicesModule:
         counters = {f"{name} {' '.join(parts)}": count for name, parts, count in found}
         if self.base is None:
             try:
-                self.base = json.loads(BASE.read_text())
-            except (OSError, ValueError):
+                self.base = {str(k): int(n) for k, n in json.loads(BASE.read_text()).items()}
+            except (OSError, ValueError, TypeError, AttributeError):
                 self.base = counters                        # unknown past: start from here instead of counting twice
         grown: Dict[str, List[int]] = {}
         talking: Dict[str, set] = {}

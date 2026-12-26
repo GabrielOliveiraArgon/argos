@@ -211,6 +211,32 @@ def explain(e: Exception) -> List[Dict[str, str]]:
     return out
 
 
+def contradictions(cfg: Config) -> List[Dict[str, str]]:
+    """What would be accepted and then not work. Asked only of a change: a stored configuration must always load."""
+    out, groups = [], {}
+    for p in cfg.dns.policies:
+        for c in p.clients if p.enabled else []:
+            if groups.setdefault(c, p.name) != p.name:
+                out.append(_err("dns.policies", f"{c} está em dois grupos: {groups[c]} e {p.name}"))
+    records = [r for r in cfg.dns.records if r.enabled]
+    alias = {r.name: r.value for r in records if r.type == "CNAME"}
+    for r in records:
+        if r.name in alias and (r.type != "CNAME" or r.value != alias[r.name]):
+            out.append(_err("dns.records", f"{r.name} é um apelido e não pode ter outro registro"))
+    for name in alias:
+        seen, target = set(), name
+        while target in alias and target not in seen:
+            seen.add(target)
+            target = alias[target]
+        if target == name:
+            out.append(_err("dns.records", f"o apelido {name} aponta para ele mesmo"))
+    own = {a.partition("/")[0] for i in cfg.interfaces for l in i.addresses.values() for a in l} | {
+        v.address.partition("/")[0] for v in cfg.ha.virtual_ips}
+    out += [_err("dhcp", f"a reserva {r.address} usa o endereço do próprio firewall")
+            for s in cfg.dhcp if s.enabled for r in s.reservations if r.enabled and r.address in own]
+    return out
+
+
 def write_atomic(path: Path, data: bytes, mode: int, owner: Optional[str] = None) -> None:
     """Old content or new content after a power cut, never a mix."""
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -476,6 +502,9 @@ class Engine:
         had_admin, has_admin = (any(u.role == "admin" for u in c.system.users) for c in (self.current()[1], cfg))
         if had_admin and not has_admin:              # would lock everyone out and reopen the first-access page
             return [_err("system.users", "é preciso manter ao menos um administrador")]
+        errors = contradictions(cfg)
+        if errors:
+            return errors
         files, errors = self.render(cfg)
         return errors or self._check(files)
 
