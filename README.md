@@ -88,7 +88,7 @@ mostra na tela. Apague o arquivo depois. Para instalar de uma pasta ou de um `.t
 | Sintoma | O que fazer |
 | --- | --- |
 | Painel não abre | `systemctl status argos` e `journalctl -u argos` |
-| Uma mudança travou o acesso | Espere 60 segundos: sem confirmação, ela é desfeita |
+| Uma mudança travou o acesso | Espere 60 segundos (5 minutos se o IP do painel mudou): sem confirmação, ela é desfeita |
 | Voltar à configuração anterior | `sudo argos rollback` |
 | O link aparece caído, mas funciona | O endereço monitorado precisa responder a ping. Troque-o no painel; use um diferente para cada link |
 | Esqueci a senha | `sudo argos passwd USUARIO` |

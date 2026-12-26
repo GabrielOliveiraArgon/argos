@@ -397,6 +397,16 @@ class Import:
                 self.note(ADAPTED, "IP virtual", f"{label}: virou um endereço fixo deste firewall." + (
                     " O outro firewall não pode ter o mesmo endereço." if mode == "carp" else ""))
             self.own.add(address.split("/")[0])
+        reserve = any(text(v, "advskew").isdigit() and int(text(v, "advskew")) >= 100 for v in carp)
+        if pair and reserve != (self.node == "b"):   # the file is the other firewall's: each one keeps the addresses it had
+            self.node, self.other = self.other, self.node
+            for i in self.doc["interfaces"]:
+                for k in ("addresses", "mac_address"):
+                    if i.get(k):
+                        i[k] = {("b" if n == "a" else "a"): x for n, x in i[k].items()}
+            sync = where[self.sync]["addresses"]
+            self.note(ADAPTED, "Alta disponibilidade", f"O backup é do firewall {'reserva' if reserve else 'principal'}. Os endereços dele foram para o "
+                                                       f"firewall {2 if reserve else 1}, e os do outro para o firewall {1 if reserve else 2}.")
         host = text(self.root, "system/hostname")
         nodes = {"a": {"name": "argos-a", "priority": 150}, "b": {"name": "argos-b", "priority": 100}}
         if re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9-]{0,40}", host):
@@ -413,7 +423,7 @@ class Import:
                    else "o arquivo não tem uma interface de sincronização com IP fixo e o endereço do par")
             self.note(ADAPTED, "Alta disponibilidade", f"Ficou desligada: {why}.")
         self.doc["ha"]["nodes"] = nodes
-        if any(text(v, "advskew").isdigit() and int(text(v, "advskew")) >= 100 for v in carp):
+        if reserve and not pair:
             self.note(ADAPTED, "Alta disponibilidade", "O backup parece ser do firewall reserva. Confira os endereços de cada um.")
 
     def gateways(self) -> None:
@@ -523,9 +533,10 @@ class Import:
                 self.note(SKIPPED, "VPN", f"{name}: uma das redes remotas não foi entendida.")
                 continue
             made = self.add(links, "VPN", name, m.OvpnLink, id=self.ident("vpn", name, 10, plain=True), description=name,
-                            enabled=not has(e, "disable"), **fields)
+                            enabled=False, **fields)
             if made:
                 self.link[f"ovpnc{text(e, 'vpnid')}"] = f"vpn_{made['id']}"
+                self.note(ADAPTED, "VPN", f"{name}: veio desligada. Desligue no pfSense e só então ligue em VPN, ou os dois derrubam a conexão um do outro.")
         if links:
             self.doc["packages"].append("openvpn")
             self.doc["vpn"]["openvpn_links"] = links
@@ -1194,8 +1205,8 @@ class Import:
                 self.note(SKIPPED, "DDNS", f"{label}: {why}.")
                 continue
             if self.add(made, "DDNS", label, m.Ddns, id=self.ident("ddns", host), provider=provider, hostname=host, server=server, gateway=gateway,
-                        username=text(e, "username"), token=text(e, "password"), enabled=has(e, "enable"), description=clean(text(e, "descr"))):
-                self.note(ADAPTED, "DDNS", f"{label}: desligue no pfSense antes de aplicar, ou os dois vão disputar o nome." + (
+                        username=text(e, "username"), token=text(e, "password"), enabled=False, description=clean(text(e, "descr"))):
+                self.note(ADAPTED, "DDNS", f"{label}: veio desligado. Desligue no pfSense e só então ligue em Serviços, ou os dois vão disputar o nome." + (
                     " O Cloudflare precisa de um token com permissão de editar o DNS; a chave global não serve." if provider == "cloudflare" else ""))
         self.doc["services"]["ddns"] = made
 
@@ -1308,6 +1319,12 @@ def merge(doc: Dict[str, Any], current: m.Config) -> List[str]:
     doc["packages"] = sorted({*current.packages, *doc["packages"]})
     if doc["ha"].get("enabled") and current.ha.secret:
         keep_pairing(doc, current)
+        old = next((i for i in now["interfaces"] if i["id"] == current.ha.sync_interface), None) if current.ha.enabled else None
+        new = next(i for i in doc["interfaces"] if i["id"] == doc["ha"]["sync_interface"])
+        if old and old.get("addresses"):             # with other addresses the second firewall would never hear of this change
+            new["addresses"] = old["addresses"]
+            for n, x in doc["ha"]["nodes"].items():
+                x["sync_address"] = current.ha.nodes[n].sync_address
     return [OURS[k] for k in OURS if now.get(k)]
 
 
@@ -1342,8 +1359,10 @@ def router(engine: Any, ctx: Any):
             errors += explain(e)
         if cfg and not errors:
             errors = engine.validate(cfg)
+            if current.ha.enabled and not cfg.ha.enabled and (ctx.state.get("peer") or {}).get("reachable"):
+                errors += [{"path": "ha", "message": "informe os endereços do outro firewall: ele está ligado e os dois responderiam pelos mesmos IPs"}]
         if check:
-            return {"config": cfg and mask(cfg), "notes": done.notes, "ports": ports, "errors": errors, "revision": rev}
+            return {"config": cfg and mask(cfg), "notes": done.notes, "ports": ports, "errors": errors, "revision": rev, "node": engine.node}
         if errors:
             raise ApplyError(errors)
         ok, reason = writable(ctx)

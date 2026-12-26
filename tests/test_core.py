@@ -152,6 +152,26 @@ def test_timer(e, monkeypatch):
     assert "não foi confirmada a tempo" in e.store.log[-1][2]
 
 
+def test_a_new_panel_address_gets_more_time(e, monkeypatch):
+    def lan(address):
+        return config(interfaces=[{"id": "lan", "device": "eth1", "role": "lan", "mode": "static", "addresses": {"a": [address]}}])
+
+    def left():
+        return round(e.pending()["expires_at"] - time.time())
+    e.apply(lan("192.0.2.1/24"), "admin", "x")
+    e.apply(lan("192.0.2.1/25"), "admin", "y")
+    assert left() == 60 and e.confirm()
+    e.apply(lan("198.51.100.1/24"), "admin", "z")
+    assert left() == 300
+    real = time.monotonic
+    monkeypatch.setattr(eng.time, "monotonic", lambda: real() + 290)
+    e.tick()
+    assert e.pending()
+    monkeypatch.setattr(eng.time, "monotonic", lambda: real() + 301)
+    e.tick()
+    assert e.pending() is None
+
+
 @pytest.mark.parametrize("step", ["render", "check", "reject"])
 @pytest.mark.parametrize("who", range(4))
 def test_failure_before_loading_changes_nothing(e, step, who):

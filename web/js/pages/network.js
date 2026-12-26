@@ -46,7 +46,7 @@ function portForm(x, devs) {
     const id = x?.id || newId("if").slice(0, 11), n = ifs(c).filter((i) => i.kind === o.kind).length;
     if (vlan) o.device = `${o.vlan_parent}.${o.vlan_id}`; else if (o.kind !== "port") o.device = x?.kind === o.kind ? x.device : `${o.kind === "bridge" ? "br" : "bond"}${n}`;
     saveItem(ifs(c), { enabled: true, ...x, ...o, id, mac_address: { ...(ma && { a: ma }), ...(mb && { b: mb }) }, addresses: o.mode === "static" ? { a: aa, ...(ab?.length ? { b: ab } : {}) } : {} });
-  }), { intro: note("warn", "Mudar o IP da porta por onde você acessa derruba esta página. Sem confirmação em 60 segundos, tudo volta.") });
+  }), { intro: note("warn", "Mudar o IP da porta por onde você acessa derruba esta página. Você terá 5 minutos para abrir o IP novo e confirmar, ou tudo volta.") });
 }
 function ports(body, ctx, acts) {
   let devs = [], error = null; const box = h("div");

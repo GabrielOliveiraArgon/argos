@@ -11,7 +11,7 @@ from argos import api, pfsense
 from argos.auth import unseal
 from argos.model import Config
 from argos.modules import dhcp, dns, firewall, vpn
-from argos.pfsense import Refused, convert
+from argos.pfsense import Refused, convert, merge
 from test_api import X, ready, s, sync_router, writable  # noqa: F401  (fixtures)
 from test_core import PW
 
@@ -167,6 +167,23 @@ def test_pair():
     for wrong in ("192.0.2.2/24", "198.51.100.9/24", "x"):
         with pytest.raises(Refused, match="outro firewall em LAN"):
             convert(backup(CARP, SYNC), peer={"lan": wrong})
+
+
+def test_the_file_of_the_second_firewall_keeps_each_address_in_its_place():
+    xml = backup(CARP.replace("<vhid>", "<advskew>100</advskew><vhid>"), SYNC)
+    cfg, notes = run(xml, peer={"lan": "192.0.2.3/24"})
+    assert cfg.iface("lan").addresses == {"a": ["192.0.2.3/24"], "b": ["192.0.2.2/24"]} and said(notes, "firewall reserva", "adapted")
+    assert (cfg.ha.nodes["a"].sync_address, cfg.ha.nodes["b"].sync_address) == ("198.51.100.2", "198.51.100.1")
+    assert run(xml, peer={"lan": "192.0.2.3/24"}, node="b")[0].iface("lan").addresses == cfg.iface("lan").addresses
+    assert run(xml)[0].iface("lan").addresses == {"a": ["192.0.2.2/24", "192.0.2.1/24"]}
+
+
+def test_a_working_pair_keeps_its_own_sync_addresses():
+    current = run(backup(CARP, SYNC), peer={"lan": "192.0.2.3/24"})[0]
+    doc, _ = convert(backup(CARP.replace("198.51.100", "203.0.113"), SYNC.replace("198.51.100", "203.0.113")), peer={"lan": "192.0.2.3/24"})
+    merge(doc, current)
+    cfg = Config.parse_obj(doc)
+    assert cfg.iface("opt9").addresses == current.iface("opt9").addresses and cfg.ha.nodes == current.ha.nodes and cfg.ha.secret == current.ha.secret
 
 
 def test_one_firewall_keeps_the_address_the_office_uses():
@@ -447,6 +464,7 @@ def test_vpn_and_nagios(pems):
         "<row><name>check_load</name></row><row><name>check_wan_ip_em0</name></row><row><name>check_meu</name></row></config></nrpe></installedpackages>")
     cfg, notes = run(backup(body, "<opt1><enable/><if>ovpnc1</if><descr>VPN</descr></opt1>"), devices={"em0": "eth0", "em1": "eth1"})
     link = cfg.vpn.openvpn_links[0]
+    assert not link.enabled and said(notes, "vpn_monitoramento: veio desligada", "adapted")
     assert (link.id, link.server, link.port, link.auth, link.fallback_cipher, link.gateway) == (
         "vpnmonitor", "vpn.example.org", 5005, "SHA256", "AES-256-CBC", "linka_dhcp")
     assert link.networks == ["10.0.99.1"] and cfg.firewall.rules[0].interfaces == ["vpn_vpnmonitor"]
@@ -470,6 +488,7 @@ def test_ddns():
                             + d("route53", "<host>outro.example.org</host>") + "</dyndnses>"))
     [x] = cfg.services.ddns
     assert (x.provider, x.hostname, x.server, x.token, x.gateway) == ("dyndns2", "casa.example.org", "members.example.org", SECRET, "linka_dhcp")
+    assert not x.enabled and said(notes, "casa.example.org: veio desligado", "adapted")        # a test machine must not take the office's name
     assert said(notes, "outro.example.org", "skipped") and SECRET not in json.dumps(notes)
 
 

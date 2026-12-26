@@ -41,17 +41,19 @@ export function pfsense(body, ctx) {
   const all = () => [section("skipped", "Ficou de fora", "bad", "Nada disto passa para o ARGOS. Refaça à mão o que ainda for preciso."), section("adapted", "Foi adaptado", "warn", "Passa para o ARGOS, mas funciona de um jeito diferente. Leia antes de aplicar."), section("imported", "Veio igual", "good")];
 
   function show(send) {
-    const c = res.config, lan = (c?.interfaces || []).filter((i) => i.role === "lan").flatMap((i) => Object.values(i.addresses)[0] || []).map((a) => a.split("/")[0]), here = location.hostname, moves = isIp4(here) && lan.length > 0 && !lan.includes(here) && !(c.ha?.virtual_ips || []).some((x) => x.address.startsWith(here + "/"));
+    const c = res.config, lan = (c?.interfaces || []).filter((i) => i.role === "lan").flatMap((i) => i.addresses[res.node] || []).map((a) => a.split("/")[0]), here = location.hostname, moves = isIp4(here) && !here.startsWith("127.") && lan.length > 0 && !lan.includes(here) && !(c.ha?.virtual_ips || []).some((x) => x.address.startsWith(here + "/"));
+    const goto_ = `Abra https://${lan[0]}${location.port ? ":" + location.port : ""}, entre e confirme na barra em até 5 minutos.`;
     const out = h("div"), bad = res.errors.length > 0, go = btn("Importar e aplicar", async (e) => { const b = e.currentTarget; if (waiting()) return toast(HOLD, "warn");
-      if (!(await ask("Importar do pfSense", "As redes, regras, VPNs e filtros deste ARGOS serão trocados pelos do arquivo. Você terá 60 segundos para confirmar, ou tudo volta ao que era.", "Importar e aplicar"))) return;
+      if (!(await ask("Importar do pfSense", `As redes, regras, VPNs e filtros deste ARGOS serão trocados pelos do arquivo. ${moves ? "Você terá 5 minutos" : "Você terá 60 segundos"} para confirmar, ou tudo volta ao que era.`, "Importar e aplicar"))) return;
       await busy(b, async () => {
-        let done; try { done = await api("import/pfsense", { ...send, check: false, base_revision: res.revision }); } catch (x) { return mount(out, note("bad", h("strong", x.message), x.errors.length > 0 && h("ul", x.errors.map((y) => h("li", y.message))))); }
-        fresh = false; text = ""; file.value = ""; res = { ...res, notes: done.notes }; mount(setup); await loadConfig();
-        mount(report, h("div.stack", note("", h("strong", "Configuração importada, em teste"), h("p", "Confirme na barra desta página em até 60 segundos. A lista abaixo some ao sair desta tela.")), all()));
+        if (moves) mount(out, note("warn", h("strong", "O endereço do painel está mudando"), h("p", goto_), h("p", "Se a página nova não abrir, não faça nada: tudo volta sozinho ao que era.")));      // the answer may never arrive here
+        let done; try { done = await api("import/pfsense", { ...send, check: false, base_revision: res.revision }); } catch (x) { if (moves && x.code === "offline") return; return mount(out, note("bad", h("strong", x.message), x.errors.length > 0 && h("ul", x.errors.map((y) => h("li", y.message))))); }
+        fresh = false; text = ""; file.value = ""; res = { ...res, notes: done.notes }; mount(setup); if (!moves) await loadConfig();
+        mount(report, h("div.stack", note("", h("strong", "Configuração importada, em teste"), h("p", `${moves ? goto_ : "Confirme na barra desta página antes do fim da contagem."} A lista abaixo some ao sair desta tela.`)), all()));
       }); }, { kind: "primary", disabled: bad || !S.writable, k: "import" });
     mount(report, h("div.stack", bad && note("bad", h("strong", "Ainda não dá para importar"), h("ul", res.errors.map((x) => h("li", x.message)))), !S.writable && S.reason && note("warn", S.reason), all(),
       panel("3. Aplicar", h("div.stack.tight", kv([["Alta disponibilidade", c?.ha?.enabled ? tag("Vai ligar", "good") : tag("Desligada", "")], ["Rede interna", lan.join(", ") || "–"]]),
-        moves && note("warn", h("strong", `O painel muda de endereço para ${lan[0]}`), h("p", `Você está em ${here}. Depois de aplicar, abra https://${lan[0]}${location.port ? ":" + location.port : ""} para confirmar em 60 segundos. Talvez o seu computador precise receber um IP novo.`)), out, h("div", go)))));
+        moves && note("warn", h("strong", `O painel muda de endereço para ${lan[0]}`), h("p", `Você está em ${here}. Depois de aplicar, abra https://${lan[0]}${location.port ? ":" + location.port : ""} para confirmar em até 5 minutos. O seu computador precisa receber um IP novo: desligue e ligue a rede dele. Na tela do próprio firewall, use https://127.0.0.1:8443, que não muda.`)), out, h("div", go)))));
   }
 
   mount(body, panel("1. Escolha o arquivo", h("div.stack.tight", h("p", "No pfSense, abra Diagnostics, Backup & Restore e baixe o arquivo completo, sem senha. Nada muda até você aplicar no fim."), h("div.field", h("label", { for: "pfxml" }, "Arquivo config.xml"), file), h("div", open)), { sub: "O arquivo tem senhas e chaves. O ARGOS lê e não guarda uma cópia." }), setup, report);

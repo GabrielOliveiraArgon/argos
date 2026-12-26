@@ -35,6 +35,7 @@ MODULE_NAMES = ("network", "feeds", "firewall", "devices", "wan", "qos", "dns", 
                 "ha")                                # apply order
 ESSENTIAL = {"network", "firewall", "wan", "dns", "dhcp", "ha", "logs"}
 CONFIRM_S = 60
+MOVED_S = 300        # the panel changes address: the person needs a new IP, the new page, its certificate and the login
 LOCK_WAIT_S = 30
 KEEP_REVISIONS = 200
 
@@ -484,7 +485,7 @@ class Engine:
         with self._lock():
             if self.pending():
                 raise ApplyError([_err("", "há uma alteração aguardando confirmação")], "pending")
-            rev = self.current()[0]
+            rev, before, _ = self.current()
             if base is not None and base != rev:
                 raise ApplyError([_err("", "a configuração mudou desde que você a abriu, recarregue a página")], "stale")
             errors = self.validate(config)
@@ -502,8 +503,9 @@ class Engine:
                     m.apply(config, self.node, changed[m.name])
                 step, self._live = "", config
                 if confirm and rev:                  # the first revision has nothing to roll back to
-                    self._deadline = time.monotonic() + CONFIRM_S
-                    write_atomic(self._pending, _dump({**doc, "expires_at": time.time() + CONFIRM_S}), 0o600)
+                    wait = MOVED_S if self._own(before) - self._own(config) else CONFIRM_S
+                    self._deadline = time.monotonic() + wait
+                    write_atomic(self._pending, _dump({**doc, "expires_at": time.time() + wait}), 0o600)
                 else:
                     self._commit(doc)
             except BaseException as e:
@@ -515,6 +517,11 @@ class Engine:
                 raise ApplyError(errors, "failed")
         self._notify()
         return doc["revision"]
+
+    def _own(self, config: Config) -> set:
+        """Inside addresses where this machine's panel answers."""
+        return {a.partition("/")[0] for i in config.interfaces if i.role != "wan" for a in (i.addresses or {}).get(self.node, [])} | {
+            v.address.partition("/")[0] for v in config.ha.virtual_ips if config.ha.enabled}
 
     def confirm(self) -> Optional[int]:
         """The confirmed revision, or None if nothing was waiting (it may have expired)."""
