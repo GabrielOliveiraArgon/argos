@@ -248,7 +248,7 @@ def test_gateway_marks():
                           rule(id="pin", action="allow", interfaces=["lan"], gateway="gw2"),
                           rule(id="after", action="allow")]})
     assert 'iifname "wan0" ct state new ct mark set ct mark & 0xfffff000 | 0x101' in c["mark_in"]
-    assert 'oifname "wan1" ct state new ct mark & 0xfff == 0 fib saddr type != local ct mark set ct mark & 0xfffff000 | 0x102' in c["mark_pin"]
+    assert 'oifname "wan1" ct state new ct mark & 0xfff != 0x102 fib saddr type != local ct mark set ct mark & 0xfffff000 | 0x2000102' in c["mark_pin"]
     assert c["route_by_rule"][-1] == 'iifname { "lan0" } ct mark set ct mark & 0xfffff000 | 0x102 meta mark set 0x102 accept'
     assert 'fib daddr oifname { "wan0" }' in c["route_by_rule"][-2] and c["route_by_rule"][-2].endswith("accept")
     # A disabled gateway keeps its number but is not used.
@@ -567,7 +567,7 @@ def test_extras_open_only_what_the_contract_says():
     assert "0x1000000" not in off and "224.0.0.0/4" not in off
     # Whoever else writes the connection mark keeps the bit.
     marks = [x for name in c if name != "text" for x in c[name] if "ct mark set" in x]
-    assert marks and all(re.search(r"ct mark & 0xfff(ff000|00fff) \||ct mark \| 0xff000 ", x) for x in marks)
+    assert marks and all(re.search(r"ct mark & 0xfff(ff000|00fff) \||ct mark \| 0xff000$", x) for x in marks)
 
 
 def test_service_inputs(monkeypatch):
@@ -630,7 +630,7 @@ def test_open_connections_meet_the_blocking_rules_again():
     assert c["forward"][1] == "ct state established goto recheck_forward" and again[0] == "jump known" and again[-1] == "accept"
     # In their order, and nothing after the last one that blocks.
     assert again.index("meta l4proto tcp th dport { 80 } accept") < again.index(lines(again, "r_no")[0]) == len(again) - 2
-    assert lines(again, "r_no")[0].endswith("drop") and "ct mark set ct mark | 0xff000" in lines(again, "r_no")[0]
+    assert lines(again, "r_no")[0].endswith("goto cut_drop") and c["cut_drop"] == ["ct mark set ct mark | 0xff000", "drop"]
     assert c["recheck_input"] == ["accept"] and c["mark_pin"][-1] == "jump stamp"
     # A limit of connections only blocks above it, so one that is open is not touched.
     assert chains({"rules": [rule(max_conn_per_source=3)]})["recheck_forward"][-2:] == ["ct direction reply accept", "accept"]
@@ -638,7 +638,7 @@ def test_open_connections_meet_the_blocking_rules_again():
 
 def test_open_connections_when_the_hours_of_a_permission_end():
     c = chains({"rules": [rule(id="t", action="allow", interfaces=["lan"], schedule={"start": "08:00", "end": "18:00"}), rule(id="z", action="allow")]})["recheck_forward"]
-    end = c.index('iifname { "lan0" } ct mark set ct mark | 0xff000 drop')
+    end = c.index('iifname { "lan0" } goto cut_drop')
     # What any other rule or a port forward still lets pass goes on.
     assert c.index("accept") < end and c.index("ct status dnat accept") < end
 
@@ -664,3 +664,9 @@ def test_each_edition_is_another_number(monkeypatch):
     for now, after in ((1, 2), (254, 1), (255, 2)):         # 255 stands for a connection that was cut
         live[0] = f"ct mark & 0x000ff000 == 0x{now << 12:08x} accept"
         assert f"== {after << 12:#x} accept" in firewall.again()
+
+
+def test_one_sided_connections_pass_only_inside_one_network():
+    c = chains({"rules": [rule(id="no", interfaces=["lan"])]})["forward"]
+    loose = lines(c, "ct state invalid goto recheck_forward")
+    assert loose == ['iifname "lan0" oifname "lan0" ct state invalid goto recheck_forward'] and c.index(loose[0]) < c.index("ct state invalid drop")

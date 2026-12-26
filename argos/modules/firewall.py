@@ -257,22 +257,18 @@ class _Ruleset:
         last = len(rules) if timed else max((n for n, r in enumerate(rules, 1) if r.action != "allow"), default=0)
         if not last:
             return ["accept"]
-        cut = f"ct mark set ct mark | {CUT:#x}"
         out = ["jump known", "ct status expected accept", f"ct direction reply ct mark & {EDITION:#x} == {CUT:#x} drop",
                "ct direction reply accept", *opened]
         for r in rules[:last]:
             if r.action == "allow":
                 out += [f"{expr} accept".strip() for _, expr in self.match(r)]
             elif not r.max_conn_per_source:                 # that one matches only above its limit
-                end = f"{cut} counter name r_{r.id}" + (f" {_log(r.id, r.action)}" if r.log else "")
-                for _, expr in self.match(r):
-                    if r.action == "reject":                # only a reset ends an open TCP connection
-                        out += [f"{expr} meta l4proto tcp {end} reject with tcp reset"] if r.protocol in ("any", "tcp", "tcp_udp") else []
-                    out.append(f"{expr} {end} " + ("drop" if r.action == "drop" else "reject with icmpx admin-prohibited"))
+                log = f" {_log(r.id, r.action)}" if r.log else ""
+                out += [f"{expr} counter name r_{r.id}{log} goto cut_{r.action}".strip() for _, expr in self.match(r)]
         if timed:
             out.append("ct status dnat accept")
         for r in timed:
-            out += [f"{expr} {cut} drop" for _, expr in self.match(r.copy(update={"schedule": None}))]
+            out += [f"{expr} goto cut_drop".strip() for _, expr in self.match(r.copy(update={"schedule": None}))]
         return out + ["accept"]
 
     def services(self) -> List[str]:
@@ -379,7 +375,12 @@ class _Ruleset:
         thin = self.by_role("vpn") + [i.l3_device for i in self.cfg.by_role("wan") if i.mode == "pppoe"]
         out = [f"{way} {_names(thin)} tcp flags & (syn | rst) == syn tcp option maxseg size set rt mtu"
                for way in ("iifname", "oifname")] if thin else []
-        out += ["ct state established goto recheck_forward", "ct state related accept", "ct state invalid drop"] + self.not_public() + self.syn_guard()
+        out += ["ct state established goto recheck_forward", "ct state related accept"]
+        # Another router on the same network answers the client directly, so ARGOS sees one side and takes the rest for
+        # invalid. The two could talk without it, a connection starts by a packet that meets every rule, and the blocking
+        # rules still count here.
+        out += [f'iifname "{d}" oifname "{d}" ct state invalid goto recheck_forward' for d in self.inside]
+        out += ["ct state invalid drop"] + self.not_public() + self.syn_guard()
         if self.dns_guard():
             self.counters.add("r_encrypted_dns")
             out.append(f"iifname {_names(self.inside)} meta l4proto {{ tcp, udp }} th dport {{ 443, 853 }} jump dns_guard")
@@ -593,7 +594,7 @@ class _Ruleset:
             out += [(f'"{i.l3_device}"' + (f" meta nfproto {FAMILIES[v][0]}" if len(first) > 1 else ""), m) for v, m in first.items()]
         return out
 
-    # Bits of the connection mark: 0xfff the gateway, 0xf00000 the bandwidth class.
+    # Bits of the connection mark: 0xfff the gateway, 0xf00000 the bandwidth class, 0x2000000 the link came from the default route.
     def mark_in(self) -> List[str]:
         out = [f'iifname {d} ct state new ct mark set ct mark & 0xfffff000 | {m:#x}' for d, m in self._link_marks()]
         if self.wan:
@@ -603,9 +604,10 @@ class _Ruleset:
         return out
 
     def mark_pin(self) -> List[str]:
-        """A routed connection stays on the link it left by, even after the default route changes."""
-        return [f'oifname {d} ct state new ct mark & 0xfff == 0 fib saddr type != local '
-                f'ct mark set ct mark & 0xfffff000 | {m:#x}'
+        """A routed connection stays on the link it left by, even after the default route changes. Also when a rule had asked
+        for another link that is down: the mark of that one would take the connection there, with this one's address."""
+        return [f'oifname {d} ct state new ct mark & 0xfff != {m:#x} fib saddr type != local '
+                f'ct mark set ct mark & 0xfffff000 | {0x2000000 | m:#x}'
                 for d, m in self._link_marks()] + ["jump stamp"]
 
     def route_by_rule(self) -> List[str]:
@@ -681,6 +683,9 @@ class _Ruleset:
         ]
         body = [f"counter {c} {{ }}" for c in sorted(self.counters)] + self.alias_sets() + self.sets
         inner = {name: [rule] for name, rule in _edition(1).items()}
+        # A rule of its own for the mark: a packet without a connection stops there, and must still be dropped.
+        cut = f"ct mark set ct mark | {CUT:#x}"
+        inner.update(cut_drop=[cut, "drop"], cut_reject=[cut, "meta l4proto tcp reject with tcp reset", "reject with icmpx admin-prohibited"])
         inner.update(recheck_input=self.recheck("input", self.opened()), recheck_forward=self.recheck("forward"))
         for name, rules in self._wait_for_lists({**inner, **{name: [hook, *rules] for name, hook, rules in chains}}).items():
             body += [f"chain {name} {{", *(f"\t{r}" for r in rules), "}"]

@@ -72,6 +72,8 @@ Complements ARCHITECTURE.md and wins where they differ. Only the integrator edit
 ## Marks
 - The outgoing gateway mark is set only on routed (forwarded) connections, not on ARGOS's own traffic.
 - Mask 0xfff belongs to the firewall: a new connection gets 0x100+n for the gateway it leaves by, saved in the ct mark.
+- Bit 0x2000000 of the connection mark: the link came from the default route, not from a rule nor from the link the connection came in by.
+  When a gateway with `take_back` carries traffic again, wan ends the connections with this bit on the links that stood in.
 - The wan probe sets SO_MARK 0x10000+n, with its own `ip rule` that stays in place while the gateway is down.
   The firewall must let that mark through untouched and never copy it into the ct mark.
 - Mask 0xf00000 is the bandwidth class: n << 20 for class n (1-based index in cfg.qos.classes). The firewall sets it from

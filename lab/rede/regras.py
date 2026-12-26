@@ -1,45 +1,18 @@
 """Rules: what passes through the firewall and what reaches the firewall itself."""
 import datetime
 import socket
-import struct
 import threading
 import time
 from zoneinfo import ZoneInfo
 
-from conf import *
-from mundo import *
-from mundo import sh as em
+from comum import *
 
-no = No("a")
-LAN = {"interfaces": ["lan"]}
+area("RG")
 
 
 def prepara():
     no.ligar()
 
-
-def R(situacao, esperado, rules, probes, area="RG", **more):
-    """One situation: the rules, and what each probe must find."""
-    def run():
-        no.aplica(rules if isinstance(rules, dict) else conf(rules=rules, **more))
-        return confere_todas(probes)
-    return Caso(area, situacao, esperado, run)
-
-
-def tcp(*ports, **k):
-    return {**LAN, "protocol": "tcp", "destination": {"ports": list(ports), **k}}
-
-
-def de(*addresses, **k):
-    return {**LAN, "source": {"addresses": list(addresses), **k}}
-
-
-def para(*addresses, **k):
-    return {**LAN, "destination": {"addresses": list(addresses), **k}}
-
-
-X = "9.9.9.9"
-FECHADO = {"action": "drop", **LAN}
 
 # ---------- protocol and port ----------
 R("Firewall sem nenhuma regra criada", "nada sai da rede, e o painel continua abrindo", [],
@@ -126,10 +99,6 @@ R("Origem IPv4 com destino IPv6 na mesma regra", "a combinação impossível nã
 # ---------- aliases ----------
 def ALI(situacao, esperado, aliases, rules, probes):
     R(situacao, esperado, conf(rules=rules, fw={"aliases": aliases}), probes)
-
-
-def usa(*a, side="source", **k):
-    return {**LAN, side: {"address_aliases": list(a), **k}}
 
 
 GRUPO = {"id": "chefia", "kind": "address", "values": ["192.168.50.12", "192.168.50.14"]}
@@ -366,16 +335,6 @@ R("Bloqueio de saída de e-mail (25) com liberação só do servidor", "o servid
 
 
 # ---------- number of connections ----------
-def abre_varias(ns, n, port, dest=X, src=None):
-    got = []
-    for _ in range(n):
-        try:
-            got.append(conecta(ns, dest, port, src))
-        except OSError as e:
-            got.append(e)
-    return got
-
-
 @caso("RG", "Limite de 3 conexões por computador", "a quarta não abre, e o computador ao lado tem as três dele")
 def _():
     servidores.abrir("tcp", 7001)
@@ -462,50 +421,6 @@ H("Bloqueio só no horário de trabalho, agora fora dele", "não bloqueia", lamb
 
 
 # ---------- records and counters ----------
-def registros(seconds, act):
-    """What the kernel hands to log group 5 while act() runs: the prefixes."""
-    with dentro("fwa"):
-        s = socket.socket(socket.AF_NETLINK, socket.SOCK_RAW, 12)
-    with s:
-        s.bind((0, 0))
-        for command in (struct.pack("=HHB3x", 5, 1, 1),                    # attribute 1 (command): bind to the group
-                        struct.pack("=HHIBx", 10, 2, socket.htonl(128), 2) + b"\0\0"):      # attribute 2 (mode): copy the packet
-            body = struct.pack("=BBH", 0, 0, socket.htons(5)) + command
-            s.send(struct.pack("=IHHII", 16 + len(body), 0x401, 1, 1, 0) + body)
-        time.sleep(0.05)
-        act()
-        found, end = [], time.monotonic() + seconds
-        while (left := end - time.monotonic()) > 0 and ouvir([s], left):
-            data, at = s.recv(65536), 0
-            while at + 16 <= len(data):
-                size, kind = struct.unpack("=IH", data[at:at + 6])
-                if kind == 0x400:
-                    p = at + 20
-                    while p + 4 <= at + size:
-                        n, attr = struct.unpack("=HH", data[p:p + 4])
-                        if n < 4:
-                            break
-                        if attr & 0x7fff == 10:
-                            found.append(data[p + 4:p + n].rstrip(b"\0").decode())
-                        p += (n + 3) & ~3
-                at += max((size + 3) & ~3, 16)
-        return found
-
-
-def LOG(situacao, esperado, doc, probes, want=(), never=()):
-    def run():
-        no.aplica(doc)
-        prepara_portas(probes)
-        got = registros(1.3, lambda: [sonda(p) for p in probes])
-        return [f"faltou {w!r} em {got}" for w in want if w not in got] + [f"apareceu {w!r}" for w in never if w in got]
-    Caso("RG", situacao, esperado, run)
-
-
-def prepara_portas(probes):
-    import mundo
-    mundo.prepara(probes)
-
-
 LOG("Regra que libera, com registro ligado", "a passagem é registrada com o nome da regra", conf(rules=[{**tcp("80"), "id": "web", "log": True}]), [f"tcp pc>{X}:80"], ["argos:web:allow "])
 LOG("Regra que bloqueia, com registro ligado", "o bloqueio é registrado uma vez, e não como bloqueio geral",
     conf(rules=[{**tcp("80"), "id": "web", "action": "drop", "log": True}]), [f"tcp pc>{X}:80"], ["argos:web:drop "], ["argos:default:drop "])
@@ -536,17 +451,6 @@ def _():
 
 
 # ---------- refused before doing harm ----------
-def NAO(situacao, doc, words, area="RG"):
-    def run():
-        no.aplica(conf())
-        rev = no.estado()["revision"]
-        out = no.pede("apply", doc=doc() if callable(doc) else doc)
-        text = "; ".join(out["errors"])
-        return ([] if words in text else [f"mensagem: {text or 'aceita'}"]) + ([] if no.estado()["revision"] == rev else ["a revisão mudou"]) \
-            + confere_todas({f"tcp pc>{X}:80": "abre"})
-    Caso(area, situacao, f"é recusado com explicação (\"{words}\") e nada muda na rede", run)
-
-
 NAO("Faixa de portas invertida (100-50)", conf(rules=[tcp("100-50")]), "porta inválida")
 NAO("Porta 0", conf(rules=[tcp("0")]), "porta inválida")
 NAO("Porta em regra de ping", conf(rules=[{**LAN, "protocol": "icmp", "destination": {"ports": ["80"]}}]), "portas exigem o protocolo")
@@ -564,30 +468,6 @@ NAO("Porta do painel igual à do SSH", conf(system={"ssh_port": 8443}), "já é 
 
 
 # ---------- a block reaches what is already open (complaint R01) ----------
-def corta(situacao, esperado, before, after, cut, port=5500, src="192.168.50.10", ns="pc", dest=X, others=(), espera=3, area="RG", reclamacao="R01"):
-    """Opens a connection under `before`, loads `after` and looks at it. others: connections that must go on."""
-    def run():
-        no.aplica(before() if callable(before) else before)
-        servidores.abrir("tcp", port)
-        c = conecta(ns, dest, port, src)
-        rest = []
-        for o_ns, o_dest, o_port, o_src in others:
-            servidores.abrir("tcp", o_port)
-            rest.append(conecta(o_ns, o_dest, o_port, o_src))
-        bad = [] if c.viva() and all(o.viva() for o in rest) else ["não abriu antes"]
-        doc = after() if callable(after) else after
-        if doc is not None:
-            no.aplica(doc)
-        alive = c.viva(espera)
-        if alive == cut:
-            bad.append("a conexão aberta continuou" if cut else "a conexão aberta caiu")
-        bad += [f"caiu também a conexão {o}" for o, k in zip(others, rest) if not k.viva()]
-        for k in [c, *rest]:
-            k.fecha()
-        return bad
-    Caso(area, f"{situacao} ({reclamacao})" if reclamacao else situacao, esperado, run)
-
-
 BLOQ = {**LAN, "action": "drop", "protocol": "tcp"}
 OUTRAS = [("pc", X, 5501, "192.168.50.10"), ("pc2", X, 5500, None)]
 UM = {**BLOQ, "source": {"addresses": ["192.168.50.10"]}, "destination": {"ports": ["5500"]}}

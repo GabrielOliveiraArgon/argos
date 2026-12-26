@@ -98,7 +98,7 @@ def predio():
                f"ip route add default via {v4}.1; ip -6 route add default via {v6}::1")
     # the pc has more addresses, for rules that look at the source
     sh("pc", f"for n in 12 13 14 77; do ip addr add 192.168.50.$n/24 dev eth0; ip addr add {LAN6}::$n/64 dev eth0 nodad preferred_lft 0; done")
-    sh("roteador", "sysctl -qw net.ipv4.ip_forward=1; ip addr add 10.20.0.1/16 dev lo; ip addr add 10.20.5.5/32 dev lo; ip addr add 10.21.0.1/24 dev lo")
+    sh("roteador", "sysctl -qw net.ipv4.ip_forward=1; ip addr add 10.20.0.1/16 dev lo; ip addr add 10.20.5.5/32 dev lo; ip addr add 10.21.0.1/24 dev lo; ip addr add 2001:db8:70::1/64 dev lo nodad")
     for n, net, net6 in ((1, "198.51.100", "2001:db8:1"), (2, "203.0.113", "2001:db8:2")):
         isp = f"isp{n}"
         ponte(isp, "rua")
@@ -110,7 +110,7 @@ def predio():
                   f"ip route add {net}.0/24 via 10.255.{n}.2; ip -6 route add {net6}::/64 via 2001:db8:ff{n}::2")
     # The internet: monitors, sites and people outside.
     sh("net", "sysctl -qw net.ipv4.ip_forward=1 net.ipv6.conf.all.forwarding=1; "
-              "for a in 1.1.1.1 1.0.0.1 9.9.9.9 8.8.4.4 177.10.0.5 177.10.0.6 45.33.32.156 104.16.0.1; do ip addr add $a/32 dev lo; done; "
+              "for a in 1.1.1.1 1.0.0.1 9.9.9.9 8.8.4.4 177.10.0.5 177.10.0.6 45.33.32.156 104.16.0.1; do ip addr add $a/32 dev lo; done; ip route add local 104.16.0.0/24 dev lo; "
               "for a in 2600:9::9 2600:9::10 2600:1::1 2600:2::1; do ip addr add $a/128 dev lo nodad; done")
     cabo("filial", "eth0", "net", "filial")
     sh("net", "ip addr add 179.20.0.1/24 dev filial")
@@ -429,6 +429,9 @@ pool = futures.ThreadPoolExecutor(24)
 
 def confere_todas(probes):
     prepara(probes)
+    for p, w in probes.items():                              # a redirect may lead to another port
+        if (port := re.match(r"abre \w+:(\d+)", w)) and p.startswith(("tcp", "udp")):
+            servidores.abrir(p[:3], int(port[1]))
     wrong = {p: w for p, w in zip(probes, pool.map(lambda x: confere(*x), probes.items())) if w}
     # A busy machine answers late: what failed must fail again, alone.
     return [w for w in (confere(p, probes[p]) for p in wrong) if w]
