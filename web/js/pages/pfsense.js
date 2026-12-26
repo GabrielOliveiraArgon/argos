@@ -21,12 +21,12 @@ export function pfsense(body, ctx) {
 
   /** Cards and, when the old one was a pair, the addresses of the other firewall. */
   function match() {
-    const { ports, config, notes } = res, pair = notes.some((n) => n.section === "Alta disponibilidade"), nets = pair ? (config?.interfaces || []).filter((i) => i.mode === "static" && v4(i) && Object.keys(i.addresses).length < 2) : [];
+    const { ports, config, notes, peers = {} } = res, pair = notes.some((n) => n.section === "Alta disponibilidade"), nets = pair ? (config?.interfaces || []).filter((i) => i.mode === "static" && v4(i) && Object.keys(i.addresses).length < 2) : [];
     const once = (k) => (v, o) => (v !== SKIP && ports.some((_, i) => `c${i}` !== k && o[`c${i}`] === v) ? "Esta placa já foi escolhida em outra linha." : null);
     const f = form([...ports.map((p, i) => ({ k: `c${i}`, label: `${p.interfaces.join(", ")} (era ${p.name})`, type: "select", req: true, check: once(`c${i}`), opts: [["", "Escolha a placa"], [SKIP, "Não usar esta placa"], ...cards.map((d) => [d.device, `${d.device} · ${d.mac} · ${d.up ? "com cabo" : "sem cabo"}`])] })),
       { k: "skipnote", type: "note", if: (o) => ports.some((_, i) => o[`c${i}`] === SKIP), label: note("warn", h("strong", "O que depende da placa não usada fica de fora"), h("p", "Isso inclui a rede dela, as regras e a VPN presa àquele link, como a do monitoramento. O relatório mostra item por item.")) },
-      ...(nets.length ? [{ k: "pairnote", type: "note", label: note("warn", h("strong", "O pfSense fazia par com outro firewall"), h("p", "A alta disponibilidade só liga se você informar os endereços do outro firewall. Sem eles, o IP virtual vira um endereço fixo deste firewall.")) }] : []),
-      ...nets.map((i, n) => ({ k: `p${n}`, label: `Endereço do outro firewall em ${i.description || i.id} (opcional)`, check: V.cidr, ph: "192.168.0.3/24", help: `Este firewall usa ${v4(i)}. O outro precisa ser diferente, na mesma rede.` }))], Object.fromEntries(ports.map((_, i) => [`c${i}`, ""])));
+      ...(nets.length ? [{ k: "pairnote", type: "note", label: note("warn", h("strong", "O pfSense fazia par com outro firewall"), h("p", "Com dois firewalls, informe o endereço do outro: o IP virtual continua sendo o gateway dos computadores e passa para o firewall que estiver no ar. Com um só, deixe vazio: o mesmo IP fica fixo neste.")) }] : []),
+      ...nets.map((i, n) => ({ k: `p${n}`, label: `Endereço do outro firewall em ${i.description || i.id}`, req: S.draft.ha.enabled, check: V.cidr, ph: "192.168.0.3/24", help: `Este firewall usa ${v4(i)}. ${peers[i.id] ? `Sugestão: ${peers[i.id]}, que não aparece em uso no arquivo. Confira se é o do outro firewall.` : "O outro precisa ser diferente, na mesma rede."}` }))], { ...Object.fromEntries(ports.map((_, i) => [`c${i}`, ""])), ...(S.draft.ha.enabled && Object.fromEntries(nets.map((i, n) => [`p${n}`, peers[i.id] || ""]))) });
     const go = h("button.btn.primary", { type: "submit" }, "Conferir"); f.el.style.display = ""; f.el.classList.add("stack"); f.el.append(h("div", go));
     const stale = () => { if (fresh) { fresh = false; mount(report, note("", "Você mudou uma escolha. Confira de novo para ver o relatório.")); } };
     f.el.addEventListener("input", stale); f.el.addEventListener("change", stale);
@@ -38,7 +38,7 @@ export function pfsense(body, ctx) {
 
   const lines = (list) => table([{ label: "Parte", cell: (n) => h("strong", n.section) }, { label: "O que aconteceu", full: true, cell: (n) => h("span.break", n.text) }], list);
   const section = (status, title, tone, sub) => { const l = res.notes.filter((n) => n.status === status); return l.length > 0 && panel(h("span", title, " ", tag(status === "imported" ? plural(l.length, "parte", "partes") : plural(l.length, "item", "itens"), tone)), lines(l), { flush: true, sub }); };
-  const all = () => [section("skipped", "Ficou de fora", "bad", "Nada disto passa para o ARGOS. Refaça à mão o que ainda for preciso."), section("adapted", "Foi adaptado", "warn", "Passa para o ARGOS, mas funciona de um jeito diferente. Leia antes de aplicar."), section("imported", "Veio igual", "good")];
+  const all = () => [section("skipped", "Ficou de fora", "bad", "Nada disto passa para o ARGOS. Refaça à mão o que ainda for preciso."), section("adapted", "Foi adaptado", "warn", "Passa para o ARGOS, mas funciona de um jeito diferente. Leia antes de aplicar."), section("imported", "Veio igual", "good"), section("covered", "Não precisa de nada", "", "O ARGOS já faz, ou já estava desligado no pfSense.")];
 
   function show(send) {
     const c = res.config, lan = (c?.interfaces || []).filter((i) => i.role === "lan").flatMap((i) => i.addresses[res.node] || []).map((a) => a.split("/")[0]), here = location.hostname, moves = isIp4(here) && !here.startsWith("127.") && lan.length > 0 && !lan.includes(here) && !(c.ha?.virtual_ips || []).some((x) => x.address.startsWith(here + "/"));
@@ -52,7 +52,7 @@ export function pfsense(body, ctx) {
         mount(report, h("div.stack", note("", h("strong", "Configuração importada, em teste"), h("p", `${moves ? goto_ : "Confirme na barra desta página antes do fim da contagem."} A lista abaixo some ao sair desta tela.`)), all()));
       }); }, { kind: "primary", disabled: bad || !S.writable, k: "import" });
     mount(report, h("div.stack", bad && note("bad", h("strong", "Ainda não dá para importar"), h("ul", res.errors.map((x) => h("li", x.message)))), !S.writable && S.reason && note("warn", S.reason), all(),
-      panel("3. Aplicar", h("div.stack.tight", kv([["Alta disponibilidade", c?.ha?.enabled ? tag("Vai ligar", "good") : tag("Desligada", "")], ["Rede interna", lan.join(", ") || "–"]]),
+      panel("3. Aplicar", h("div.stack.tight", kv([["Nome deste firewall", c?.ha?.nodes?.[res.node]?.name || "–"], ["Alta disponibilidade", c?.ha?.enabled ? tag("Vai ligar", "good") : tag("Desligada", "")], ["Gateway dos computadores", [...new Set((c?.dhcp || []).map((x) => x.router).filter(Boolean))].join(", ") || "–"], ["Rede interna", lan.join(", ") || "–"]]),
         moves && note("warn", h("strong", `O painel muda de endereço para ${lan[0]}`), h("p", `Você está em ${here}. Depois de aplicar, abra https://${lan[0]}${location.port ? ":" + location.port : ""} para confirmar em até 5 minutos. O seu computador precisa receber um IP novo: desligue e ligue a rede dele. Na tela do próprio firewall, use https://127.0.0.1:8443, que não muda.`)), out, h("div", go)))));
   }
 

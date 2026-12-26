@@ -11,7 +11,7 @@ from argos import api, pfsense
 from argos.auth import unseal
 from argos.model import Config
 from argos.modules import dhcp, dns, firewall, vpn
-from argos.pfsense import Refused, convert, merge
+from argos.pfsense import Import, Refused, convert, merge
 from test_api import X, ready, s, sync_router, writable  # noqa: F401  (fixtures)
 from test_core import PW
 
@@ -52,7 +52,7 @@ def run(xml, **kw):
     cfg = Config.parse_obj(doc)
     for module in (firewall, dns, dhcp):
         module.module.render(cfg, kw.get("node", "a"))
-    assert {n["status"] for n in notes} <= {"imported", "adapted", "skipped"}
+    assert {n["status"] for n in notes} <= {"imported", "adapted", "skipped", "covered"}
     return cfg, notes
 
 
@@ -147,7 +147,7 @@ def test_ipv6_only_where_the_office_really_had_it():
     r = rules("<rule><type>pass</type><interface>lan</interface><ipprotocol>inet6</ipprotocol><source><network>lan</network></source><destination><any/></destination></rule>")
     v6 = "<dhcpdv6><lan><ramode>{}</ramode></lan></dhcpdv6>"
     cfg, notes = run(backup(v6.format("disabled") + r, wan=wan, lan=lan))
-    assert all(i.ipv6 == "none" and not i.ipv6_from for i in cfg.interfaces) and not cfg.firewall.rules and said(notes, "IPv6 automático", "skipped")
+    assert all(i.ipv6 == "none" and not i.ipv6_from for i in cfg.interfaces) and not cfg.firewall.rules and said(notes, "IPv6 automático", "covered")
     cfg, _ = run(backup(v6.format("assist") + r, wan=wan, lan=lan))
     assert [(i.ipv6, i.ipv6_from, i.ipv6_subnet) for i in cfg.interfaces] == [("auto", None, 0), ("none", "wan", 10)]
     assert cfg.firewall.rules[0].family == "ipv6" and not cfg.firewall.rules[0].source.addresses
@@ -184,6 +184,33 @@ def test_a_working_pair_keeps_its_own_sync_addresses():
     merge(doc, current)
     cfg = Config.parse_obj(doc)
     assert cfg.iface("opt9").addresses == current.iface("opt9").addresses and cfg.ha.nodes == current.ha.nodes and cfg.ha.secret == current.ha.secret
+
+
+def test_name_gateway_and_the_neighbour():
+    more = ("<system><hostname>frw01-casa</hostname><domain>casa.example.org</domain></system><unbound><enable/></unbound>"
+            "<dhcpd><lan><enable/><range><from>192.0.2.10</from><to>192.0.2.99</to></range><gateway>192.0.2.1</gateway></lan></dhcpd>")
+    cfg, notes = run(backup(CARP + more, SYNC), peer={"lan": "192.0.2.3/24"})
+    assert [n.name for n in cfg.ha.nodes.values()] == ["frw01-casa", "frw02-casa"] and said(notes, "frw01-casa", "imported")
+    assert [(r.name, r.value) for r in cfg.dns.records] == [("frw01-casa.casa.example.org", "192.0.2.2"), ("frw02-casa.casa.example.org", "192.0.2.3")]
+    assert cfg.dhcp[0].router == "192.0.2.1" == cfg.ha.virtual_ips[0].address.split("/")[0] and said(notes, "gateway dos computadores", "imported")
+    assert Import(backup(CARP + more, SYNC)).suggest() == {"lan": "192.0.2.3/24"}          # .1 is the virtual one
+    used = more.replace("</lan></dhcpd>", "<staticmap><mac>02:00:00:00:00:01</mac><ipaddr>192.0.2.3</ipaddr></staticmap></lan></dhcpd>")
+    assert Import(backup(CARP + used, SYNC)).suggest() == {"lan": "192.0.2.4/24"}
+    assert Import(backup(more)).suggest() == {}
+
+
+def test_what_argos_already_does_is_not_listed_as_lost():
+    packages = "".join(f"<package><name>{n}</name></package>" for n in ("Cron", "ntopng", "node_exporter", "pfBlockerNG", "outro"))
+    jobs = "".join(f"<item><minute>1</minute><hour>2</hour><mday>*</mday><month>*</month><wday>*</wday><command>{c}</command></item>"
+                   for c in ("/usr/bin/nice -n20 /etc/rc.dyndns.update", "/root/meu.sh " + SECRET))
+    r6 = rule(name="seis").replace("inet<", "inet6<").replace("<source><any/></source>", "<source><network>lan</network></source>")
+    cfg, notes = run(backup(f"<installedpackages>{packages}<pfblockerng/></installedpackages><cron>{jobs}</cron>" + rules(r6),
+                            wan=WAN.replace("</wan>", "<blockpriv/></wan>")))
+    assert all(said(notes, x, "covered") for x in ("Cron:", "ntopng:", "pfBlockerNG:", "seis [")) and said(notes, "outro:", "skipped")
+    assert "node_exporter" in cfg.packages and said(notes, "servidores Prometheus", "adapted") and cfg.iface("wan").block_private
+    assert len(said(notes, "tarefa criada à mão")) == 1 and said(notes, "/root/meu.sh", "skipped") and SECRET not in json.dumps(notes)
+    _, notes = run(backup("<installedpackages><package><name>pfBlockerNG</name></package><pfblockerng><config><a>1</a></config></pfblockerng></installedpackages>"))
+    assert said(notes, "pfBlockerNG: escolha", "skipped")
 
 
 def test_one_firewall_keeps_the_address_the_office_uses():
@@ -390,7 +417,7 @@ def test_restricted_sites():
     assert "pessoas" not in p and said(notes, "Pessoas", "skipped") and said(notes, "pasta", "skipped") and said(notes, "a..b", "skipped")
     scope = cfg.dhcp[0]                              # another machine is the router: the DNS must still be ARGOS, or nothing opens
     assert (scope.router, scope.dns, [r.hostname for r in scope.reservations]) == ("192.0.2.254", ["192.0.2.2"], ["micro-1"])
-    assert said(notes, "só o DNS do ARGOS", "adapted") and said(notes, "nmap", "skipped") and not said(notes, "squid3")
+    assert said(notes, "só o DNS do ARGOS", "adapted") and said(notes, "nmap", "covered") and not said(notes, "squid3")
 
 
 def test_dns_names_and_servers():

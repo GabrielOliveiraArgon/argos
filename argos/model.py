@@ -162,6 +162,7 @@ class Interface(Item):
     vlan_parent: Optional[str] = Field(None, regex=IFNAME)
     vlan_id: Optional[int] = Field(None, ge=1, le=4094)
     mtu: Optional[int] = Field(None, ge=1280, le=9216)
+    block_private: bool = False                      # WAN: refuse new connections that claim a private or reserved source
     mac_address: Dict[NodeId, str] = {}              # node -> MAC to use instead of the card's own; never the same on both
     bond_mode: Literal["active-backup", "802.3ad", "balance-xor"] = "active-backup"   # the last two need the switch set up for it
 

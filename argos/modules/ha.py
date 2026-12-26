@@ -29,8 +29,14 @@ PREEMPT_DELAY = 30                  # a returning node first copies connections 
 # Runs without the daemon, so a takeover never depends on it.
 SCRIPT = f"""#!/bin/sh
 # keepalived calls: INSTANCE <name> <state> <priority>
+# A reload of keepalived ends the scripts still running and may not call them again: the state would stay the old one.
+trap '' TERM
 exec 9>{RUN}/ha.lock
 flock 9
+# Two calls in a row may get the lock in the wrong order: one that began before the last to run has nothing to say.
+me=$(($(cut -d' ' -f22 /proc/$$/stat) * 4194304 + $$))    # when it began, then the process number
+[ "$me" -gt "$(cat {RUN}/ha.last 2>/dev/null || echo 0)" ] || exit 0
+echo "$me" >{RUN}/ha.last
 ct() {{ # at boot conntrackd may still be opening its socket
     [ -e {CONNTRACKD} ] || return 0
     for try in 1 2 3 4 5; do conntrackd -C {CONNTRACKD} "$1" && return 0; sleep 0.2; done

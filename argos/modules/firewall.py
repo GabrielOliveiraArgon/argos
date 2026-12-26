@@ -101,6 +101,12 @@ def _schedule(s: Schedule, tz: str) -> List[str]:
 
 
 # ---------- renderer ----------
+
+NOT_PUBLIC4 = ["0.0.0.0/8", "10.0.0.0/8", "100.64.0.0/10", "127.0.0.0/8", "169.254.0.0/16", "172.16.0.0/12", "192.0.0.0/24", "192.0.2.0/24",
+               "192.168.0.0/16", "198.18.0.0/15", "198.51.100.0/24", "203.0.113.0/24", "224.0.0.0/3"]
+NOT_PUBLIC6 = ["::/128", "::1/128", "2001:db8::/32", "fc00::/7"]
+
+
 class _Ruleset:
     def __init__(self, cfg: Config, node: str):
         self.cfg, self.node, self.fw = cfg, node, cfg.firewall
@@ -242,6 +248,12 @@ class _Ruleset:
     def web_ports(self) -> str:
         return _set(_ports([str(self.cfg.system.web_port), str(self.cfg.system.ssh_port)]))
 
+    def not_public(self) -> List[str]:
+        """Sources that cannot come from the internet, on the links that ask for it. The answers to what left from here pass."""
+        links = [i.l3_device for i in self.cfg.by_role("wan") if i.block_private]
+        return [f"iifname {_names(links)} ct state new {key} saddr {_set(nets)} counter name r_default drop"
+                for key, nets in (("ip", NOT_PUBLIC4), ("ip6", NOT_PUBLIC6))] if links else []
+
     def input(self) -> List[str]:
         cfg, web = self.cfg, self.web_devices()
         out = ['iifname "lo" accept', "ct state established,related accept",
@@ -263,6 +275,7 @@ class _Ruleset:
         if self.auto6:
             # The request goes to a multicast address, so the answer is not "established".
             out.append(f"iifname {_names(list(self.auto6.values()))} ip6 saddr fe80::/10 udp dport 546 accept")
+        out += self.not_public()                     # after DHCP: the operator's server may have a private address
         if self.locked:
             # A question on this port opens addresses for the group, so nobody else may ask there.
             ports = "meta l4proto { tcp, udp } th dport " + _set([str(x.port) for x in self.locked.values()])
@@ -314,7 +327,7 @@ class _Ruleset:
         thin = self.by_role("vpn") + [i.l3_device for i in self.cfg.by_role("wan") if i.mode == "pppoe"]
         out = [f"{way} {_names(thin)} tcp flags & (syn | rst) == syn tcp option maxseg size set rt mtu"
                for way in ("iifname", "oifname")] if thin else []
-        out += ["ct state established,related accept", "ct state invalid drop"] + self.syn_guard()
+        out += ["ct state established,related accept", "ct state invalid drop"] + self.not_public() + self.syn_guard()
         if self.dns_guard():
             self.counters.add("r_encrypted_dns")
             out.append(f"iifname {_names(self.inside)} meta l4proto {{ tcp, udp }} th dport {{ 443, 853 }} jump dns_guard")

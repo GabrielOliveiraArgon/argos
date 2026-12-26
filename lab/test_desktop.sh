@@ -61,14 +61,22 @@ state "instalado"
 for h in fw1 fw2; do $h "systemd-run -q --on-active=1 systemctl reboot"; done; sleep 15; for h in fw1 fw2; do wait_for 60 $h true; done; state "depois de reiniciar"
 
 echo "== importar o arquivo do segundo pfSense, com outra rede, no firewall 1"
-python3 - "$TMP/import.json" <<'PY'
-import json, sys
+PYTHONPATH="$HERE" python3 -W ignore - "$TMP/import.json" <<'PY'
+import base64, json, sys
+from argos.modules import vpn
+ca = vpn.openvpn_authority(); cert, key = vpn.issue("cliente", "client", ca["ca_cert"], ca["ca_key"]); b64 = lambda x: base64.b64encode(x.encode()).decode()
 card = lambda k, dev, name, more: f"<{k}><enable/><if>{dev}</if><descr>{name}</descr>{more}</{k}>"
 ip = lambda a, n: f"<ipaddr>{a}</ipaddr><subnet>{n}</subnet>"
-xml = ("<?xml version='1.0'?><pfsense><version>23.3</version><interfaces>" + card("wan", "em0", "LINKA", "<ipaddr>dhcp</ipaddr>") + card("lan", "em2", "LAN", ip("192.168.60.3", 24))
-       + card("opt1", "em1", "LINKB", "<ipaddr>dhcp</ipaddr>") + card("opt2", "em3", "SYNC", ip("10.99.0.2", 30)) + "</interfaces>"
+xml = ("<?xml version='1.0'?><pfsense><version>23.3</version><interfaces>" + card("wan", "em0", "LINKA", "<ipaddr>dhcp</ipaddr><blockpriv/>") + card("lan", "em2", "LAN", ip("192.168.60.3", 24))
+       + card("opt3", "ovpnc1", "VPN", "") + card("opt1", "em1", "LINKB", "<ipaddr>dhcp</ipaddr>") + card("opt2", "em3", "SYNC", ip("10.99.0.2", 30)) + "</interfaces>"
        "<virtualip><vip><mode>carp</mode><interface>lan</interface><vhid>7</vhid><advskew>100</advskew><uniqid>a</uniqid><subnet>192.168.60.1</subnet><subnet_bits>24</subnet_bits></vip></virtualip>"
        "<hasync><pfsyncinterface>opt2</pfsyncinterface><pfsyncpeerip>10.99.0.1</pfsyncpeerip></hasync>"
+       "<system><hostname>frw02-casa</hostname><domain>casa.example.org</domain></system><unbound><enable/></unbound>"
+       "<installedpackages><package><name>node_exporter</name></package></installedpackages>"
+       f"<ca><refid>c1</refid><crt>{b64(ca['ca_cert'])}</crt></ca><cert><refid>k1</refid><crt>{b64(cert)}</crt><prv>{b64(key)}</prv></cert>"
+       "<openvpn><openvpn-client><vpnid>1</vpnid><protocol>UDP4</protocol><dev_mode>tun</dev_mode><interface>wan</interface><mode>p2p_tls</mode>"
+       "<server_addr>vpn.example.org</server_addr><server_port>5005</server_port><description>monitor</description><caref>c1</caref><certref>k1</certref>"
+       "<data_ciphers>AES-256-GCM</data_ciphers><data_ciphers_fallback>AES-256-CBC</data_ciphers_fallback><digest>SHA256</digest></openvpn-client></openvpn>"
        "<dyndnses><dyndns><enable/><type>noip</type><host>casa.example.org</host><username>u</username><password>x</password><interface>wan</interface></dyndns></dyndnses>"
        "<filter><rule><type>pass</type><interface>lan</interface><ipprotocol>inet</ipprotocol><source><any/></source><destination><any/></destination></rule></filter></pfsense>")
 json.dump({"file": xml, "devices": {"em0": "mgmt0", "em1": "wan1", "em2": "lan0", "em3": "sync0"}, "peer": {"lan": "192.168.60.2/24"}, "check": False}, open(sys.argv[1], "w"))
@@ -85,6 +93,13 @@ bring; sleep 100; check "depois de 100 s ainda dá para entrar no endereço novo
 check "confirmar" web 2:8443/api/config/confirm "-f -X POST -d {}"
 state "importado"
 check "o firewall 2 recebeu a mesma revisão" wait_for 20 same
+check "o painel mostra o nome do pfSense" fw1 "curl -ks https://127.0.0.1:8443/api/session; grep -o 'frw0[12]-casa' /etc/argos/config.json | sort -u | tr '\n' ' ' | grep 'frw01-casa frw02-casa'"
+check "o nome do firewall 1 responde na rede" wait_for 10 client "getent ahostsv4 frw01-casa.casa.example.org | grep 192.168.60.2"
+check "o pacote do pfSense foi instalado sozinho" wait_for 60 fw1 "dpkg -s prometheus-node-exporter | grep 'ok installed'"
+vpn_off() { python3 -c 'import json; [v] = json.load(open("/etc/argos/config.json"))["config"]["vpn"]["openvpn_links"]; assert v["enabled"] is False; print(v["id"])' && ! pgrep -a openvpn && ! ls /sys/class/net | grep -i monitor; }
+for h in fw1 fw2; do check "a VPN chegou desligada em $h, sem processo nem placa" $h "$(declare -f vpn_off); vpn_off"; done
+for h in fw1 fw2; do $h "systemd-run -q --on-active=1 systemctl reboot"; done; sleep 15; for h in fw1 fw2; do wait_for 60 $h true; done; wait_for 45 roles
+for h in fw1 fw2; do check "depois de reiniciar, a VPN continua desligada em $h" $h "$(declare -f vpn_off); vpn_off"; done
 check "o DDNS chegou desligado" fw1 "python3 -c 'import json; [d] = json.load(open(\"/etc/argos/config.json\"))[\"config\"][\"services\"][\"ddns\"]; assert d[\"enabled\"] is False'"
 
 echo "== remover o ARGOS devolve a rede"

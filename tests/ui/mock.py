@@ -363,7 +363,7 @@ async def import_pfsense(request: Request):
     cfg = {"interfaces": [{"id": "wan", "description": "FIBRA", "role": "wan", "mode": "dhcp", "addresses": {}}, {"id": "lan", "description": "LAN", "role": "lan", "mode": "static", "addresses": lan},
                           {"id": "opt1", "description": "SYNC", "role": "sync", "mode": "static", "addresses": {"a": ["172.31.250.1/30"], "b": ["172.31.250.2/30"]}}],
            "ha": {"enabled": bool(other), "virtual_ips": [{"address": "192.168.50.1/24"}] if other else []}}
-    return {"config": cfg, "notes": notes, "ports": ports, "errors": errors, "revision": S["rev"], "node": "a"}
+    return {"config": cfg, "notes": notes, "ports": ports, "errors": errors, "revision": S["rev"], "node": "a", "peers": {"lan": "192.168.50.3/24"}}
 
 
 @app.get("/api/update")

@@ -1,4 +1,6 @@
 import json
+import os
+import signal
 import socket
 import subprocess
 import threading
@@ -432,3 +434,41 @@ def test_leaving_the_pair_keeps_the_address_the_computers_use(monkeypatch):
     cfg.iface("lan").addresses["b"] = ["192.168.50.1/24", "192.168.50.3/24"]
     ha.module.apply(cfg, "b", [])
     assert done[0][:2] == ("systemctl", "stop") and ("ip", "addr", "replace", "192.168.50.1/24", "dev", "lan0") in done[1:]
+
+
+def _notify(tmp_path, conntrackd):
+    """The script keepalived calls, with its files in tmp_path."""
+    (tmp_path / "bin").mkdir()
+    fake = tmp_path / "bin/conntrackd"
+    fake.write_text("#!/bin/sh\n" + conntrackd)
+    fake.chmod(0o755)
+    conf = tmp_path / "conntrackd.conf"
+    conf.touch()
+    (tmp_path / "ha.state").write_text("FAULT\n")
+    script = tmp_path / "notify.sh"
+    script.write_text(ha.SCRIPT.replace(str(ha.CONNTRACKD), str(conf)).replace(str(ha.RUN), str(tmp_path)))
+
+    def call(state, first="", **kw):
+        return subprocess.Popen(["sh", "-c", f"{first} exec sh {script} INSTANCE argos {state} 100"],
+                                env={"PATH": f"{tmp_path}/bin:/usr/bin:/bin"}, **kw)
+    return call
+
+
+def test_a_reload_of_keepalived_does_not_lose_the_state(tmp_path):
+    """keepalived sends TERM to the scripts that are running when it reloads."""
+    p = _notify(tmp_path, f"touch {tmp_path}/began\nsleep 0.3\n")("BACKUP", start_new_session=True)
+    while not (tmp_path / "began").exists():
+        time.sleep(0.01)
+    os.killpg(p.pid, signal.SIGTERM)
+    p.wait(10)
+    assert (tmp_path / "ha.state").read_text() == "BACKUP\n"
+
+
+def test_an_older_call_does_not_overwrite_a_newer_one(tmp_path):
+    """On an address change keepalived calls FAULT and BACKUP together, and on a busy machine the first may run last."""
+    call = _notify(tmp_path, "")
+    older = call("FAULT", first="read go;", stdin=subprocess.PIPE)
+    assert call("BACKUP").wait(10) == 0
+    older.communicate(b"go\n", timeout=10)
+    assert (tmp_path / "ha.state").read_text() == "BACKUP\n"
+    assert call("MASTER").wait(10) == 0 and (tmp_path / "ha.state").read_text() == "MASTER\n"

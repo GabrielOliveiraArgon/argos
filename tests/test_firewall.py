@@ -177,6 +177,16 @@ def test_port_forward_range_keeps_offset():
         chains({"port_forwards": [{**FORWARD, "external_address": "2001:db8::1"}]})
 
 
+def test_a_link_refuses_sources_that_are_not_from_the_internet():
+    wan = [{**i, "block_private": True} if i["id"] == "wan2" else i for i in BASE["interfaces"]]
+    for chain in ("input", "forward"):
+        assert not lines(chains()[chain], "192.168.0.0/16, 198.18.0.0/15")
+        [four] = lines(chains(interfaces=wan)[chain], "192.168.0.0/16, 198.18.0.0/15")
+        assert "ct state new" in four and four.endswith("drop")
+    rows = chains(interfaces=wan)["input"]           # the operator's DHCP server may have a private address
+    assert rows.index(lines(rows, "udp sport 67")[0]) < rows.index(lines(rows, "198.18.0.0/15")[0])
+
+
 def test_other_protocols():
     for given, kept, number in (("esp", "esp", 50), (47, "gre", 47), ("OSPF", "ospf", 89), ("200", "200", 200), (1, "1", 1), ("255", "255", 255)):
         c = chains({"rules": [rule(protocol=given)]})
