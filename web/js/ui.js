@@ -119,7 +119,7 @@ export function toast(text, tone = "good") {
 export function dialog(kind, title, body, foot = []) {
   const id = "d" + ++uid;
   const d = h("dialog." + kind, { "aria-labelledby": id, onclose: () => d.remove() });
-  d.append(h("div.dlg", h("header", h("h2", { id }, title), iconBtn("x", "Fechar", () => d.close())), h("div.body", body), foot.length > 0 && h("footer", foot)));
+  d.append(h("div.dlg", h("header", h("h2", { id }, title), iconBtn("x", "Fechar", () => d.dispatchEvent(new Event("cancel", { cancelable: true })) && d.close())), h("div.body", body), foot.length > 0 && h("footer", foot)));
   document.body.append(d); d.showModal();
   return d;
 }
@@ -194,7 +194,7 @@ export function form(fields, value) {
   el.addEventListener("input", refresh); el.addEventListener("change", refresh); refresh();
   const flag = (c, msg) => { c.err.textContent = msg || ""; c.err.hidden = !msg; if (c.input) msg ? c.input.setAttribute("aria-invalid", "true") : c.input.removeAttribute("aria-invalid"); };
   return {
-    el, ctl,
+    el, ctl, raw,
     /** Values with dotted keys nested, or null when something is wrong (focus goes there). */
     read() {
       const out = {}; let first; top.hidden = true;
@@ -229,6 +229,8 @@ export function sheet(title, fields, value, save, { label = "Salvar", intro, dan
     ok.disabled = true; ok.setAttribute("aria-busy", "true"); mount(wait, waiting);
     try { if ((await save(v)) !== false) d.close(); } catch (err) { f.fail(err); } finally { mount(wait); ok.disabled = false; ok.removeAttribute("aria-busy"); }
   });
+  const start = JSON.stringify(f.raw());               // Esc or the X by mistake: what was filled in is not thrown away without asking
+  d.addEventListener("cancel", async (e) => { if (e.target !== d || JSON.stringify(f.raw()) === start) return; e.preventDefault(); if (await ask("Fechar sem salvar", "O que você preencheu aqui será perdido.", "Fechar sem salvar")) d.close(); });
   (f.el.querySelector(".field:not([hidden]) :is(input,select,textarea)"))?.focus();
   return d;
 }

@@ -279,6 +279,7 @@ td .sub { display: block; color: var(--muted); font-size: .8125rem; }
 /* ---- overlays ---- */
 dialog { color: inherit; background: var(--surface); border: 1px solid var(--border); padding: 0; box-shadow: var(--shadow); }
 dialog::backdrop { background: #06181e8c; }
+dialog.again::backdrop { background: var(--bg); }
 dialog.sheet { margin: 0 0 0 auto; height: 100dvh; max-height: none; width: min(520px, 100vw); max-width: none; border-width: 0 0 0 1px; }
 dialog.box { border-radius: var(--r); width: min(480px, calc(100vw - 32px)); margin: auto; }
 dialog[open].sheet { animation: slide .22s var(--ease); }
@@ -298,7 +299,7 @@ details.more > div { display: grid; gap: 17px; padding-top: 12px; }
 .changebar .btn.primary { background: #ffffff; color: #0b2a34; border-color: #ffffff; }
 .changebar .btn.primary:hover { background: #dcebef; }
 .changebar .count { font-size: 1.5rem; font-weight: 660; min-width: 2.2ch; text-align: right; font-variant-numeric: tabular-nums; color: var(--bronze); }
-#toasts { position: fixed; z-index: 60; right: 20px; top: 20px; display: grid; gap: 8px; width: min(360px, calc(100vw - 40px)); }
+#toasts { pointer-events: none; position: fixed; z-index: 60; right: 20px; top: 20px; display: grid; gap: 8px; width: min(360px, calc(100vw - 40px)); }
 .toast { display: flex; gap: 10px; background: var(--surface); border: 1px solid var(--border); border-radius: var(--r-sm); box-shadow: var(--shadow); padding: 11px 13px; animation: rise .2s var(--ease); }
 
 .group { font-size: 1rem; margin-bottom: 10px; }

@@ -16,8 +16,8 @@ function shield() {
 }
 const gate = (root, body, line) => mount(root, h("div.gate", h("div.gate-art", h("div.brand", helm(), "ARGOS"), shield(), h("p", line)), h("main.gate-form", body)));
 
-export function loginPage(root, done, notice) {
-  if (S.session.setup_needed) return wizard(root, done);
+/** The sign-in form. done() runs after S.session is the new one. */
+export function signIn(done, title, text, notice) {
   let totp = false;
   const f = form([
     { k: "username", label: "Usuário", req: true, auto: "username", map: (v) => v.toLowerCase() },
@@ -26,7 +26,7 @@ export function loginPage(root, done, notice) {
   ], {});
   const ok = h("button.btn.primary", { type: "submit" }, "Entrar");
   f.el.style.display = "";
-  f.el.prepend(h("div", h("h1", "Entrar no ARGOS"), h("p.muted", "Use a conta criada pelo administrador deste firewall.")), ...(notice ? [note("", notice)] : []));
+  f.el.prepend(h("div", title && h("h1", title), h("p.muted", text)), ...(notice ? [note("", notice)] : []));
   f.el.append(ok);
   f.el.addEventListener("submit", async (e) => {
     e.preventDefault(); const v = f.read(); if (!v || ok.disabled) return;
@@ -36,6 +36,11 @@ export function loginPage(root, done, notice) {
       if (err.code === "totp_required" && !totp) { totp = true; f.ctl.totp.wrap.hidden = false; f.el.dispatchEvent(new Event("change")); f.ctl.totp.input.focus(); } else f.fail(err);
     } finally { ok.disabled = false; ok.removeAttribute("aria-busy"); }
   });
+  return f;
+}
+export function loginPage(root, done, notice) {
+  if (S.session.setup_needed) return wizard(root, done);
+  const f = signIn(done, "Entrar no ARGOS", "Use a conta criada pelo administrador deste firewall.", notice);
   gate(root, f.el, "O guardião da rede: portas, sites, links e o par de firewalls em um só lugar.");
   f.ctl.username.input.focus();
 }

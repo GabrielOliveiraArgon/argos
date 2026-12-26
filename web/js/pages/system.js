@@ -1,7 +1,7 @@
 // S12
 import { h, mount, head, table, tag, tabs, sheet, empty, panel, load, btn, iconBtn, note, kv, ask, busy, toast, form, dialog, icon } from "../ui.js";
 import { api, download } from "../api.js";
-import { S, on, edit, send, canEdit, changes, loadConfig, ifOpts } from "../state.js";
+import { S, on, edit, send, canEdit, changes, waiting, HOLD, loadConfig, ifOpts } from "../state.js";
 import { addBtn, tryEdit } from "../crud.js";
 import { V, dateTime } from "../format.js";
 import { settings } from "./dns.js";
@@ -99,7 +99,7 @@ function backup(body) {
   }); });
   const file = h("input.input", { type: "file", id: "bkfile", accept: ".backup,.argos" }), back = form([phrase("passphrase")], {}), go = h("button.btn", { type: "submit" }, icon("undo"), "Restaurar");
   back.el.style.display = ""; back.el.classList.add("stack"); back.el.prepend(h("div.field", h("label", { for: "bkfile" }, "Arquivo de backup"), file)); back.el.append(h("div", go));
-  back.el.addEventListener("submit", async (e) => { e.preventDefault(); const f = file.files[0]; if (!f) { file.focus(); return toast("Escolha o arquivo de backup.", "warn"); } const v = back.read(); if (!v || !(await ask("Restaurar backup", `Toda a configuração atual será trocada pela do arquivo ${f.name}. Você terá 60 segundos para confirmar.`, "Restaurar"))) return;
+  back.el.addEventListener("submit", async (e) => { e.preventDefault(); const f = file.files[0]; if (!f) { file.focus(); return toast("Escolha o arquivo de backup.", "warn"); } if (waiting()) return toast(HOLD, "warn"); const v = back.read(); if (!v || !(await ask("Restaurar backup", `Toda a configuração atual será trocada pela do arquivo ${f.name}. Você terá 60 segundos para confirmar.`, "Restaurar"))) return;
     await busy(go, async () => { if (await send("backup/restore", { file: await f.text(), passphrase: v.passphrase })) await loadConfig(); }); });
   mount(body, h("div.cols", panel("Fazer backup", out.el, { sub: "Um arquivo cifrado com toda a configuração, inclusive usuários, senhas e chaves." }), panel("Restaurar", back.el, { sub: "Os usuários e as senhas do painel também passam a ser os do arquivo." })));
 }
@@ -109,7 +109,7 @@ function revisions(body, ctx) {
   const box = h("div"); mount(body, panel(null, box, { flush: true, sub: null, foot: "Cada alteração confirmada vira uma revisão. Voltar a uma delas também pede confirmação em 60 segundos." }));
   const view = async (r, b) => busy(b, async () => { const { config } = await api(`revisions/${r.revision}`), list = changes(S.base, config);
     const d = dialog("sheet", `Revisão ${r.revision}`, [kv([["Quando", dateTime(r.ts)], ["Quem", r.user], ["Comentário", r.comment || "–"]]), h("h3", "O que muda se você voltar a ela"), list.length ? table([{ label: "Ação", cell: (c) => tag(c.verb, "info", "edit") }, { label: "Item", full: true, cell: (c) => [h("strong", c.what), c.name && h("span.sub.break", c.name)] }], list) : h("p.muted", "Nada. É igual à configuração atual.")],
-      [btn("Fechar", () => d.close()), canEdit() && list.length > 0 && btn("Voltar a esta revisão", (e) => busy(e.currentTarget, async () => { if (!(await send(`revisions/${r.revision}/restore`, {}))) return; d.close(); await loadConfig(); }), { kind: "primary", ic: "undo" })]); });
+      [btn("Fechar", () => d.close()), canEdit() && list.length > 0 && btn("Voltar a esta revisão", (e) => busy(e.currentTarget, async () => { if (waiting()) return toast(HOLD, "warn"); if (!(await send(`revisions/${r.revision}/restore`, {}))) return; d.close(); await loadConfig(); }), { kind: "primary", ic: "undo" })]); });
   const get = () => load(box, () => api("revisions"), (rows) => table([{ label: "Revisão", cell: (r) => [h("strong", r.revision), r.revision === S.revision && [" ", tag("Em uso", "good")]] }, { label: "Quando", cell: (r) => dateTime(r.ts) }, { label: "Quem", cell: (r) => r.user }, { label: "Comentário", full: true, cell: (r) => r.comment || "–" }, { label: "", cls: "act", cell: (r) => btn("Comparar", (e) => view(r, e.currentTarget), { kind: "ghost sm" }) }], rows, { empty: empty("Nenhuma revisão ainda") }), ctx.signal);
   let last; ctx.draw(() => { const k = `${S.revision}${!!S.pending}`; if (k !== last) { last = k; get(); } });
 }

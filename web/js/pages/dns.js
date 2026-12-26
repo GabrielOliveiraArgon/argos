@@ -1,7 +1,7 @@
 // S06
 import { h, mount, head, table, tag, tabs, sheet, empty, panel, form, btn, iconBtn, search, seg, toggle, note, load, busy, toast, ask } from "../ui.js";
 import { api, qs } from "../api.js";
-import { S, edit, canEdit, newId, saveItem } from "../state.js";
+import { S, edit, typed, canEdit, newId, saveItem } from "../state.js";
 import { actions, addBtn, onOff, tryEdit } from "../crud.js";
 import { pauseButton } from "../pause.js";
 import { V, domainOf, isDomain, dateTime, plural, num } from "../format.js";
@@ -187,10 +187,11 @@ function localNames(body, ctx) {
 
 // ---------- server ----------
 export function settings(title, sub, fields, get, put) {
-  const f = form(fields, get());
+  const id = location.hash + title, had = typed.get(id), f = form(fields, had?.v || get()), start = had?.start || JSON.stringify(f.raw());
+  const keep = () => { const v = f.raw(); JSON.stringify(v) === start ? typed.delete(id) : typed.set(id, { v, start }); }; f.el.addEventListener("input", keep); f.el.addEventListener("change", keep);
   const ok = h("button.btn.primary", { type: "submit" }, "Guardar alteração"); f.el.style.display = ""; f.el.classList.add("stack", "settings");
   if (canEdit()) f.el.append(h("div", ok)); else f.el.querySelectorAll("input,select,textarea").forEach((i) => (i.disabled = true));
-  f.el.addEventListener("submit", async (e) => { e.preventDefault(); const v = f.read(); if (!v || ok.disabled) return; ok.disabled = true; try { await edit((c) => put(c, v)); } catch (x) { f.fail(x); } finally { ok.disabled = false; } });
+  f.el.addEventListener("submit", async (e) => { e.preventDefault(); const v = f.read(); if (!v || ok.disabled) return; ok.disabled = true; const was = typed.get(id); typed.delete(id); try { await edit((c) => put(c, v)); } catch (x) { if (was) typed.set(id, was); f.fail(x); } finally { ok.disabled = false; } });
   return panel(title, f.el, { sub });
 }
 function server(body, ctx) {

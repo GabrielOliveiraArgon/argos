@@ -625,7 +625,7 @@ class Services:
     def status(self):
         cfg = self.cfg
         if cfg is None or self.ctx is None:
-            return {"warnings": []}
+            return {"units": {}, "clock": None, "ddns": [], "balancers": {}, "ups": None, "warnings": []}
         s, ups = cfg.services, self.ups
         shared = read(SHARED).get("ddns") or {}
         names = [{"id": d.id, "hostname": d.hostname, "address": (shared.get(d.id) or {}).get("address"),

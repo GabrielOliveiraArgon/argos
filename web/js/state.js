@@ -17,6 +17,16 @@ export async function loadConfig() {
   Object.assign(S, { base: r.config, draft: structuredClone(r.config), revision: r.revision, pending: r.pending, writable: r.writable, reason: r.writable_reason });
   emit("draft");
 }
+/** What the screens that replace the whole configuration say while something waits. */
+export const HOLD = "Aplique ou descarte antes as alterações que estão aguardando.";
+export const waiting = () => changes().length > 0 || !!S.pending;
+/** Typed in a settings form and not saved yet, by form: {v: the values, start: what they were}. It outlives a redraw of the screen, and leaving asks first. */
+export const typed = new Map();
+/** The same person signed in again: what was waiting stays. If somebody applied something meanwhile, applying says so. */
+export async function rejoin() {
+  if (!changes().length) return loadConfig();
+  const r = await api("config"); Object.assign(S, { pending: r.pending, writable: r.writable, reason: r.writable_reason }); emit("draft");
+}
 export function setStatus(s) { S.status = s; S.statusError = null; if (s.time) S.skew = s.time - Date.now() / 1000; emit("status", s); }
 
 /** A new item may name only what it sets; the screens read every list the model has. */
