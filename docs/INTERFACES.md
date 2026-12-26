@@ -40,7 +40,10 @@ Complements ARCHITECTURE.md and wins where they differ. Only the integrator edit
 
 ## Known limits (the panel or the README says them)
 - A new block only counts for new connections; pausing or blocking a device also cuts the open ones.
-- Counters and per-source limits go back to zero when the rules are reloaded.
+- Counters go on when the rules are reloaded; per-source limits go back to zero.
+- Open connections meet the user's blocking rules again after each load, when a rule's hours begin or end and when a list changes.
+  Bits 0xff000 of the connection mark hold the edition of the rules that last let the connection pass (1 to 254, chosen by apply()),
+  and 0xff a connection that a rule ended. Every other writer keeps them. Taking a permission away does not end what is open.
 - A rule that ties a computer to an IPv4 gateway does not tie its IPv6, which follows the default route.
 - The recursive DNS mode with DNSSEC needs TCP 53 open to the internet at the provider; without it the network has no DNS. Not tested here.
 - Intrusion detection sees only routed traffic, not what is sent to ARGOS itself.

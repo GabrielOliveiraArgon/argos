@@ -3,10 +3,12 @@
 Order inside the table: anti-lockout and system accepts, encrypted DNS block, the user's
 rules (first match wins), port forwards, default drop.
 """
+import asyncio
 import ipaddress
 import json
 import logging
 import os
+import random
 import re
 import subprocess
 from datetime import datetime
@@ -28,6 +30,9 @@ FAMILIES = {4: ("ipv4", "ip"), 6: ("ipv6", "ip6")}
 EXTENSIONS = {"0", "43", "44", "51", "60"}
 ACTIONS = {"allow": "accept", "drop": "drop"}
 WEEK = 7 * 1440
+# Bits of the connection mark: the edition of the rules that last let the connection pass. An open connection with an older
+# one goes through the blocking rules again. CUT stands for a connection that a rule ended.
+EDITION = CUT = 0xff000
 FORWARDING = [Path("/proc/sys/net/ipv4/ip_forward"), Path("/proc/sys/net/ipv6/conf/all/forwarding")]
 # How many connections the kernel follows. Its own default is 8192 with 1 GB of memory, few for an office.
 TRACKED = [Path("/proc/sys/net/netfilter/nf_conntrack_buckets"), Path("/proc/sys/net/netfilter/nf_conntrack_max")]
@@ -98,6 +103,20 @@ def _schedule(s: Schedule, tz: str) -> List[str]:
             days.setdefault((lo * 60, (lo + part) * 60 - 1), []).append((at // 1440 + 1) % 7)
             at, left = (at + part) % WEEK, left - part
     return [f"meta day {_set(map(str, sorted(d)))} meta hour {lo}-{hi}" for (lo, hi), d in sorted(days.items())]
+
+
+def _in_time(s: Schedule, now: datetime) -> bool:
+    start, end = (int(t[:2]) * 60 + int(t[3:]) for t in (s.start, s.end))
+    minute, today = now.hour * 60 + now.minute, now.weekday()
+    if start <= end:
+        return today in s.days and start <= minute <= end
+    return (today in s.days and minute >= start) or ((today - 1) % 7 in s.days and minute <= end)
+
+
+def _edition(n: int) -> Dict[str, str]:
+    """The two chains that carry the number: known lets a checked connection pass, stamp marks one that passed."""
+    return {"known": f"ct mark & {EDITION:#x} == {n << 12:#x} accept",
+            "stamp": f"ct direction original ct mark & {EDITION:#x} != {n << 12:#x} ct mark set ct mark & {~EDITION & 0xffffffff:#x} | {n << 12:#x}"}
 
 
 # ---------- renderer ----------
@@ -227,6 +246,35 @@ class _Ruleset:
                 out.append(f"{expr} {count}{log} {verdict}".strip())
         return out
 
+    def recheck(self, direction: str, opened=()) -> List[str]:
+        """Open connections meet the rules that block again, once for each edition of the rules. Only a rule that blocks, or a
+        permission whose hours are over, ends one: taking a permission away does not.
+
+        shortcut: only the side that opened the connection is checked, so a one-way stream towards it goes on until that side sends something.
+        """
+        rules = [r for r in self.rules if r.direction == direction]
+        timed = [r for r in rules if r.action == "allow" and r.schedule]
+        last = len(rules) if timed else max((n for n, r in enumerate(rules, 1) if r.action != "allow"), default=0)
+        if not last:
+            return ["accept"]
+        cut = f"ct mark set ct mark | {CUT:#x}"
+        out = ["jump known", "ct status expected accept", f"ct direction reply ct mark & {EDITION:#x} == {CUT:#x} drop",
+               "ct direction reply accept", *opened]
+        for r in rules[:last]:
+            if r.action == "allow":
+                out += [f"{expr} accept".strip() for _, expr in self.match(r)]
+            elif not r.max_conn_per_source:                 # that one matches only above its limit
+                end = f"{cut} counter name r_{r.id}" + (f" {_log(r.id, r.action)}" if r.log else "")
+                for _, expr in self.match(r):
+                    if r.action == "reject":                # only a reset ends an open TCP connection
+                        out += [f"{expr} meta l4proto tcp {end} reject with tcp reset"] if r.protocol in ("any", "tcp", "tcp_udp") else []
+                    out.append(f"{expr} {end} " + ("drop" if r.action == "drop" else "reject with icmpx admin-prohibited"))
+        if timed:
+            out.append("ct status dnat accept")
+        for r in timed:
+            out += [f"{expr} {cut} drop" for _, expr in self.match(r.copy(update={"schedule": None}))]
+        return out + ["accept"]
+
     def services(self) -> List[str]:
         out = []
         for s in self.cfg.service_inputs():
@@ -255,9 +303,13 @@ class _Ruleset:
                 for key, nets in (("ip", NOT_PUBLIC4), ("ip6", NOT_PUBLIC6))] if links else []
 
     def input(self) -> List[str]:
+        out = ['iifname "lo" accept', "ct state established goto recheck_input", "ct state related accept"]
+        return out + self.opened() + self.user_rules("input") + self.default_drop()
+
+    def opened(self) -> List[str]:
+        """What ARGOS itself lets in, before the user's rules."""
         cfg, web = self.cfg, self.web_devices()
-        out = ['iifname "lo" accept', "ct state established,related accept",
-               "icmpv6 type { nd-router-advert, nd-neighbor-solicit, nd-neighbor-advert, nd-router-solicit, "
+        out = ["icmpv6 type { nd-router-advert, nd-neighbor-solicit, nd-neighbor-advert, nd-router-solicit, "
                "mld-listener-query, mld-listener-report, mld2-listener-report } accept",
                "ct state invalid drop"]
         if web:
@@ -285,7 +337,7 @@ class _Ruleset:
         out += self.services()
         if cfg.ha.enabled:
             out += self.ha_input()
-        return out + self.user_rules("input") + self.default_drop()
+        return out
 
     def ha_input(self) -> List[str]:
         cfg, peer = self.cfg, "b" if self.node == "a" else "a"
@@ -327,7 +379,7 @@ class _Ruleset:
         thin = self.by_role("vpn") + [i.l3_device for i in self.cfg.by_role("wan") if i.mode == "pppoe"]
         out = [f"{way} {_names(thin)} tcp flags & (syn | rst) == syn tcp option maxseg size set rt mtu"
                for way in ("iifname", "oifname")] if thin else []
-        out += ["ct state established,related accept", "ct state invalid drop"] + self.not_public() + self.syn_guard()
+        out += ["ct state established goto recheck_forward", "ct state related accept", "ct state invalid drop"] + self.not_public() + self.syn_guard()
         if self.dns_guard():
             self.counters.add("r_encrypted_dns")
             out.append(f"iifname {_names(self.inside)} meta l4proto {{ tcp, udp }} th dport {{ 443, 853 }} jump dns_guard")
@@ -554,7 +606,7 @@ class _Ruleset:
         """A routed connection stays on the link it left by, even after the default route changes."""
         return [f'oifname {d} ct state new ct mark & 0xfff == 0 fib saddr type != local '
                 f'ct mark set ct mark & 0xfffff000 | {m:#x}'
-                for d, m in self._link_marks()]
+                for d, m in self._link_marks()] + ["jump stamp"]
 
     def route_by_rule(self) -> List[str]:
         """Repeats the forward rules before routing, up to the last one that picks a gateway."""
@@ -619,6 +671,7 @@ class _Ruleset:
             ("nat_in", "type nat hook prerouting priority dstnat; policy accept;", self.prerouting_nat()),
             ("route_by_rule", "type filter hook prerouting priority dstnat + 10; policy accept;", self.route_by_rule()),
             ("input", "type filter hook input priority filter; policy drop;", self.input()),
+            ("passed_input", "type filter hook input priority filter + 10; policy accept;", ["jump stamp"]),
             ("forward", "type filter hook forward priority filter; policy drop;", self.forward()),
             # Answers of ARGOS itself to a connection that came in by a WAN.
             ("mark_out", "type route hook output priority mangle; policy accept;",
@@ -627,7 +680,9 @@ class _Ruleset:
             ("nat_out", "type nat hook postrouting priority srcnat; policy accept;", self.postrouting_nat()),
         ]
         body = [f"counter {c} {{ }}" for c in sorted(self.counters)] + self.alias_sets() + self.sets
-        for name, rules in self._wait_for_lists({name: [hook, *rules] for name, hook, rules in chains}).items():
+        inner = {name: [rule] for name, rule in _edition(1).items()}
+        inner.update(recheck_input=self.recheck("input", self.opened()), recheck_forward=self.recheck("forward"))
+        for name, rules in self._wait_for_lists({**inner, **{name: [hook, *rules] for name, hook, rules in chains}}).items():
             body += [f"chain {name} {{", *(f"\t{r}" for r in rules), "}"]
         for name, rules in [("dns_force", self.dns_force()), ("dns_guard", self.dns_guard())] + self.lock_chains():
             if rules:
@@ -661,6 +716,24 @@ def _live(name: str) -> str:
             left, e = f" expires {max(1, e['elem'].get('expires', 0))}s", e["elem"]["val"]
         items.append((f"{e['prefix']['addr']}/{e['prefix']['len']}" if isinstance(e, dict) else e) + left)
     return f"add element inet argos {name} {_set(items)}\n" if items else ""
+
+
+def _counters() -> List[Dict[str, Any]]:
+    r = _nft("-j", "list", "counters", "table", "inet", "argos")
+    return [] if r.returncode else [x["counter"] for x in json.loads(r.stdout)["nftables"] if "counter" in x]
+
+
+def again() -> str:
+    """Commands that start the next edition: every open connection is checked once more. "" without rules loaded."""
+    r = _nft("list", "chain", "inet", "argos", "known")
+    now = re.search(r"0x([0-9a-f]+) accept", r.stdout)
+    if r.returncode or not now:
+        return ""
+    return _start((int(now[1], 16) >> 12) % 254 + 1)
+
+
+def _start(n: int) -> str:
+    return "".join(f"flush chain inet argos {name}\nadd rule inet argos {name} {rule}\n" for name, rule in _edition(n).items())
 
 
 class FirewallModule:
@@ -700,14 +773,18 @@ class FirewallModule:
                       and not any((r.interfaces, r.source.addresses, r.source.address_aliases,
                                    r.destination.addresses, r.destination.address_aliases))
                       and (not r.out_interfaces or set(r.out_interfaces) - wan)]
-        # Loading again would zero the counters, so skip it when nothing changed.
         if PATH in changed or _nft("list", "table", "inet", "argos").returncode:
             sets = [f"pd6_{i.id}" for i in cfg.by_role("wan") if i.ipv6 == "auto"]
             sets += [s for x in locked_policies(cfg.dns) for s in (x.set4, x.set6)] + ["dns_paused"]
-            kept = "".join(map(_live, sets))
+            # Without an edition to follow, any number: open connections may carry one from before.
+            kept = "".join(map(_live, sets)) + (again() or _start(random.randint(1, 254)))
             # One transaction, so the sets are never seen empty. Their content must not stop the rules from loading.
-            r = _nft("-f", "-", text=f'include "{PATH}"\n{kept}') if kept else None
-            if r is None or r.returncode:
+            # The counters go on from where they are.
+            had = {c["name"]: c for c in _counters()}
+            rules = re.sub(r"(?m)^\tcounter (\w+) \{ \}$", lambda m: f"\tcounter {m[1]} {{ packets {had[m[1]]['packets']} "
+                           f"bytes {had[m[1]]['bytes']} }}" if m[1] in had else m[0], Path(PATH).read_text())
+            r = _nft("-f", "-", text=rules + kept)
+            if r.returncode:
                 r = _nft("-f", PATH)
             if r.returncode:
                 raise RuntimeError(f"nftables não carregou as regras: {r.stderr.strip()[:500]}")
@@ -735,16 +812,26 @@ class FirewallModule:
                 raise RuntimeError(f"nftables não removeu as regras: {r.stderr.strip()[:500]}")
 
     async def run(self, ctx: Context) -> None:
-        return
+        """When a rule's hours begin or end, the open connections meet the rules again."""
+        before = None
+        while True:
+            try:
+                cfg = ctx.get_config()
+                now = datetime.now(ZoneInfo(cfg.system.timezone))
+                hours = {r.id: _in_time(r.schedule, now) for r in cfg.firewall.rules if r.enabled and r.schedule}
+                if before is not None and hours != before and (text := await asyncio.to_thread(again)):
+                    r = await asyncio.to_thread(_nft, "-f", "-", text=text)
+                    if r.returncode:
+                        raise RuntimeError(r.stderr.strip()[:300])
+                before = hours
+            except Exception as e:                       # before stays as it was, so the next turn tries again
+                log.warning("schedules: %s", e)
+            await asyncio.sleep(5)
 
     def counters(self) -> Dict[str, Dict[str, int]]:
         """By rule id; port forwards appear as pf_<id>, every default drop as "default"."""
-        r = _nft("-j", "list", "counters", "table", "inet", "argos")
-        if r.returncode:
-            return {}
-        items = (x["counter"] for x in json.loads(r.stdout)["nftables"] if "counter" in x)
         return {c["name"][2:] if c["name"].startswith("r_") else c["name"]: {"packets": c["packets"], "bytes": c["bytes"]}
-                for c in items}
+                for c in _counters()}
 
     def status(self) -> Dict[str, Any]:
         loaded = _nft("list", "chain", "inet", "argos", "input").returncode == 0
