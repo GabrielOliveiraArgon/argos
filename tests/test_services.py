@@ -60,8 +60,8 @@ class Store:
     def top(self, kind, hours, limit):
         return [{"key": "ruim.example", "count": 3}]
 
-    def events(self, status=None, limit=100):
-        return [{"ts": time.time() - age} for age in (10, 90000)]
+    def events(self, status=None, limit=100, since=0):
+        return [{"ts": t} for t in (time.time() - 10, time.time() - 90000) if t >= since]
 
 
 @pytest.fixture
