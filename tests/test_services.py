@@ -730,7 +730,8 @@ def test_certificate(box, cert, clock):
 # ---------- backup ----------
 def test_daily_backup(box, monkeypatch):
     sealed = []
-    monkeypatch.setitem(sys.modules, "argos.auth", SimpleNamespace(seal=lambda doc, phrase: sealed.append((doc, phrase)) or "cifrado"))
+    monkeypatch.setitem(sys.modules, "argos.auth", SimpleNamespace(
+        seal=lambda doc, phrase: sealed.append((doc, phrase)) or "cifrado", unseal=lambda text, phrase: sealed[-1][0]))
     box.m.cfg = box.cfg = config()
     box.m._daily()
     assert not sealed and any("cópia diária" in w for w in box.m.status()["warnings"])

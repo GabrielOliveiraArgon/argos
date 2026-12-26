@@ -14,6 +14,7 @@ import unicodedata
 import xml.etree.ElementTree as ET
 from typing import Any, Dict, List, Optional, Tuple
 from urllib.parse import parse_qs, urlsplit
+from zoneinfo import ZoneInfo
 from xml.parsers import expat
 
 from pydantic.v1 import ValidationError
@@ -33,6 +34,9 @@ LZO = ("lzo", "yes", "no", "adaptive", "noadapt")             # every form of co
 PROTOCOLS = {"": "any", "tcp/udp": "tcp_udp", "carp": "vrrp", "ipv6": "41", "etherip": "97", "pim": "103", "pfsync": "240"}
 BONDS = {"lacp": "802.3ad", "loadbalance": "balance-xor"}
 FAMILIES = {"": "ipv4", "inet": "ipv4", "inet6": "ipv6", "inet46": "any"}
+
+SPARE = {"mtu": "o MTU", "ipv6_subnet": "o número da sub-rede IPv6", "loss_down_pct": "o limite de perda", "latency_down_ms": "o limite de atraso",
+         "weight": "o peso", "lease_minutes": "o tempo de empréstimo"}
 
 # Sections that are only reported, when they have something inside.
 LEFT_OUT = {
@@ -225,6 +229,10 @@ class Import:
         try:
             item = kind(**fields)
         except ValidationError as e:
+            odd = {x["path"] for x in explain(e)}
+            if odd <= set(SPARE):                    # not worth a link, a network or its DHCP: only the value stays out
+                self.note(ADAPTED, section, f"{label}: valor fora do que o ARGOS aceita ({', '.join(SPARE[k] for k in sorted(odd))}). Ficou o padrão.")
+                return self.add(into, section, label, kind, **{k: v for k, v in fields.items() if k not in odd})
             why = "; ".join(f"{x['path']}: {x['message']}" if x["path"] else x["message"] for x in explain(e))
             self.note(SKIPPED, section, f"{label}: {clean(why, 300)}.")
             return None
@@ -695,7 +703,7 @@ class Import:
                     spans = []
                     break
                 a, b, c, d = map(int, hours.groups())
-                spans.append({"days": [int(x) - 1 for x in days.split(",")], "start": f"{a:02}:{b:02}", "end": "23:59" if c == 24 else f"{c:02}:{d:02}"})
+                spans.append({"days": [int(x) - 1 for x in days.split(",")], "start": f"{a % 24:02}:{b:02}", "end": "23:59" if c == 24 else f"{c:02}:{d:02}"})
             if spans:
                 self.when[name] = spans
             else:
@@ -1071,6 +1079,12 @@ class Import:
             if lost or not clients:
                 self.note(SKIPPED, "Sites e DNS", f"{label}: a origem tem usuários, nomes ou nada. Só endereços são convertidos.")
                 continue
+            before = {c for p in policies if p.get("enabled", True) for c in p.get("clients", [])}
+            if text(a, "disabled") != "on" and before & set(clients):      # squidGuard stops at the first group that matches
+                self.note(ADAPTED, "Sites e DNS", f"{label}: {clean(', '.join(sorted(before & set(clients))), 200)} já está em um grupo anterior, que é o que valia.")
+                clients = [c for c in clients if c not in before]
+                if not clients:
+                    continue
             ok, addresses, no, all_ = self.access(text(a, "dest"))
             self.add(policies, "Sites e DNS", label, m.DnsPolicy, id=self.ident("policy", text(a, "name")), name=clean(text(a, "name"), 60) or "Grupo",
                      clients=clients, default_action="allow" if all_ else "deny", allowed_domains=ok, allowed_addresses=addresses, blocked_domains=no,
@@ -1118,6 +1132,11 @@ class Import:
                     inside = False
                 if not inside:
                     self.note(SKIPPED, "DHCP", f"{name}, {label}: sem um endereço desta rede.")
+                    continue
+                twice = next((x for x in reservations if x["address"] == text(s, "ipaddr") or x["mac"].lower() == text(s, "mac").lower()), None)
+                if twice or text(s, "ipaddr") in self.own:
+                    self.note(SKIPPED, "DHCP", f"{name}, {label}: " + (f"o MAC ou o IP já está na reserva de {twice['address']}." if twice
+                                                                         else f"{text(s, 'ipaddr')} é do próprio firewall."))
                     continue
                 host = re.sub(r"[^a-z0-9-]+", "-", text(s, "hostname").lower())[:63].strip("-")
                 self.add(reservations, "DHCP", label, m.DhcpReservation, id=self.ident(f"dhcp_{e.tag}", text(s, "hostname") or f"r_{text(s, 'ipaddr')}"),
@@ -1306,8 +1325,13 @@ class Import:
     def system(self) -> None:
         out, services = self.doc["system"], self.doc["services"]
         remote = text(self.root, "syslog/remoteserver") if has(self.root, "syslog/enable") else ""
+        zone = text(self.root, "system/timezone")
+        try:
+            ZoneInfo(zone or "UTC")
+        except (ValueError, OSError, KeyError):
+            zone = " "                               # refused below, with its note
         for into, kind, field, value, label in (
-                (out, m.System, "timezone", text(self.root, "system/timezone"), "fuso horário"),
+                (out, m.System, "timezone", zone, "fuso horário"),
                 (out, m.System, "syslog_remote", remote if ":" in remote or not remote else f"{remote}:514", "servidor de registros"),
                 (services, m.Services, "ntp_upstreams", text(self.root, "system/timeservers").split(), "servidores de hora")):
             if value:

@@ -177,6 +177,7 @@ class BackupIn(B):
 
 class RestoreIn(BackupIn):
     file: str
+    devices: Dict[str, str] = {}                     # card in the file -> card of this machine, "" for one that will not be used
 
 
 class CaptureIn(B):
@@ -325,6 +326,33 @@ def devices() -> List[Dict[str, Any]]:
     return [{"device": l["ifname"], "mac": l.get("address"), "up": "LOWER_UP" in l["flags"],
              "addresses": [f"{a['local']}/{a['prefixlen']}" for a in l["addr_info"] if a.get("scope") == "global"]}
             for l in links if l.get("link_type") == "ether"]
+
+
+def cards(doc: Dict[str, Any]) -> Dict[str, List[str]]:
+    """The physical cards that a document needs -> the names of the interfaces on them."""
+    on = [i for i in doc.get("interfaces") or [] if i.get("enabled", True)]
+    made, out = {i["device"] for i in on if i.get("members") or i.get("vlan_parent")}, {}
+    for i in on:
+        for c in i.get("members") or [i.get("vlan_parent") or i["device"]]:
+            if c not in made:
+                out.setdefault(c, []).append(i.get("description") or i["id"].upper())
+    return out
+
+
+def move_cards(doc: Dict[str, Any], to: Dict[str, str]) -> None:
+    """In place. An interface whose card will not be used stays, turned off."""
+    for i in doc.get("interfaces") or []:
+        parent = i.get("vlan_parent")
+        if i.get("members"):
+            i["members"] = [n for n in (to.get(c, c) for c in i["members"]) if n] or i["members"]
+        elif to.get(parent or i["device"]) == "":
+            i["enabled"] = False
+        elif parent in to:
+            i["vlan_parent"] = to[parent]
+            if i["device"].startswith(f"{parent}."):
+                i["device"] = to[parent] + i["device"][len(parent):]
+        elif not parent:
+            i["device"] = to.get(i["device"], i["device"])
 
 
 def services() -> Dict[str, str]:
@@ -569,9 +597,16 @@ def create_app(engine: Engine, ctx: Context, *, metrics, wizard, setup_cli, sync
         """Everything comes back, users included. Only a pairing in use stays, or the peer would be cut off."""
         rev, cur, _ = engine.current()
         try:
-            doc = unseal(x.file, x.passphrase)["config"]
+            doc = as_dict(load_document(unseal(x.file, x.passphrase)["config"]))
             if cur.ha.secret:
                 keep_pairing(doc, cur)
+            # A card this ARGOS already uses may just be unplugged: that is not another machine.
+            here = {d["device"] for d in devices()} | set(cards(as_dict(cur)))
+            lacks = [{"path": f"devices.{c}", "message": f"escolha a placa deste computador para {', '.join(who_)} (era {c})"}
+                     for c, who_ in cards(doc).items() if x.devices.get(c, c) not in here | {""}]
+            if lacks:
+                raise ApplyError(lacks)
+            move_cards(doc, x.devices)
             cfg = load_document(doc)
         except ValueError as e:
             raise ApplyError(explain(e))

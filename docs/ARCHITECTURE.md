@@ -113,7 +113,7 @@ gw_latency_ms/gw_loss_pct (label gateway id), dns_qps, dns_blocked_pct, fw_drops
     POST /api/config/confirm   POST /api/config/rollback
     GET  /api/revisions                        [{revision, ts, user, comment}]
     GET  /api/revisions/{n}                    {config}      POST /api/revisions/{n}/restore
-    GET  /api/backup                           download       POST /api/backup/restore {config}
+    GET  /api/backup                           download       POST /api/backup/restore {file, passphrase, devices?}
     GET  /api/status                           {node, name, uptime_s, time, version, ha_role, peer, gateways, services:{unit:active|failed|inactive},
                                                 interfaces:[{id,device,role,up,addresses,rx_bps,tx_bps}], cpu_pct, mem_pct, disk_pct, conntrack:{count,max},
                                                 dns:{queries_24h,blocked_24h,domains_blocked}, fw:{drops_24h}, warnings:[text]}

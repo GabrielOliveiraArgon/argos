@@ -320,10 +320,14 @@ def copy_of(source: str) -> Path:
     return DIR / f"{source}.txt"
 
 
+BLANK = {"updated": 0, "tried": 0, "error": None}
+
+
 def load_state() -> Dict[str, Dict[str, Any]]:
+    """A damaged file, or a damaged entry in it, counts as absent."""
     try:
-        return json.loads((DIR / "state.json").read_text())
-    except (OSError, ValueError):
+        return {k: {**BLANK, **s} for k, s in json.loads((DIR / "state.json").read_text()).items() if isinstance(s, dict)}
+    except (OSError, ValueError, AttributeError):
         return {}
 
 
@@ -476,7 +480,7 @@ class IdsModule:
         state, news, used = load_state(), [], sources(cfg)
         before = json.dumps(state)
         for source, url in used.items():
-            s = state.setdefault(source, {"updated": 0, "tried": 0, "error": None})
+            s = state.setdefault(source, dict(BLANK))
             have, now = copy_of(source).exists(), time.time()
             wait = (RETRY_S if have else FIRST_RETRY_S) if s["error"] else cfg.ids.update_hours * 3600 if have else 0
             # "0 <=": a clock that was ahead must not put off the next download for months.

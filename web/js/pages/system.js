@@ -97,11 +97,23 @@ function backup(body) {
   out.el.addEventListener("submit", async (e) => { e.preventDefault(); const v = out.read(); if (v) await busy(save, async () => {
     await download("backup", { passphrase: v.passphrase }, `argos-${new Date().toISOString().slice(0, 10)}.backup`); out.el.reset(); toast("Backup baixado. Guarde a senha em lugar seguro.");
   }); });
-  const file = h("input.input", { type: "file", id: "bkfile", accept: ".backup,.argos" }), back = form([phrase("passphrase")], {}), go = h("button.btn", { type: "submit" }, icon("undo"), "Restaurar");
+  const file = h("input.input", { type: "file", id: "bkfile", accept: ".backup,.argos" }), back = form([phrase("passphrase")], {}), go = h("button.btn", { type: "submit" }, icon("undo"), "Restaurar"), pick = h("div", { "aria-live": "polite" });
   back.el.style.display = ""; back.el.classList.add("stack"); back.el.prepend(h("div.field", h("label", { for: "bkfile" }, "Arquivo de backup"), file)); back.el.append(h("div", go));
   back.el.addEventListener("submit", async (e) => { e.preventDefault(); const f = file.files[0]; if (!f) { file.focus(); return toast("Escolha o arquivo de backup.", "warn"); } const v = back.read(); if (!v || !(await ask("Restaurar backup", `Toda a configuração atual será trocada pela do arquivo ${f.name}. Você terá 60 segundos para confirmar.`, "Restaurar"))) return;
-    await busy(go, async () => { if (await send("backup/restore", { file: await f.text(), passphrase: v.passphrase })) await loadConfig(); }); });
-  mount(body, h("div.cols", panel("Fazer backup", out.el, { sub: "Um arquivo cifrado com toda a configuração, inclusive usuários, senhas e chaves." }), panel("Restaurar", back.el, { sub: "Os usuários e as senhas do painel também passam a ser os do arquivo." })));
+    await busy(go, () => restore({ file: f, passphrase: v.passphrase })); });
+  /** On another computer the cards have other names: ask which is which before anything changes. */
+  async function restore(x) {
+    x.file = typeof x.file === "string" ? x.file : await x.file.text(); mount(pick);
+    try { if (await send("backup/restore", x)) { file.value = ""; back.el.reset(); await loadConfig(); } }
+    catch (e) {
+      const lacks = (e.errors || []).filter((y) => y.path.startsWith("devices.")); if (!lacks.length) throw e;
+      const cards = await api("system/devices"), f = form([...lacks.map((y, i) => ({ k: `c${i}`, label: y.message[0].toUpperCase() + y.message.slice(1), type: "select", req: true, opts: [["", "Escolha a placa"], ["-", "Não usar: a rede fica desligada"], ...cards.map((d) => [d.device, `${d.device} · ${d.mac} · ${d.up ? "com cabo" : "sem cabo"}`])], check: (v, o) => (v !== "-" && lacks.some((_, j) => j !== i && o[`c${j}`] === v) ? "Esta placa já foi escolhida em outra linha." : null) }))], Object.fromEntries(lacks.map((_, i) => [`c${i}`, ""]))), ok = h("button.btn.primary", { type: "submit" }, "Restaurar com estas placas");
+      f.el.style.display = ""; f.el.classList.add("stack"); f.el.append(h("div", ok));
+      f.el.addEventListener("submit", (ev) => { ev.preventDefault(); const v = f.read(); if (v) busy(ok, () => restore({ ...x, devices: { ...x.devices, ...Object.fromEntries(lacks.map((y, i) => [y.path.slice(8), v[`c${i}`] === "-" ? "" : v[`c${i}`]])) } })); });
+      mount(pick, panel("Ligue as placas", f.el, { sub: "O backup é de um computador com outras placas de rede. Nada mudou ainda." })); pick.scrollIntoView({ block: "start" });
+    }
+  }
+  mount(body, h("div.cols", panel("Fazer backup", out.el, { sub: "Um arquivo cifrado com toda a configuração, inclusive usuários, senhas e chaves." }), panel("Restaurar", back.el, { sub: "Os usuários e as senhas do painel também passam a ser os do arquivo." })), pick);
 }
 
 // ---------- revisions ----------

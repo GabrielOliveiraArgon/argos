@@ -92,6 +92,15 @@ await run("flows", Number(process.argv[2] || 8105), async (p, t) => {
     const n = (await rev())[0]; await p.click("Restaurar", "main"); await p.click("Restaurar", "dialog"); await back("Voltar sem aplicar"); must((await rev())[0] === n, "backup restored"); await p.click("Restaurar", "main"); await p.click("Restaurar", "dialog"); await go(); await keep(); must((await rev())[0] === n + 1, "backup not restored");
     await t.post("/mock", { lockout: false });
   });
+  await t.test("backup of another computer: asks for each card, refuses one card twice, then restores", async () => {
+    const rev = async () => { const r = await (await fetch(t.base + "/api/config")).json(); return [r.revision, !!r.pending]; };
+    await t.open("sistema/backup"); const start = (await rev())[0];
+    await p.eval(() => { const d = new DataTransfer(); d.items.add(new File(["OUTRO1" + [..."senha-do-backup"].reverse().join("")], "b.backup")); document.getElementById("bkfile").files = d.files; const f = document.getElementById("bkfile").form.querySelector("input[type=password]"); f.value = "senha-do-backup"; f.dispatchEvent(new Event("input", { bubbles: true })); });
+    const pick = (n, v) => p.eval((i, x) => { const s = document.querySelectorAll("main form select")[i]; s.value = x; s.dispatchEvent(new Event("change", { bubbles: true })); }, n, v), first = () => p.eval(() => document.querySelector("main form select").options[2].value);
+    await p.click("Restaurar", "main"); await p.click("Restaurar", "dialog"); await p.see("Ligue as placas"); await p.see("LAN (era igb1)"); must((await rev())[0] === start, "restored without the cards");
+    await pick(0, await first()); await pick(1, await first()); await p.click("Restaurar com estas placas"); await p.see("Esta placa já foi escolhida"); must((await rev())[0] === start, "one card twice");
+    await pick(1, "-"); await p.click("Restaurar com estas placas"); await p.see("em teste"); must((await rev())[0] === start + 1, "not restored"); await p.click("Está funcionando, manter"); await p.until(() => !document.querySelector(".changebar"));
+  });
   await t.test("automatic IPv6: off by default, WAN first, then its gateway and a part of the prefix inside", async () => {
     const pick = (label, value) => p.eval((l, v) => { const s = document.getElementById([...document.querySelectorAll("dialog label")].find((e) => e.textContent.trim() === l).htmlFor); s.value = v; s.dispatchEvent(new Event("change", { bubbles: true })); }, label, value);
     const go = (r) => p.eval((r) => { location.hash = "/" + r; }, r), close = () => p.until(() => !document.querySelector("dialog")), before = await t.config(); must(before.interfaces.every((i) => i.ipv6 === "none" && !i.ipv6_from), "on by default");
