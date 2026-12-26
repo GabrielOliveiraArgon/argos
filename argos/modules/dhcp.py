@@ -1,6 +1,7 @@
 """DHCP: dnsmasq, with its DNS switched off. Only the node that holds the network serves leases."""
 import asyncio
 import ipaddress
+import json
 import logging
 import re
 import time
@@ -15,6 +16,7 @@ log = logging.getLogger("argos.dhcp")
 UNIT = "argos-dnsmasq"
 CONF = str(RENDERED / "dnsmasq.conf")
 LEASES = VAR / "dhcp.leases"
+GIVEN = VAR / "shared" / "dhcp.json"                 # {"leases": [line, ...]}, what the active node gave; copied to the other node by ha
 SIZES = {None: "", 8: "b", 16: "s", 32: "i"}          # of a number; without one dnsmasq picks the smallest that fits
 UEFI = (6, 7, 8, 9, 10, 11)                          # option 93: machines that boot by UEFI
 
@@ -31,6 +33,31 @@ def router(cfg: Config, s: DhcpScope, node: str) -> str:
         if i.version == 4 and ipaddress.ip_address(s.range_start) in i.network:
             return str(i.ip)
     return "0.0.0.0"
+
+
+def _lines(lines: Any) -> List[str]:
+    """Those that dnsmasq wrote as an IPv4 lease: end, MAC, address, name, client id."""
+    return [x for x in lines if isinstance(x, str) and re.fullmatch(r"\d+ [0-9a-fA-F:-]+ [0-9.]+ \S+ \S+", x)]
+
+
+def _read(path: Path) -> str:
+    try:
+        return path.read_text()
+    except OSError:
+        return ""
+
+
+def _take_over() -> None:
+    """Before serving: add what the other firewall gave, or two computers could get the same address. Its word wins over an
+    older one of this node, whose own lines without a conflict stay."""
+    try:
+        given = _lines(json.loads(_read(GIVEN) or "{}").get("leases", []))
+    except (ValueError, AttributeError, TypeError):  # a damaged list must not leave the network without DHCP
+        given = []
+    taken = {x for line in given for x in line.split()[1:3]}
+    own = _lines(_read(LEASES).splitlines())
+    if given:
+        LEASES.write_text("".join(x + "\n" for x in given + [o for o in own if not taken & set(o.split()[1:3])]))
 
 
 class DhcpModule:
@@ -105,6 +132,8 @@ class DhcpModule:
             return
         want = bool(scopes(self.cfg)) and role in ("standalone", "master")
         active = run("systemctl", "is-active", "--quiet", UNIT).returncode == 0
+        if want and not active and self.cfg.ha.enabled:
+            _take_over()
         if want and (self.dirty or not active):
             r = run("systemctl", "restart", UNIT)
             if r.returncode:
@@ -113,6 +142,17 @@ class DhcpModule:
         elif active and not want:
             run("systemctl", "stop", UNIT)
         self.dirty, self.serving = False, want
+        if want and self.cfg.ha.enabled:
+            self._tell()
+
+    def _tell(self) -> None:
+        """Write the current leases for ha to copy. shortcut: ha refuses over 1 MB, about 12 000 computers; split it if anyone gets there.
+        An address given in the last seconds before a power cut may not have been copied."""
+        from ..engine import write_atomic            # engine imports the modules
+        text = json.dumps({"leases": _lines(_read(LEASES).splitlines())})
+        if text != _read(GIVEN):
+            GIVEN.parent.mkdir(parents=True, exist_ok=True)
+            write_atomic(GIVEN, text.encode(), 0o600)
 
     async def run(self, ctx: Context) -> None:
         """Follow the HA role."""

@@ -180,7 +180,7 @@ Based on the design in the project files (`controle-dispositivos/projeto.md`); t
   clsact there. The upload ceiling reads the firewall's ct mark 0x100+n, so there are at most 255 gateways.
 
 ## Shared live state
-- `/var/lib/argos/shared/*.json`: live state that is not configuration and must survive a failover (pauses, usage totals). Written atomically,
+- `/var/lib/argos/shared/*.json`: live state that is not configuration and must survive a failover (pauses, usage totals, DHCP leases). Written atomically,
   0600, at most 1 MB each. ha copies changed files to the peer over its signed channel within 5 s, and all of them on reconnect. A file
   `<name>-<node>.json` is written only by that node; any other only by the active one. A BACKUP that becomes MASTER applies what it holds.
 
