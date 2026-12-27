@@ -63,6 +63,8 @@ Complements ARCHITECTURE.md and wins where they differ. Only the integrator edit
 - When the prefix changes or is lost, the old one is announced with preferred lifetime 0 for up to 2 hours (RFC 9096), together with the new one.
   A smaller prefix than the subnets asked for is a warning; the subnets that fit still work.
 - The firewall declares `pd6_<wan id>` (ipv6_addr, flags interval) for each auto WAN, and masquerades IPv6 that leaves by it from any other source.
+- With fixed IPv6 addresses nobody says whose prefix the computers have. In automatic mode it is taken to be the one of the first tier:
+  what leaves by an IPv6 gateway of a later tier is masqueraded. `outbound` entries with IPv6 count in automatic mode too, also on a WAN.
   network fills the set. So a computer with the address of WAN1 still goes out by WAN2 in a failover. It also accepts DHCPv6 replies
   (UDP 546, from fe80::/10) and the ICMPv6 a link needs on those WANs. Nothing else enters: a delegated address is not an open door.
 - Filter groups go by address, and an automatic IPv6 address is unknown: it falls in "default". So these networks do not announce a DNS server

@@ -3,6 +3,7 @@ network namespaces (`unshare -rn`): nothing outside them is touched. All keys he
 import asyncio
 import base64
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -267,7 +268,7 @@ def test_calls_again_when_the_internet_changes_link_and_tells_once(system, monke
     answers = iter(["1,CONNECTED,SUCCESS,10.9.9.2,", "", "1,CONNECTED,SUCCESS,10.9.9.2,"])
     monkeypatch.setattr(vpn, "ask_openvpn", lambda dev, question: next(answers))
     m.state, m.cfg = ctx.state, ctx.get_config()
-    m.role, m.gateways, m.settle_at, m.look_at = None, set(), 0.0, 0.0
+    m.role, m.gateways, m.settle_at, m.look_at, m.moving_until = None, set(), 0.0, 0.0, 0.0
     asyncio.run(m._tick(ctx, 1.0))
     assert not [c for c in system.take() if "USR1" in c]
     ctx.state["gateways"] = {"g0": {"active": False}, "g1": {"active": True}}
@@ -278,6 +279,48 @@ def test_calls_again_when_the_internet_changes_link_and_tells_once(system, monke
         warnings = m.status()["warnings"]
         assert bool(warnings) == (not m.live["monitor"]["up"])
     assert events == ["VPN monitor perdeu a conexão com o outro lado.", "VPN monitor conectada."]
+
+
+def test_a_wireguard_site_follows_the_internet_to_the_other_link(system, monkeypatch):
+    """WireGuard keeps answering from the address it was last reached at: without help it never leaves the stand-in link."""
+    m = vpn.Vpn()
+    m.cfg = config()
+    t = next(t for t in m.cfg.vpn.wireguard if any(p.endpoint for p in t.peers))
+    site, person = next(p for p in t.peers if p.endpoint), next(p for p in t.peers if not p.endpoint)
+    line = "\t".join
+    dump = "\n".join(["x"] + [line([p.public_key, "(none)", at, "0.0.0.0/0", "5", "1", "1", "25"])
+                              for p, at in ((site, "9.9.9.9:51830"), (person, "177.1.1.1:4000"))])
+    did = []
+    monkeypatch.setattr(vpn, "cmd", lambda *a, **k: dump if "dump" in a else did.append(" ".join(map(str, a))) or "")
+    m._hurry(again=True)
+    assert did == [f"wg set wg_{t.id} peer {site.public_key} endpoint 9.9.9.9:51830 persistent-keepalive 0",
+                   f"wg set wg_{t.id} peer {site.public_key} persistent-keepalive {site.keepalive_s}"]
+
+
+def test_a_site_that_went_silent_is_looked_up_again_before_its_handshake_expires(monkeypatch):
+    m, now, did = vpn.Vpn(), [1000.0], []
+    m.cfg = config()
+    t = next(t for t in m.cfg.vpn.wireguard if any(p.endpoint for p in t.peers))
+    monkeypatch.setattr(vpn.time, "monotonic", lambda: now[0])
+    monkeypatch.setattr(vpn.socket, "getaddrinfo", lambda *a, **k: [(0, 0, 0, "", ("5.5.5.5", 1))])
+    monkeypatch.setattr(vpn, "cmd", lambda *a, **k: did.append(a) or "")
+    rows = {p.id: {"online": True, "rx": 100} for p in t.peers}
+    m._resolve(t, rows)
+    now[0] += vpn.SILENT_S - 1
+    m._resolve(t, rows)
+    assert not did                                           # still talking a moment ago
+    now[0] += 2
+    m._resolve(t, rows)
+    assert [a[-1] for a in did] and did[0][-1].startswith("5.5.5.5:")
+    did.clear()
+    rows = {k: {"online": True, "rx": 200} for k in rows}
+    m._resolve(t, rows)
+    assert not did
+
+
+def test_a_dead_ipsec_side_is_noticed_in_under_40_seconds():
+    v = {k: float(re.search(rf"retransmit_{k} = (\S+)", vpn.STRONGSWAN)[1]) for k in ("timeout", "base", "tries")}
+    assert 10 + sum(v["timeout"] * v["base"] ** n for n in range(int(v["tries"]) + 1)) < 40
 
 
 def rounds(m, ctx, n, monkeypatch):

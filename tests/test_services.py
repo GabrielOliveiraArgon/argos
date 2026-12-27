@@ -359,9 +359,10 @@ def test_cloudflare(provider):
 def test_external_address(provider):
     provider.script["reply"] = (200, "fl=1\nip=8.8.4.4\nts=1\n")
     assert ddns.seen_address() == "8.8.4.4"
-    provider.script["reply"] = (200, "ip=1.2.3.4\\evil")
-    with pytest.raises(OSError):
-        ddns.seen_address()
+    for bad in "1.2.3.4\\evil", "192.168.1.7", "100.64.3.9":
+        provider.script["reply"] = (200, f"ip={bad}")
+        with pytest.raises(OSError):
+            ddns.seen_address()
 
 
 # ---------- when to update ----------

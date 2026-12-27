@@ -3,6 +3,7 @@ import datetime as dt
 import json
 import re
 import subprocess
+from types import SimpleNamespace
 
 import pytest
 
@@ -232,6 +233,43 @@ def test_outbound_nat():
     c = chains({"outbound": [{"id": "o", "interface": "wan1", "to": "10.10.1.9"}, {"id": "v", "interface": "vpn_mon"}]}, packages=["openvpn"],
                vpn={"openvpn_links": [{"id": "mon", "server": "vpn.example.com", "ca_cert": pem, "cert": pem, "key": pem}]})
     assert "10.10.1.9" not in c["text"] and lines(c["nat_out"], 'oifname "wan0"') and lines(c["nat_out"], 'oifname "oc_mon"')[0].endswith("masquerade")
+
+
+def test_fixed_ipv6_leaves_by_the_second_link_with_the_address_of_it():
+    six = [{"id": f"six{n}", "interface": f"wan{n}", "address": f"2001:db8:{n}::1", "monitor": f"2600:{n}::1", "tier": n} for n in (1, 2)]
+    ifs = [dict(i, mode="static") if i["id"] == "wan2" else i for i in BASE["interfaces"]]
+    auto = [x for x in chains(gateways=six, interfaces=ifs)["nat_out"] if "nfproto ipv6" in x]
+    assert auto == ['oifname "wan1" meta nfproto ipv6 fib saddr type != local masquerade']
+    assert not [x for x in chains({"outbound_mode": "manual"}, gateways=six, interfaces=ifs)["nat_out"] if "ipv6" in x]
+    # An IPv6 entry of the user counts in automatic mode, and the IPv4 of the same entry does not.
+    own = chains({"outbound": [{"id": "o", "interface": "wan1", "source": ["fd00::/64", "192.168.50.0/24"]}]})["nat_out"]
+    assert 'oifname "wan0" meta nfproto ipv6 fib saddr type != local ip6 saddr { fd00::/64 } masquerade' in own
+    assert not [x for x in own if "192.168.50.0" in x]
+
+
+def test_a_link_without_a_public_address_is_explained(monkeypatch):
+    """Behind another router, or with an address the provider shares, a redirect is right and still gets nothing."""
+    import argos.modules.firewall as fw
+    m, live = fw.FirewallModule(), {}
+    monkeypatch.setattr(fw, "_nft", lambda *a, **k: SimpleNamespace(returncode=0, stdout="", stderr=""))
+    monkeypatch.setattr(fw, "FORWARDING", []), monkeypatch.setattr(fw, "TRACKED", [])
+    monkeypatch.setattr(fw, "_addresses", lambda dev: live.get(dev, []))
+
+    def warned(doc=None, **k):
+        m.apply(Config.parse_obj({**BASE, "firewall": doc or {}, **k}), "a", [])
+        return [w.split()[2] for w in m.status()["warnings"] if "IP público" in w]
+    pf = {"port_forwards": [{"id": "s", "interface": "wan2", "external_port": "80", "target": "192.168.50.20"}]}
+    for address, want in (("100.70.1.2", ["wan2"]), ("192.168.1.7", ["wan2"]), ("177.10.0.5", [])):
+        live["wan1"] = [address]
+        assert warned(pf) == want
+    live["wan1"] = ["192.168.1.7"]
+    assert warned() == []                                    # nothing published: nothing to say
+    live["wan1"] = []
+    assert warned(pf) == []                                  # no lease yet: another notice covers it
+    live["wan0"] = ["10.10.1.2"]
+    public = {**HA, "virtual_ips": [{"id": "v1", "interface": "wan1", "address": "177.10.0.9/24", "vrid": 1}]}
+    pf["port_forwards"][0]["interface"] = "wan1"
+    assert warned(pf) == ["wan1"] and warned(pf, ha=public) == []
 
 
 def test_ha_accepts_only_the_peer():

@@ -13,11 +13,12 @@ def prepara():
 
 
 def dois(**k):
-    """Two links, main and reserve. New ids each time, so that no case inherits the bad fame of a link that fell in another."""
+    """Two links, main and reserve; rules may call them PRI and RES. New ids each time, so that no case inherits the bad fame of a link that fell in another."""
     a, b = f"p{next(_n)}", f"r{next(_n)}"
     g1 = {**G1, "id": a, "interval_s": 0.5, "latency_down_ms": 300, "description": "Principal", **k.pop("g1", {})}
     g2 = {**G2, "id": b, "interval_s": 0.5, "latency_down_ms": 300, "description": "Reserva", **k.pop("g2", {})}
-    return g1, g2, conf(gateways=k.pop("gateways", None) or (g1, g2, *k.pop("mais", ())), **k)
+    doc = json.dumps(conf(gateways=(g1, g2, *k.pop("mais", ())), **k))
+    return g1, g2, json.loads(doc.replace('"PRI"', f'"{a}"').replace('"RES"', f'"{b}"'))
 
 
 def inteiro():
@@ -68,7 +69,7 @@ def L(situacao, esperado, **k):
             g1, g2, doc = dois(**(k() if callable(k) else k))
             no.aplica(doc)
             for g in (g1, g2):
-                if any(x["id"] == g["id"] for x in doc["gateways"]):
+                if g.get("enabled", True):
                     ate(5, lambda: no.estado()["gateways"].get(g["id"], {}).get("latency_ms") is not None, "primeiro teste do link")
             time.sleep(1.5)
             try:
@@ -264,8 +265,6 @@ def _(a, b, doc):
 
 @L("Principal cai com conexões abertas pelo reserva", "as do reserva não caem", rules=[{**LAN, "gateway": "RES", "source": {"addresses": ["192.168.50.12"]}}, SAIDA])
 def _(a, b, doc):
-    doc["firewall"]["rules"][0]["gateway"] = b["id"]
-    no.aplica(doc)
     servidores.abrir("tcp", 5704)
     c = conecta("pc", X, 5704, "192.168.50.12")
     cai(1)
@@ -362,10 +361,8 @@ quem_volta("Principal volta com a opção ligada e um visitante num serviço pub
 
 
 @L("Principal volta com a opção ligada e uma regra que manda um computador pelo reserva (R16)", "a conexão dele não cai", g1={"take_back": True},
-   rules=[{**LAN, "source": {"addresses": ["192.168.50.12"]}}, SAIDA])
+   rules=[{**LAN, "gateway": "RES", "source": {"addresses": ["192.168.50.12"]}}, SAIDA])
 def _(a, b, doc):
-    doc["firewall"]["rules"][0]["gateway"] = b["id"]
-    no.aplica(doc)
     cai(1)
     sobe(a, False)
     servidores.abrir("tcp", 5709)
@@ -381,8 +378,6 @@ def _(a, b, doc):
 @L("Regra manda pelo principal, ele cai, e depois volta com a conexão aberta no reserva", "a conexão aberta no reserva não é partida ao meio",
    rules=[{**LAN, "gateway": "PRI"}])
 def _(a, b, doc):
-    doc["firewall"]["rules"][0]["gateway"] = a["id"]
-    no.aplica(doc)
     cai(1)
     sobe(a, False)
     ate(4, lambda: saida() == W2, "saída pelo reserva")
@@ -460,8 +455,6 @@ def _(a, b, doc):
 
 @L("Regra manda um computador pelo reserva e o reserva cai", "ele sai pelo principal em vez de ficar sem internet", rules=[{**LAN, "gateway": "RES"}])
 def _(a, b, doc):
-    doc["firewall"]["rules"][0]["gateway"] = b["id"]
-    no.aplica(doc)
     before = saida()
     cai(2)
     sobe(b, False)
@@ -471,8 +464,6 @@ def _(a, b, doc):
 
 @L("Regra manda um computador pelo reserva, que cai e volta", "ele volta a usar o reserva", rules=[{**LAN, "gateway": "RES"}])
 def _(a, b, doc):
-    doc["firewall"]["rules"][0]["gateway"] = b["id"]
-    no.aplica(doc)
     cai(2)
     sobe(b, False)
     volta(2)

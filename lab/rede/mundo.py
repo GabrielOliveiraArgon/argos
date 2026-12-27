@@ -75,7 +75,9 @@ def cabo(a, dev_a, b, dev_b):
 
 
 def ponte(ns, name):
-    sh(ns, f"ip link add {name} type bridge forward_delay 0 && ip link set {name} up")
+    # An address of its own: a bridge borrows one from its ports, and would change it when a firewall is unplugged.
+    mac = "02:%02x:%02x:%02x:%02x:%02x" % tuple(os.urandom(5))
+    sh(ns, f"ip link add {name} address {mac} type bridge forward_delay 0 && ip link set {name} up")
 
 
 def na_ponte(ns, bridge, *devs):
@@ -133,6 +135,9 @@ class No:
         for dev, far, bridge in self.PORTAS:
             cabo(self.ns, dev, far, f"{self.ns}{dev[:3]}")
             na_ponte(far, bridge, f"{self.ns}{dev[:3]}")
+        # A card keeps its address when the machine is turned on again: neighbours remember it.
+        for n, (dev, *_) in enumerate(self.PORTAS):
+            sh(self.ns, f"ip link set {dev} address 02:aa:00:00:{ord(self.node):02x}:{n:02x}")
         self.p = subprocess.Popen(["ip", "netns", "exec", self.ns, sys.executable, str(HERE / "no.py"), self.node, str(self.disk)],
                                   stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True, start_new_session=True)
         if "ready" not in self.p.stdout.readline():

@@ -565,21 +565,27 @@ class _Ruleset:
         for n in self.fw.outbound:
             if not n.enabled or n.interface not in self.device:
                 continue
-            # Automatic mode speaks for the WANs only: a VPN whose far side does not know the LAN needs its own rule.
-            if automatic and self.device[n.interface] in self.wan:
-                continue
             versions = {_net(s).version for s in n.source} or {4}
             if n.to:
                 to = _net(n.to).version
                 if n.source and to not in versions:
                     raise ValueError(f"NAT de saída {n.id}: origem e endereço de saída precisam ser da mesma família IP")
                 versions = {to}
+            # Automatic mode speaks for the IPv4 of the WANs only: a VPN whose far side does not know the LAN needs its own rule.
+            if automatic and self.device[n.interface] in self.wan:
+                versions -= {4}
             for version in sorted(versions):
                 family, key = FAMILIES[version]
                 source = f"{key} saddr {_set(_nets(n.source, version))} " if n.source else ""
                 out.append(f'oifname "{self.device[n.interface]}" meta nfproto {family} {routed} {source}'
                            + (f"snat {key} to {n.to}" if n.to else "masquerade"))
-        # After the user's own rules. An address of another link's prefix would get no answer here.
+        # After the user's own rules. An address of another link's prefix would get no answer here. With fixed addresses
+        # nobody says whose prefix the computers have: it is taken to be the one of the first link.
+        six = [g for g in self.cfg.gateways if g.enabled and ":" in g.address and g.interface in self.device]
+        first = min((g.tier for g in six), default=0)
+        if automatic:
+            out += [f'oifname "{self.device[g.interface]}" meta nfproto ipv6 {routed} masquerade'
+                    for g in six if g.tier > first and g.interface not in self.auto6]
         return out + [f'oifname "{d}" ip6 saddr != fe80::/10 ip6 saddr != @pd6_{i} masquerade' for i, d in self.auto6.items()]
 
     # ----- gateway marks -----
@@ -741,6 +747,15 @@ def _start(n: int) -> str:
     return "".join(f"flush chain inet argos {name}\nadd rule inet argos {name} {rule}\n" for name, rule in _edition(n).items())
 
 
+BEHIND = [ipaddress.ip_network(n) for n in ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "100.64.0.0/10")]
+
+
+def _addresses(dev: str) -> List[str]:
+    """What the card has now: it may come from DHCP or PPPoE."""
+    r = subprocess.run(["ip", "-j", "-4", "addr", "show", "dev", dev, "scope", "global"], capture_output=True, text=True, timeout=5)
+    return [a["local"] for x in json.loads(r.stdout or "[]") for a in x.get("addr_info", []) if "local" in a]
+
+
 class FirewallModule:
     name = "firewall"
 
@@ -750,6 +765,7 @@ class FirewallModule:
         self.rejects: List[str] = []                    # rules that may cut connections when the nodes switch
         self.open6: List[str] = []                      # rules that open the inside to the internet over IPv6
         self.own_address: List[str] = []                # outbound NAT that leaves a virtual address unused
+        self.published: List[tuple] = []                # WANs the internet is meant to reach: (name, device, virtual addresses)
 
     def render(self, cfg: Config, node: str) -> List[File]:
         return [File(PATH, _Ruleset(cfg, node).text())]
@@ -772,6 +788,11 @@ class FirewallModule:
                             and n.enabled and not n.to and n.interface in wan
                             and {_net(v.address).version for v in cfg.vips_on(n.interface)}
                             & ({_net(s).version for s in n.source} or {4})]
+        asked = {n.interface for n in cfg.firewall.port_forwards + cfg.firewall.one_to_one if n.enabled}
+        if any(t.enabled for k in ("wireguard", "openvpn") if cfg.has(k) for t in getattr(cfg.vpn, k)):
+            asked |= wan
+        self.published = [(i.description or i.id, i.l3_device, [v.address.split("/")[0] for v in cfg.vips_on(i.id)])
+                          for i in cfg.by_role("wan") if i.enabled and i.id in asked]
         # Without NAT, "from anywhere" includes the internet.
         self.open6 = [r.description or r.id for r in cfg.firewall.rules if any(i.ipv6 == "auto" for i in cfg.by_role("wan"))
                       and r.enabled and r.action == "allow" and r.direction == "forward" and r.family != "ipv4"
@@ -852,6 +873,12 @@ class FirewallModule:
                      "Informe o IP virtual do link como endereço de saída." for name in self.own_address]
         warnings += [f"A regra {name} libera também o que vem da internet por IPv6 até os computadores: escolha a interface "
                      "de entrada na regra." for name in self.open6]
+        for name, dev, virtual in self.published:
+            have = [a for a in map(ipaddress.ip_address, virtual + _addresses(dev)) if a.version == 4]
+            if have and all(any(a in n for n in BEHIND) for a in have):
+                warnings.append(f"O link {name} não tem IP público ({have[0]}): há outro roteador na frente dele, ou a operadora divide um IP "
+                                "entre clientes. Para redirecionamentos e VPN receberem conexões, abra as mesmas portas no aparelho da frente "
+                                "ou peça um IP público à operadora.")
         return {"loaded": loaded, "warnings": warnings}
 
 

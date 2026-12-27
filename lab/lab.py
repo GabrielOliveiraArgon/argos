@@ -15,7 +15,7 @@ LAN or another VM. mgmt0 (VirtualBox NAT) is for SSH only. Needs pycdlib (pip).
   lab.py down NAME                 stop this lab's VMs and delete its disks
   lab.py ls
 
-ARGOS_LAB_MEM sets the memory of new VMs (default 512 MB).
+ARGOS_LAB_MEM sets the memory of new VMs (default 512 MB), ARGOS_LAB_CPUS their processors (default 1).
 ARGOS_LAB_DIR (required) holds the images; keep it outside the repository.
 """
 import fcntl, hashlib, json, os, pathlib, shutil, signal, subprocess, sys, time
@@ -25,6 +25,7 @@ CLOUD = LAB / "debian-13-genericcloud-amd64.qcow2"
 BASE = LAB / "argos-base-v4.vdi"
 KEY = LAB / "id_lab"
 VM_MB = int(os.environ.get("ARGOS_LAB_MEM", 512))
+VM_CPUS = int(os.environ.get("ARGOS_LAB_CPUS", 1))
 PACKAGES = ("linux-image-amd64 ppp pppoe nftables unbound dns-root-data keepalived conntrackd conntrack dnsmasq-base "
             "python3-fastapi python3-uvicorn python3-pydantic python3-httpx python3-pytest "
             "iproute2 iputils-ping iputils-arping curl ca-certificates openssl git tcpdump "
@@ -262,7 +263,7 @@ def up(name, *vms):
             seed(d / "seed.iso", vm, {"version": 2, "ethernets": eth})
             child = d / "disk.vdi"
             vbox("createmedium", "disk", "--filename", child, "--diffparent", BASE, "--format", "VDI", stderr=subprocess.DEVNULL)
-            create(n, d, child, nics, mem=VM_MB)
+            create(n, d, child, nics, mem=VM_MB, cpus=VM_CPUS)
         vbox("startvm", n, "--type", "headless")
     for vm in vms:
         wait_ssh(port(name, vm))

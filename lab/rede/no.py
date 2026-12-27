@@ -138,7 +138,9 @@ class Units:
                 p.kill()
 
 
-own_files()
+REAL = bool(os.environ.get("REDE_REAL"))             # the VM itself is the firewall: its own systemd-networkd, for DHCP links
+if not REAL:
+    own_files()
 from argos import sync                               # noqa: E402
 from argos.contracts import Context                  # noqa: E402
 from argos.engine import ApplyError, Engine, explain  # noqa: E402
@@ -190,10 +192,25 @@ class Store:
 
 store = Store()
 MODULES = [Addresses(), firewall.module, wan.module, qos.module, vpn.module, ha.module]
+if os.environ.get("REDE_DNS"):                       # only the cases that need names: unbound takes seconds to load
+    from argos.modules import dns, feeds
+    _real_run = dns.run
+
+    def _run(*a, **k):
+        if a[0] != "systemctl":
+            return _real_run(*a, **k)
+        out = units.ctl(*a[1:])
+        return subprocess.CompletedProcess(a, int(a[1] == "is-active" and out != "active\n"), out, "")
+    dns.run = _run
+    MODULES[3:3] = [dns.module, feeds.module]
+if REAL:
+    MODULES = [network.module, firewall.module, wan.module]
 eng = Engine(MODULES, store)
 eng.set_node(NODE)
 ctx = Context(NODE, eng.running_config, store)
 loop = None
+if REAL:
+    ctx.state["ha_role"] = "standalone"
 
 
 def background():
@@ -216,7 +233,7 @@ def background():
         server = uvicorn.Server(uvicorn.Config(app, host="0.0.0.0", port=8443, ssl_certfile="/etc/argos/tls.crt",
                                                ssl_keyfile="/etc/argos/tls.key", log_level="warning", access_log=False))
         server.install_signal_handlers = lambda: None
-        await asyncio.gather(ticks(), server.serve(), *(m.run(ctx) for m in MODULES[1:]))
+        await asyncio.gather(ticks(), server.serve(), *(m.run(ctx) for m in MODULES if hasattr(m, "run")))
     loop = threading.Thread(target=lambda: asyncio.run(main()), daemon=True)
     loop.start()
 
@@ -247,6 +264,8 @@ def order(o):
                 "events": store.events[o.get("since", 0):], "starts": units.starts, "node": eng.node}
     if op == "status":
         return {m.name: m.status() for m in MODULES if hasattr(m, "status")}
+    if op == "pause":
+        return {"until": dns.module.pause(ctx, o["minutes"])}
     if op == "counters":
         return firewall.module.counters()
     if op == "unload":
