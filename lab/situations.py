@@ -19,6 +19,14 @@ RESULT = {"passed": "passou", "failed": "**falhou**", "skipped": "não rodou"}
 NUMBER = re.compile(r"\b(P\d\d)\b(?:: )?")
 
 
+LIMITS = """- Os resultados em VM são com 2 GB de memória no firewall, o mínimo pedido. Com 512 MB e o disco ocupado, o DNS quase parou de responder.
+- Não houve rodada de 24 ou 72 horas seguidas (P14), nem comparação do uso de processador entre versões (P15).
+- Grupo por MAC leva até uns 5 segundos depois de um IP novo e não funciona atrás de outro roteador, que esconde o MAC.
+- Uma exceção escrita dentro de uma lista já baixada só passa a valer quando a lista for baixada de novo com alguma mudança.
+- Acima de 1000 consultas de DNS por segundo de um só endereço, o excesso é ignorado e o administrador é avisado. Servidor que passe disso vai em "Aparelhos sem limite".
+- Uma instalação que falha devolve endereços, rotas, DNS e serviços. Regras de firewall digitadas à mão, sem arquivo, não voltam.""".splitlines()
+
+
 class Collect:
     def __init__(self):
         self.docs, self.got = {}, {}
@@ -68,7 +76,7 @@ def main(logs):
            "O número (P01 a P64) liga o teste à reclamação feita sobre outra ferramenta.", "", "## Por reclamação", "",
            "| Nº | Em código | Em VM | Falhas |", "| --- | --- | --- | --- |"]
     out += [f"| P{n:02} | {a or ''} | {b or ''} | {c or ''} |" for n in range(1, 65) for a, b, c in [per[f"P{n:02}"]]]
-    out += ["", "Linha vazia: não foi testada aqui."]
+    out += ["", "Linha vazia: não foi testada aqui.", "", "## Limites conhecidos", "", *LIMITS]
     for area, title in AREAS.items():
         out += ["", f"## {title}", "", "| Nº | Situação | Esperado | Resultado |", "| --- | --- | --- | --- |"] + [row(*x) for x in areas.get(area, [])]
     for name, rows in labs.items():

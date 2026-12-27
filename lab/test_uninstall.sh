@@ -8,6 +8,7 @@ fw() { lab ssh "$L" fw1 "$@"; }
 trap 'rm -rf "$T"; lab down "$L"' EXIT
 ok() { echo "PASS $1"; }; bad() { echo "FAIL $1"; FAILED=1; }
 is() { if [[ "$2" == $3 ]]; then ok "$1"; else bad "$1: got '$2', wanted '$3'"; fi; }
+export ARGOS_LAB_MEM=512 ARGOS_LAB_MEM_FW=2048         # what ARGOS asks for: with 512 MB and the real lists the kernel kills it
 lab up "$L" fw1 isp || exit 2
 tar -czf "$T/argos.tar.gz" -C "$ROOT" --exclude .git --exclude __pycache__ --exclude .pytest_cache --transform 's,^\.,argos-main,' .
 mkdir "$T/push"; cp "$T/argos.tar.gz" "$ROOT/install.sh" "$T/push/"
@@ -69,4 +70,5 @@ diff "$T/before" "$T/after" && ok "P63: after a restart, network, DNS and firewa
 fw "ip route replace default via 10.0.2.2 dev mgmt0; systemd-run -q --unit=abre bash /root/abre.sh"
 inst "--source /root/push/argos.tar.gz" && ok "P63: installed again over the configuration that was kept" || bad "P63: installed again over the configuration that was kept"
 is "P63: with the same site and user" "$(fw "grep -c 'Cartorio de Teste' /etc/argos/config.json; curl -ksf https://127.0.0.1:8443/api/session" | xargs)" "[1-9]*setup_needed:*false*"
+sleep 60; is "P63: and a minute later it was never restarted" "$(fw "systemctl show -p NRestarts --value argos")" 0
 exit $FAILED
