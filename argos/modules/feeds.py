@@ -32,6 +32,7 @@ import httpx
 
 from ..contracts import RENDERED, VAR, Context, File
 from ..model import Alias, Config
+from .firewall import again
 
 DIR = VAR / "feeds"
 OUT = RENDERED / "feeds"
@@ -300,7 +301,7 @@ def swap(alias_id: str, text: str) -> None:
     Without them there is nothing to do: the firewall loads the file together with its rules."""
     sets = set_types(alias_id)
     if all(nft("-t", "list", "set", "inet", "argos", s).returncode == 0 for s in sets):
-        refused(nft("-f", "-", text="".join(f"flush set inet argos {s}\n" for s in sets) + text))
+        refused(nft("-f", "-", text="".join(f"flush set inet argos {s}\n" for s in sets) + text + again()))
 
 
 class FeedsModule:

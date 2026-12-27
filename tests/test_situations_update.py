@@ -201,7 +201,7 @@ def test_country_does_not_stop_the_firewall_itself():
 def test_country_does_not_stop_the_answers():
     """P61: a resposta do GitHub entra antes de a regra de país ser lida"""
     rules = chain(firewall(), "input").splitlines()
-    first = next(n for n, r in enumerate(rules) if "established" in r and "accept" in r)
+    first = next(n for n, r in enumerate(rules) if "ct state established goto recheck_input" in r)
     country = next(n for n, r in enumerate(rules) if "alias_paises" in r)
     assert first < country
 

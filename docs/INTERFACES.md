@@ -40,7 +40,10 @@ Complements ARCHITECTURE.md and wins where they differ. Only the integrator edit
 
 ## Known limits (the panel or the README says them)
 - A new block only counts for new connections; pausing or blocking a device also cuts the open ones.
-- Counters and per-source limits go back to zero when the rules are reloaded.
+- Counters go on when the rules are reloaded; per-source limits go back to zero.
+- Open connections meet the user's blocking rules again after each load, when a rule's hours begin or end and when a list changes.
+  Bits 0xff000 of the connection mark hold the edition of the rules that last let the connection pass (1 to 254, chosen by apply()),
+  and 0xff a connection that a rule ended. Every other writer keeps them. Taking a permission away does not end what is open.
 - A rule that ties a computer to an IPv4 gateway does not tie its IPv6, which follows the default route.
 - The recursive DNS mode with DNSSEC needs TCP 53 open to the internet at the provider; without it the network has no DNS. Not tested here.
 - Intrusion detection sees only routed traffic, not what is sent to ARGOS itself.
@@ -60,6 +63,8 @@ Complements ARCHITECTURE.md and wins where they differ. Only the integrator edit
 - When the prefix changes or is lost, the old one is announced with preferred lifetime 0 for up to 2 hours (RFC 9096), together with the new one.
   A smaller prefix than the subnets asked for is a warning; the subnets that fit still work.
 - The firewall declares `pd6_<wan id>` (ipv6_addr, flags interval) for each auto WAN, and masquerades IPv6 that leaves by it from any other source.
+- With fixed IPv6 addresses nobody says whose prefix the computers have. In automatic mode it is taken to be the one of the first tier:
+  what leaves by an IPv6 gateway of a later tier is masqueraded. `outbound` entries with IPv6 count in automatic mode too, also on a WAN.
   network fills the set. So a computer with the address of WAN1 still goes out by WAN2 in a failover. It also accepts DHCPv6 replies
   (UDP 546, from fe80::/10) and the ICMPv6 a link needs on those WANs. Nothing else enters: a delegated address is not an open door.
 - Filter groups go by address, and an automatic IPv6 address is unknown: it falls in "default". So these networks do not announce a DNS server
@@ -69,6 +74,8 @@ Complements ARCHITECTURE.md and wins where they differ. Only the integrator edit
 ## Marks
 - The outgoing gateway mark is set only on routed (forwarded) connections, not on ARGOS's own traffic.
 - Mask 0xfff belongs to the firewall: a new connection gets 0x100+n for the gateway it leaves by, saved in the ct mark.
+- Bit 0x2000000 of the connection mark: the link came from the default route, not from a rule nor from the link the connection came in by.
+  When a gateway with `take_back` carries traffic again, wan ends the connections with this bit on the links that stood in.
 - The wan probe sets SO_MARK 0x10000+n, with its own `ip rule` that stays in place while the gateway is down.
   The firewall must let that mark through untouched and never copy it into the ct mark.
 - Mask 0xf00000 is the bandwidth class: n << 20 for class n (1-based index in cfg.qos.classes). The firewall sets it from

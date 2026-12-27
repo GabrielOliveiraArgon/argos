@@ -17,6 +17,7 @@ LAN or another VM. mgmt0 (VirtualBox NAT) is for SSH only. Needs pycdlib (pip).
   lab.py ls
 
 ARGOS_LAB_MEM sets the memory of new VMs (default 512 MB), ARGOS_LAB_MEM_FW that of the firewalls alone.
+ARGOS_LAB_CPUS sets their processors (default 1).
 ARGOS_LAB_DIR (required) holds the images; keep it outside the repository.
 """
 import fcntl, hashlib, json, os, pathlib, shutil, signal, subprocess, sys, time
@@ -27,6 +28,7 @@ BASE = LAB / "argos-base-v4.vdi"
 KEY = LAB / "id_lab"
 VM_MB = int(os.environ.get("ARGOS_LAB_MEM", 512))
 FW_MB = int(os.environ.get("ARGOS_LAB_MEM_FW", VM_MB))
+VM_CPUS = int(os.environ.get("ARGOS_LAB_CPUS", 1))
 PACKAGES = ("linux-image-amd64 ppp pppoe nftables unbound python3-unbound python3-re2 dns-root-data keepalived conntrackd conntrack dnsmasq-base "
             "python3-fastapi python3-uvicorn python3-pydantic python3-httpx python3-pytest "
             "iproute2 iputils-ping iputils-arping curl ca-certificates openssl git tcpdump "
@@ -266,7 +268,7 @@ def up(name, *vms):
             seed(d / "seed.iso", vm, {"version": 2, "ethernets": eth})
             child = d / "disk.vdi"
             vbox("createmedium", "disk", "--filename", child, "--diffparent", BASE, "--format", "VDI", stderr=subprocess.DEVNULL)
-            create(n, d, child, nics, mem=FW_MB if vm.startswith("fw") else VM_MB)
+            create(n, d, child, nics, mem=FW_MB if vm.startswith("fw") else VM_MB, cpus=VM_CPUS)
         vbox("startvm", n, "--type", "headless")
     for vm in vms:
         wait_ssh(port(name, vm))

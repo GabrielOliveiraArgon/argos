@@ -218,6 +218,7 @@ class Gateway(Item):
     latency_down_ms: int = Field(800, ge=10, le=10000)
     tier: int = Field(1, ge=1, le=5)                 # lowest tier that is up carries traffic
     weight: int = Field(1, ge=1, le=100)             # share between gateways of the same tier
+    take_back: bool = False                          # when traffic returns to it, end what is still open on the link that stood in
 
     @validator("address", "monitor")
     def _ip(cls, v, field):
