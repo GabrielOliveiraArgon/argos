@@ -265,12 +265,12 @@ def test_one_computer_cannot_take_the_dns(monkeypatch):
         {"nftables": [{"set": {"name": a[-1], "elem": [{"elem": {"val": v, "expires": 9}} for v in asked[a[-1]]]}}]})))
     said, m = [], D.DnsModule()
     ctx = SimpleNamespace(store=SimpleNamespace(event=lambda *a: said.append(a[2])))
-    m._limited(ctx, 100)
-    m._limited(ctx, 100)
+    m._limited(ctx, 1000)
+    m._limited(ctx, 1000)
     assert len(said) == 1 and "192.168.50.20" in said[0] and "Aparelhos sem limite" in said[0]
     asked["asked4"].append("192.168.50.21")
-    m._limited(ctx, 100)
+    m._limited(ctx, 1000)
     assert len(said) == 2 and "192.168.50.21" in said[1]
     m.told["192.168.50.20"] -= 86401
-    m._limited(ctx, 100)
+    m._limited(ctx, 1000)
     assert len(said) == 3
