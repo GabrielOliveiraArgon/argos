@@ -1,6 +1,13 @@
 #!/bin/bash
 # Complaints about other tools (P01 to P47), tried against the real unbound and dnsmasq: under load, with a slow list, a full disk,
 # no internet, a hung DNS, 500 leases in a minute. Usage: lab.py turn NAME lab/test_situations.sh NAME
+# The firewall gets the 2 GB that ARGOS asks for, if this machine has them now; the others stay small.
+export ARGOS_LAB_MEM=512 ARGOS_LAB_MEM_FW=2048
+free_mb() { awk '/MemAvailable/{print int($2/1024)}' /proc/meminfo; }
+for _ in $(seq 60); do [ "$(free_mb)" -gt 3950 ] && break; sleep 10; done
+[ "$(free_mb)" -gt 3950 ] || export ARGOS_LAB_MEM_FW=1024
+echo "firewall with $ARGOS_LAB_MEM_FW MB; host: $(free_mb) MB free, load $(cut -d' ' -f1-3 /proc/loadavg), $(nproc) processors"
+host() { echo "host load $(cut -d' ' -f1 /proc/loadavg), waiting $(awk -F'[= ]' '/some/{printf "%s %s%%  ", FILENAME, $3}' /proc/pressure/cpu /proc/pressure/io /proc/pressure/memory | sed 's,/proc/pressure/,,g')"; }
 SETUP_ONLY=1 . "$(dirname "$0")/test_dns.sh"
 lab push "$N" fw1 "$HERE/packaging/argos-unbound.service" /etc/systemd/system/
 lab ssh "$N" fw1 "systemctl daemon-reload; sed -i 's/^if sys.argv\[1\] == \"apply\"/if sys.argv[1] == \"forget\": dns.module.forget(sys.argv[2])\n&/' /opt/argos/driver.py"
@@ -125,7 +132,7 @@ c = json.load(sys.stdin); d = c["dns"]; P = {p["id"]: p for p in d["policies"]}
 exec(sys.argv[1]); json.dump(c, sys.stdout)' "$1"; }         # changes a configuration in Python
 q() { lab ssh "$N" client "python3 /root/q.py $*"; }
 of() { "$PY" -c 'import json, sys; r = json.loads(sys.argv[1]); print(bool(eval(sys.argv[2])))' "$1" "$2"; }
-good() { if [ "$(of "$2" "$3")" = True ]; then ok "$1 ($2)"; else bad "$1: $2"; fi; }        # label, line of q.py, condition on r
+good() { if [ "$(of "$2" "$3")" = True ]; then ok "$1 ($2)"; else bad "$1: $2"; fi; echo "   $(host)"; }        # label, line of q.py, condition on r
 pid() { lab ssh "$N" fw1 "systemctl show -p MainPID --value argos-unbound"; }
 WAN='c["interfaces"] += [{"id": "wan1", "device": "wan0", "role": "wan"}, {"id": "mgmt", "device": "mgmt0", "role": "sync"}]; c["firewall"] = {"rules": [{"id": "lan_out", "action": "allow", "interfaces": ["lan"]}]}'
 ready() { wait_for 's["dns"]["domains_blocked"]>2 and not s["dns"]["updating"]' >/dev/null; }
@@ -221,6 +228,7 @@ RSS='awk "/VmRSS/{print int(\$2/1024)}" /proc/$(systemctl show -p MainPID --valu
 SRC=$D,192.168.50.5,192.168.50.9,192.168.50.60,192.168.50.61,192.168.50.62,192.168.50.63,192.168.50.64
 q 20 2000 A 'm{n}.um.example' $SRC >/dev/null; M1=$(lab ssh "$N" fw1 "$RSS"); q 20 2000 A 'm{n}.dois.example' $SRC >/dev/null; M2=$(lab ssh "$N" fw1 "$RSS")
 [ "$M2" -le $((M1 + M1 / 5)) ] && ok "P13: memory steady under the same load ($M1 MB, then $M2 MB)" || bad "P13: memory grew from $M1 to $M2 MB"
+good "P12: the same questions before the disk is busy" "$(q 15 100 A 'calmo{n}.example' $D)" 'r["lost"] == 0 and r["p50_ms"] < 200'
 lab ssh "$N" fw1 "for i in 1 2 3 4; do timeout 50 sh -c 'while :; do dd if=/dev/zero of=/var/tmp/x\$0 bs=1M count=60 oflag=dsync conv=notrunc 2>/dev/null; done' \$i & done; wait; rm -f /var/tmp/x?" & W=$!; sleep 2
 (sleep 9; lab ssh "$N" fw1 'cat /proc/pressure/{io,memory}; free -m | sed -n 2p; for t in /proc/$(systemctl show -p MainPID --value argos-unbound)/task/*; do cat $t/wchan; echo; done; journalctl -u drv -n 3 -o cat') &
 R=$(q 20 100 A 'servidor.lan' 192.168.50.61); good "P12: busy disk, the own names answer" "$R" 'r["lost"] == 0 and r["p50_ms"] < 100'

@@ -15,7 +15,7 @@ LAN or another VM. mgmt0 (VirtualBox NAT) is for SSH only. Needs pycdlib (pip).
   lab.py down NAME                 stop this lab's VMs and delete its disks
   lab.py ls
 
-ARGOS_LAB_MEM sets the memory of new VMs (default 512 MB).
+ARGOS_LAB_MEM sets the memory of new VMs (default 512 MB), ARGOS_LAB_MEM_FW that of the firewalls alone.
 ARGOS_LAB_DIR (required) holds the images; keep it outside the repository.
 """
 import fcntl, hashlib, json, os, pathlib, shutil, signal, subprocess, sys, time
@@ -25,6 +25,7 @@ CLOUD = LAB / "debian-13-genericcloud-amd64.qcow2"
 BASE = LAB / "argos-base-v4.vdi"
 KEY = LAB / "id_lab"
 VM_MB = int(os.environ.get("ARGOS_LAB_MEM", 512))
+FW_MB = int(os.environ.get("ARGOS_LAB_MEM_FW", VM_MB))
 PACKAGES = ("linux-image-amd64 ppp pppoe nftables unbound python3-unbound python3-re2 dns-root-data keepalived conntrackd conntrack dnsmasq-base "
             "python3-fastapi python3-uvicorn python3-pydantic python3-httpx python3-pytest "
             "iproute2 iputils-ping iputils-arping curl ca-certificates openssl git tcpdump "
@@ -234,7 +235,7 @@ def up(name, *vms):
     lab_index(name)
     lock = open(LAB / "up.lock", "w")
     fcntl.flock(lock, fcntl.LOCK_EX)                 # one lab starts at a time
-    need = 1200 + max(350, VM_MB - 150) * sum(not running(vmname(name, v)) for v in vms)
+    need = 1200 + sum(max(350, (FW_MB if v.startswith("fw") else VM_MB) - 150) for v in vms if not running(vmname(name, v)))
     if free_mb() < need:
         sys.exit(f"only {free_mb()} MB of memory available, {need} needed: wait for another lab to go down")
     for vm in vms:
@@ -262,7 +263,7 @@ def up(name, *vms):
             seed(d / "seed.iso", vm, {"version": 2, "ethernets": eth})
             child = d / "disk.vdi"
             vbox("createmedium", "disk", "--filename", child, "--diffparent", BASE, "--format", "VDI", stderr=subprocess.DEVNULL)
-            create(n, d, child, nics, mem=VM_MB)
+            create(n, d, child, nics, mem=FW_MB if vm.startswith("fw") else VM_MB)
         vbox("startvm", n, "--type", "headless")
     for vm in vms:
         wait_ssh(port(name, vm))
