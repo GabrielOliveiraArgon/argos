@@ -1,7 +1,7 @@
 #!/bin/bash
 # The whole system: installs the pair as a person would and uses it through the panel's API and from a computer behind it.
 #   ARGOS_LAB_DIR=... ARGOS_LAB_LIMIT=3600 lab/lab.py turn int lab/test_all.sh int      PYTHON: interpreter with pycdlib. KEEP=1 leaves it up.
-# PART: 1 (default) installs, uses and cuts cables; humano and humano2 are a person who does it wrong, energia cuts the power during imports and updates; 2 is attack, bad luck and load; small measures one firewall with FW_MEM MB; mixed starts with the pair in version OLD and updates one at a time; import brings an invented pfSense backup to a single firewall, pair to two, ui opens the panel, crowd slows both links, solo starts with one firewall.
+# PART: 1 (default) installs, uses and cuts cables; humano and humano2 are a person who does it wrong, energia cuts the power during imports and updates; publicada updates a pair from the version OLD by the button; 2 is attack, bad luck and load; small measures one firewall with FW_MEM MB; mixed starts with the pair in version OLD and updates one at a time; import brings an invented pfSense backup to a single firewall, pair to two, ui opens the panel, crowd slows both links, solo starts with one firewall.
 set -u
 L=${1:?lab name}; ROOT=$(cd "$(dirname "$0")/.." && pwd); T=$(mktemp -d); FAILS=0; PART=${PART:-1}
 [ "$PART" = 2 ] && export ARGOS_LAB_MEM=${ARGOS_LAB_MEM:-1024}
@@ -27,11 +27,14 @@ else lab up "$L" fw1 fw2 client isp || exit 2; fi
 mkdir "$T/push"
 tar -czf "$T/push/argos.tar.gz" -C "$ROOT" --exclude .git --exclude __pycache__ --exclude .pytest_cache --transform 's,^\.,argos-main,' .
 cp "$ROOT/install.sh" "$T/push/"
-if [ "$PART" = energia ]; then     # signed releases of this same code, to cut the power in the middle of them
-    mkdir "$T/repo"; tar -xzf "$T/push/argos.tar.gz" -C "$T/repo" --strip-components 1; ssh-keygen -q -t ed25519 -N '' -f "$T/key"
-    echo "argos namespaces=\"argos-release\" $(cat "$T/key.pub")" >"$T/repo/packaging/update/allowed_signers"
-    sed -i 's#^API = .*#API = "http://127.0.0.1:9900/latest.json"#; s#^DOWNLOAD = .*#DOWNLOAD = "http://127.0.0.1:9900"#' "$T/repo/argos/updater.py"
-    tar -czf "$T/push/argos.tar.gz" -C "$T/repo" --transform 's,^\.,argos-main,' .
+if [ "$PART" = energia ] || [ "$PART" = publicada ]; then     # signed releases of this same code
+    ssh-keygen -q -t ed25519 -N '' -f "$T/key"
+    ours() { # tree: it trusts the key made here and asks this lab for updates
+        echo "argos namespaces=\"argos-release\" $(cat "$T/key.pub")" >"$1/packaging/update/allowed_signers"
+        sed -i 's#^API = .*#API = "http://127.0.0.1:9900/latest.json"#; s#^DOWNLOAD = .*#DOWNLOAD = "http://127.0.0.1:9900"#' "$1/argos/updater.py"; }
+    mkdir "$T/repo"; tar -xzf "$T/push/argos.tar.gz" -C "$T/repo" --strip-components 1; ours "$T/repo"; first=$T/repo
+    if [ "$PART" = publicada ]; then first=$T/old; mkdir "$first"; git -C "$ROOT" archive "${OLD:-v0.2.1}" | tar -x -C "$first" && ours "$first" || exit 2; fi
+    tar -czf "$T/push/argos.tar.gz" -C "$first" --transform 's,^\.,argos-main,' .
     git -C "$T/repo" init -qb main
     for v in $(seq 1 7); do
         sed -i "s/^__version__ = .*/__version__ = \"90.0.$v\"/" "$T/repo/argos/__init__.py"
@@ -209,12 +212,14 @@ if [ "$PART" = espera ]; then                        # the LAN address changed a
     done
     echo "== $FAILS falha(s)"; [ "$FAILS" = 0 ]; exit
 fi
-if [ "$PART" = energia ]; then                       # the power cut in the middle of an import and of an update
+if [ "$PART" = energia ] || [ "$PART" = publicada ]; then     # the power cut in the middle of an import and of an update
     phase role 1 master; phase filter; phase role 2 backup
+    if [ "$PART" = energia ]; then
     for d in ${CUTS:-0.5 0.3 0.5 0.8 0.5 1.2 0.4 0.6}; do cut importar $d "fw1 fw2"; done
     echo "== o certificado do firewall 2 volta vazio, como um corte deixa"
     fw 2 'truncate -s 0 /etc/argos/tls.crt /etc/argos/tls.key; sync'; off fw2; up fw2; phase role 2 backup; phase sane "certificado vazio" 0
     fw 2 'openssl x509 -in /etc/argos/tls.crt -noout -subject; journalctl -b -u argos -o cat --no-pager | grep -i certificado'
+    fi
     current() { fw $1 'basename $(readlink /opt/argos/current)'; }
     quiet() { fw $1 'for i in $(seq 200); do test -e /etc/systemd/system/argos-update.service || exit 0; sleep 2; done; exit 1'; }
     look() { fw $1 'cut -c1-900 /var/lib/argos/update/job.json; echo; find /etc/systemd/system /etc/apparmor.d /opt/argos/current/argos -name "*argos*" -type f -size 0
@@ -231,6 +236,13 @@ if [ "$PART" = energia ]; then                       # the power cut in the midd
     settled() { # seconds to wait for both in one version, with no helper at work
         local i; for i in $(seq $(($1 / 10))); do sleep 10; a=$(current 1) b=$(current 2)
             [ -n "$a" ] && [ "$a" = "$b" ] && quiet 1 && quiet 2 && [ "$(current 1) $(current 2)" = "$a $a" ] && return; done; return 1; }
+    if [ "$PART" = publicada ]; then     # the published updater takes the pair to this code, by the button
+        site() { fw 1 "grep -o '\"site_name\": *\"[^\"]*\"' /etc/argos/config.json"; }
+        was=$(current 1); name=$(site); offer 90.0.1; phase update 90.0.1; settled 900; [ "$was $a $b" = "0.2.1 90.0.1 90.0.1" ]; ok $? "a versão publicada atualiza os dois ($was, agora $a e $b)"
+        [ "$name" ] && [ "$(site)" = "$name" ]; ok $? "a configuração continua ($name)"
+        phase role 1 master; phase role 2 backup; phase sane "depois de atualizar" 0; phase state; [ "$FAILS" = 0 ] || { look 1; look 2; }
+        echo "== $FAILS falha(s)"; [ "$FAILS" = 0 ]; exit
+    fi
     n=0; for c in "2 4" "1 4" "1 9"; do     # by the panel: the firewall that loses power, seconds after its helper starts
         set -- $c; n=$((n + 1)); v=90.0.$n; echo "== pelo painel para a $v: o firewall $1 perde a energia em $2 s ($(date +%T))"
         offer $v; phase update $v
