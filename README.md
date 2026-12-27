@@ -112,3 +112,9 @@ Se o arquivo de regras estiver corrompido, o ARGOS bloqueia tudo.
 - Quem tem o perfil de consulta não troca a própria senha: o administrador troca em Sistema, Usuários.
 - Trocar o MAC de uma placa em máquina virtual do VirtualBox com placa virtio só funciona com a placa em modo promíscuo
   dentro do Debian (`ip link set PLACA promisc on`).
+
+## Licença
+
+O ARGOS é livre para usar, mudar e distribuir, sob a licença [MIT](LICENSE). A fonte Commissioner, em `web/fonts`, segue a
+[SIL Open Font License 1.1](web/fonts/OFL.txt). As listas de bloqueio, as regras de detecção e os pacotes do Debian são
+baixados de quem os publica, na instalação ou depois, e cada um segue a sua própria licença.
