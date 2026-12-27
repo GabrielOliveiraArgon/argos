@@ -215,6 +215,44 @@ def test_upstream_over_https():
         D.doh_stamp("1.1.1.1")
 
 
+def test_power_cut_between_the_two_files_of_unbound(tmp_path, monkeypatch):
+    """The import had written unbound.conf and not yet the filters. After the boot the filters said "nothing to load",
+    and unbound went on with the servers of the import: no name resolved until somebody restarted it."""
+    conf, loaded = tmp_path / "unbound.conf", {}
+
+    def start():
+        loaded["text"] = conf.read_text() + (D.FILTERS.read_text() if D.FILTERS.exists() else "")
+
+    def run(*args, **kw):
+        if args[0] == "systemctl" and args[1] in ("reload", "restart"):
+            start()
+        return SimpleNamespace(returncode=0, stdout="", stderr="")
+
+    def ask(name):
+        return re.search(rf'local-data: "{re.escape(name)}\. 0 IN TXT (\w+)"|$', loaded["text"]).group(1) or ""
+    monkeypatch.setattr(D, "FILTERS", tmp_path / "filters.conf")
+    monkeypatch.setattr(D, "INDEX", tmp_path / "index")
+    monkeypatch.setattr(D, "run", run)
+    monkeypatch.setattr(D, "_ask", lambda name: ask(name).encode())
+    old, new = (config(upstream_mode="forward", upstreams=[f"192.0.2.{n}"]) for n in (1, 2))
+
+    def boot(cfg, on_disk):
+        conf.write_text(on_disk.render(cfg, "a")[0].content)
+    m = D.DnsModule()
+    boot(old, m)
+    start()
+    m.cfg = old
+    m._load()
+    boot(new, m)                                     # the import, cut here
+    start()
+    assert "192.0.2.2" in loaded["text"]
+    m = D.DnsModule()                                # the daemon after the boot puts the confirmed one back
+    boot(old, m)
+    m.cfg = old
+    m._load()
+    assert "192.0.2.1@53" in loaded["text"] and "192.0.2.2" not in loaded["text"]
+
+
 def test_check_needs_tls_name(tmp_path, monkeypatch):
     f = tmp_path / "u"
     f.write_text(D.module.render(config(upstreams=["1.1.1.1"]), "a")[0].content)

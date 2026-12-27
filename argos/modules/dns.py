@@ -45,7 +45,8 @@ CONF = str(RENDERED / "unbound.conf")
 CONTROL = "/run/unbound.ctl"                         # the path Debian's AppArmor profile allows
 FILTERS = lists.DIR / "filters.conf"
 INDEX = lists.DIR / "index"
-MARKER = "argos-check.invalid"
+MARKER = "argos-check.invalid"                       # in the filters
+CONF_MARKER = "argos-conf.invalid"                   # in unbound.conf: a power cut can leave one file new and the other old
 SCRIPT, PATTERNS = lists.DIR / "patterns.py", lists.DIR / "patterns.json"      # see unbound_filter
 # Names unbound answers by itself unless told otherwise.
 BUILTIN = {"10.in-addr.arpa", "168.192.in-addr.arpa", "254.169.in-addr.arpa", "d.f.ip6.arpa", "home.arpa", "test",
@@ -432,10 +433,18 @@ def _ask(name: str) -> bytes:
             return b""
 
 
-def marker() -> str:
+def marker(name: str = MARKER) -> str:
     """The hash unbound has loaded, or "" if it does not answer."""
-    m = re.search(rb"[0-9a-f]{32}", _ask(MARKER))
+    m = re.search(rb"[0-9a-f]{32}", _ask(name))
     return m.group().decode() if m else ""
+
+
+def marked(name: str, value: str) -> List[str]:
+    return [f'local-zone: "{name}." static', f'local-data: "{name}. 0 IN TXT {value}"']
+
+
+def conf_hash(text: str) -> str:
+    return text.partition(f'"{CONF_MARKER}. 0 IN TXT ')[2][:32]
 
 
 # ---------- module ----------
@@ -511,6 +520,7 @@ class DnsModule:
                     out.append(f"forward-addr: {address}@{port if port and port != '853' else 53}")
         for z in forwards:
             out += ["forward-zone:", f'name: "{z.domain}."'] + [f"forward-addr: {a}" for a in z.servers]
+        out[2:2] = marked(CONF_MARKER, hashlib.sha256("\n".join(out).encode()).hexdigest()[:32])
         # Group unbound: a reload reads the file again without root.
         return [File(CONF, "\n".join(out) + "\n", 0o640, "root:unbound")] + [self._locked_file(l, dns) for l in locked_policies(dns)] + (
             [File(DOH, doh_conf(dns), 0o644)] if https else [])
@@ -660,10 +670,10 @@ class DnsModule:
         if (cfg.dns.serve_dot or cfg.dns.serve_doh) and (ETC / "tls.crt").exists():
             h.update((ETC / "tls.crt").read_bytes())             # a renewed certificate
         want = h.hexdigest()[:32]
-        lines += [f'local-zone: "{MARKER}." static\n', f'local-data: "{MARKER}. 0 IN TXT {want}"\n']
+        lines += [f"{line}\n" for line in marked(MARKER, want)]
         scripted = "python-script:" in text
         listen = (cfg.dns.serve_dot, cfg.dns.serve_doh, scripted)
-        if marker() != want:
+        if marker() != want or marker(CONF_MARKER) != conf_hash(text):
             if scripted:
                 self._script()
                 lists.write(PATTERNS, [patterns or '{"groups": {}, "nets": [], "zero": false}'])
@@ -678,7 +688,7 @@ class DnsModule:
                 os.replace(shutil.copyfile(FILTERS, previous.with_suffix(".tmp")), previous)
             os.replace(new, FILTERS)
             del lines
-            if not self._reload(want, listen == self.listening and not scripted):
+            if not self._reload(want, conf_hash(text), listen == self.listening and not scripted):
                 why = [x for x in run("journalctl", "--namespace=*", "-u", UNIT, "-n30", "-o", "cat").stdout.splitlines() if "error:" in x]
                 if previous.exists():                # a bad list must not leave the network without DNS
                     os.replace(previous, FILTERS)
@@ -693,7 +703,7 @@ class DnsModule:
         self.view = view
 
     @staticmethod
-    def _reload(want: str, same_ports: bool) -> bool:
+    def _reload(want: str, conf: str, same_ports: bool) -> bool:
         # Python does not start twice in one process, so expressions need a restart too.
         # New ports and the TLS key need root, which unbound gives up after it starts. A restart also
         # covers a process that died on the way.
@@ -702,7 +712,7 @@ class DnsModule:
                 continue
             end = time.monotonic() + 25
             while time.monotonic() < end:
-                if marker() == want:
+                if marker() == want and marker(CONF_MARKER) == conf:
                     return True
                 if run("systemctl", "is-active", "--quiet", UNIT).returncode:
                     break
@@ -981,7 +991,7 @@ class DnsModule:
         else:
             return None
         name = name.lower().rstrip(".")
-        if name == MARKER:
+        if name in (MARKER, CONF_MARKER):
             return None
         status, reason, policy = self.check_domain(name, client).values()
         if self.cfg and policy in self.cfg.devices.unrecorded_policies:

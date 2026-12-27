@@ -284,7 +284,7 @@ def install(version: str) -> None:
     job = read_job()
     if job.get("phase") == "switch":                 # power cut half way through install.sh
         undo(job["from"])
-        raise UpdateError("a atualização foi interrompida e desfeita, ela será tentada de novo")
+        raise UpdateError("a atualização foi interrompida e desfeita. Atualize de novo quando quiser")
     if job.get("phase") == "trial":
         before = job["before"]
     else:
@@ -346,7 +346,7 @@ def snapshot() -> Dict[str, Any]:
         if path.name != UNIT and path.is_file() and (path.parent.name != "local" or BLOCK in path.read_bytes()):
             to = DIR / "before" / path.relative_to(FS)
             to.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-            shutil.copy2(path, to)
+            write_atomic(to, path.read_bytes(), path.stat().st_mode & 0o777)      # on the disk before the switch: undo trusts it
     alive = read(ALIVE)
     return {"pid": main_pid(), "units": active_units(), "errors": bool(alive.get("errors")),
             "revision": read(ETC / "config.json").get("revision", 0)}
