@@ -29,14 +29,14 @@ contracts.ETC, contracts.VAR, contracts.RUN, contracts.RENDERED = DIR / "etc", D
 import uvicorn
 
 import mock                                          # its invented office and its live figures
-from argos import api, engine as eng, packages, pfsense, power, setup_cli, sync, updater, wizard
+from argos import api, diagnosis, engine as eng, packages, pfsense, power, setup_cli, sync, updater, wizard
 from argos.auth import hash_password, verify_password
 from argos.contracts import Context
 from argos.model import Config
 from argos.store import Store
 
 PASSWORD, TOKEN = "argos-demo-1", "ARGOS-DEMO-TOKEN"
-MODE = {"confirm_s": 4, "apply_s": 0.05, "fail": "", "role": "master", "peer": True, "mute": 0}
+MODE = {"confirm_s": 4, "apply_s": 0.05, "fail": "", "role": "master", "peer": True, "mute": 0, "found": []}
 HTTP = {"applies": 0, "errors": [], "power": []}
 now = {}                                             # the running engine and its application
 
@@ -112,7 +112,7 @@ def boot(after_cut=False):
     store = Store(contracts.VAR / "argos.db")
     engine = eng.Engine([Simulated(m) for m in eng.load_modules()], store)
     ctx = Context(node=engine.node, get_config=engine.running_config, store=store)
-    app = api.create_app(engine, ctx, metrics=mock_metrics, wizard=wizard, setup_cli=setup_cli, sync=sync, routers=[packages, updater, pfsense], web=ROOT / "web")
+    app = api.create_app(engine, ctx, metrics=mock_metrics, wizard=wizard, setup_cli=setup_cli, sync=sync, routers=[packages, updater, pfsense, diagnosis], web=ROOT / "web")
     engine.start()
     now.update(store=store, engine=engine, ctx=ctx, app=app)
     # After the power comes back the screens answer before the background work begins.
@@ -215,7 +215,7 @@ async def asgi(scope, receive, send):
     data, loop, out = json.loads(body or b"{}"), asyncio.get_running_loop(), {}
     try:
         if path == "/robo/reset":
-            MODE.update(confirm_s=4, apply_s=0.05, fail="", role="master", peer=True, mute=0)
+            MODE.update(confirm_s=4, apply_s=0.05, fail="", role="master", peer=True, mute=0, found=[])
             MODE.update({k: v for k, v in data.items() if k in MODE})
             eng.CONFIRM_S = eng.MOVED_S = MODE["confirm_s"]
             await loop.run_in_executor(None, reset, data.get("start", "par"))
@@ -272,6 +272,8 @@ api._run = lambda *a, **k: {"ok": True, "output": f"{a[0]}: resposta simulada\n4
 api.check_port = lambda x: {"ok": True, "output": f"porta {x.port} aberta em {api._host(x.target)}"}
 api.wake = lambda device, mac: None
 api.capture = lambda device, x: b"pcap"
+# The looks at the cards, the kernel and the wire are not for somebody's work computer. {"mode": {"found": [...]}} plants what they would find.
+diagnosis.CHECKS[:] = [(k, label, full, check if k in ("units", "files") else lambda *_, k=k: [dict(f) for f in MODE["found"] if f["check"] == k]) for k, label, full, check in diagnosis.CHECKS]
 packages.missing = lambda id_: [] if id_ in HAVE else ["simulado"]
 packages.busy = updater.busy = lambda: False
 packages.apt_install = lambda id_: (time.sleep(0.5), HAVE.add(id_))

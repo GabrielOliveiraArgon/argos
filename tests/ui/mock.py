@@ -24,6 +24,7 @@ from fastapi.responses import JSONResponse, Response, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic.v1 import BaseModel, ValidationError
 
+from argos import analysis, diagnosis
 from argos.model import Config
 
 K32 = "A" * 43 + "="
@@ -271,8 +272,9 @@ def config():
 
 @app.post("/api/config/validate")
 async def validate(request: Request):
-    _, errors = parse((await request.json())["config"])
-    return {"ok": not errors, "errors": errors}
+    cfg, errors = parse((await request.json())["config"])
+    known = {f["id"] for f in analysis.findings(S["cfg"], "a")}
+    return {"ok": not errors, "errors": errors, "warnings": [] if errors else [f for f in analysis.findings(cfg, "a") if f["id"] not in known]}
 
 
 @app.post("/api/config/apply")
@@ -682,6 +684,59 @@ def one_sites(key: str, request: Request):
 
 CATALOG = json.loads((Path(__file__).parent / "packages.json").read_text())
 JOBS = {}
+
+
+# ---------- self-diagnosis: the configuration is really read, the network is invented ----------
+def network():
+    f = diagnosis.finding
+    return [] if MODE["empty"] else [
+        f("dhcp.other", "lan", "error", "Há outro aparelho distribuindo IPs em Rede do cartório: 192.168.0.254", "É o aparelho de MAC 02:00:00:00:00:fe. Quem pega o IP dele sai por outro caminho: fica sem internet ou sem o filtro de sites.",
+          "Desligue o DHCP desse aparelho. Costuma ser um roteador Wi-Fi ligado pela porta LAN.", "rede/dhcp"),
+        {**diagnosis.explain("O serviço argos-ulogd falhou"), "auto": "soon"}, diagnosis.explain("O relógio não está sincronizado: confira a internet"),
+        f("link.lossy", "gw2", "warn", "O link Reserva está perdendo dados", "20% dos testes se perderam. Chamadas de vídeo cortam e sites demoram.", "Troque o cabo entre o modem e o firewall. Se continuar, ligue para a operadora.", "links")]
+
+
+@app.get("/api/diagnosis")
+def diagnosis_state():
+    d = S.setdefault("diagnosis", {"auto": True, "ignored": []})
+    items = diagnosis.group(network() + analysis.findings(S["cfg"], "a"))
+    return {"at": time.time() - 25, "auto": d["auto"], "areas": [{"id": a, "label": l} for a, l, _ in diagnosis.AREAS], "checked": ["Configuração: regras, redes, DHCP, DNS, links, VPN e par", *(l for _, l, *_ in diagnosis.CHECKS)], "skipped": [],
+            "items": [{**{k: v for k, v in f.items() if k != "heal"}, "auto": f.get("auto"), "area": diagnosis.area(f["kind"]), "ignored": f["id"] in d["ignored"]} for f in items]}
+
+
+@app.post("/api/diagnosis/run")
+def diagnosis_run():
+    time.sleep(.4)
+    return diagnosis_state()
+
+
+@app.post("/api/diagnosis/{what}")
+async def diagnosis_set(what: str, request: Request):
+    b, d = await request.json(), S.setdefault("diagnosis", {"auto": True, "ignored": []})
+    if what == "why":
+        step = lambda ok, title, text: {"ok": ok, "title": title, "text": text}
+        ok = "apostas" not in b.get("target", "")
+        text = "O caminho está livre: o ARGOS libera e o destino responde. O problema está no aparelho. Feche o navegador, abra de novo e teste." if ok else f"{b['target']} foi bloqueado pelo nome no grupo. Grupo do aparelho: Todos."
+        return {"ok": ok, "title": text, "how": "" if ok else "Se o site é necessário, libere-o no grupo Todos.", "link": "" if ok else "sites/politicas", "steps": [
+            step(True, "Aparelho", f"{b.get('device') or 'Câmeras'} está na rede, sem bloqueio nem pausa."), step(ok, "Nome do site", text if not ok else "O site está liberado para o aparelho."), *([step(True, "Regras", "A regra \"Liberar internet\" libera esse acesso.")] if ok else [])]}
+    if what == "auto":
+        d["auto"] = b["on"]
+    else:
+        d["ignored"] = [i for i in d["ignored"] if i != b["id"]] + [b["id"]] * b["ignore"]
+    return diagnosis_state()
+
+
+@app.get("/api/diagnosis/history")
+def diagnosis_history():
+    t = time.time()
+    return [] if MODE["empty"] else [{"ts": t - 3600, "level": "info", "text": "Corrigido sozinho: O serviço argos-ulogd falhou", "how": "auto"},
+        {"ts": t - 7200, "level": "error", "text": "Outro aparelho usa o IP do firewall: 192.168.0.1", "how": "note"},
+        {"ts": t - 9000, "level": "info", "text": "Autodiagnóstico: Desligar a regra repetida", "how": "change", "user": "admin", "revision": S["rev"], "undo": True}]
+
+
+@app.get("/api/diagnosis/report")
+def diagnosis_report():
+    return {"argos": "0.1.0", "problemas": {"warn clock.loose": 1}, "configuracao": {"system": {"site_name": "oculto-1"}}}
 
 
 @app.get("/api/packages")

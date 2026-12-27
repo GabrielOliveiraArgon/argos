@@ -3,7 +3,7 @@ import { api, ApiError } from "./api.js";
 import { h, btn, dialog, note } from "./ui.js";
 import { isIp4, setZone } from "./format.js";
 
-export const S = { session: null, base: null, draft: null, revision: 0, pending: null, writable: false, reason: "", status: null, statusError: null, skew: 0, live: false };
+export const S = { session: null, base: null, draft: null, revision: 0, pending: null, writable: false, reason: "", status: null, statusError: null, skew: 0, live: false, warnings: [], fixes: [] };
 const bus = new EventTarget();
 export const emit = (name, detail) => bus.dispatchEvent(new CustomEvent(name, { detail }));
 export const on = (name, fn, signal) => bus.addEventListener(name, (e) => fn(e.detail), { signal });
@@ -18,9 +18,11 @@ export const seesClients = () => S.session?.role === "admin" || !!S.base?.system
 
 export async function loadConfig() {
   const r = await api("config"); setZone(r.config.system.timezone);
-  Object.assign(S, { base: r.config, draft: structuredClone(r.config), revision: r.revision, pending: r.pending, writable: r.writable, reason: r.writable_reason });
+  Object.assign(S, { base: r.config, draft: structuredClone(r.config), revision: r.revision, pending: r.pending, writable: r.writable, reason: r.writable_reason, warnings: [], fixes: [] });
   emit("draft");
 }
+/** What the draft would bring that is wrong or contradictory, as argos/analysis.py sees it. Tips are left for the self-diagnosis. */
+export const conflicts = () => (S.draft && changes().length ? S.warnings.filter((f) => f.level !== "info") : []);
 /** What the screens that replace the whole configuration say while something waits. */
 export const HOLD = "Aplique ou descarte antes as alterações que estão aguardando.";
 export const waiting = () => changes().length > 0 || !!S.pending;
@@ -46,10 +48,23 @@ export function edit(change) {
     if (!r.ok) throw new ApiError("Esta alteração não é válida.", { errors: r.errors });
     if (!S.base) return;                             // signed out meanwhile
     if (S.base !== base) throw new ApiError("A configuração mudou enquanto você editava. Confira e faça de novo.");
-    S.draft = next; emit("draft");
+    S.draft = next; S.warnings = r.warnings || []; emit("draft");
   });
   queue = run.catch(() => {});
   return run;
+}
+/** Put a proposal of the server in the draft. The same steps in argos/analysis.py: set, before, drop, put, path. */
+export function propose(c, change) {
+  const at = (path) => path.split(".").reduce((x, k) => x[k], c);
+  for (const op of change.ops) {
+    if (op.path) { const keys = op.path.split("."), last = keys.pop(); keys.reduce((x, k) => x[k], c)[last] = op.value; continue; }
+    const list = at(op.list);
+    if (op.put) { if (!list.some((x) => x.id === op.put.id)) list.push(op.put); continue; }
+    const i = list.findIndex((x) => x.id === op.id); if (i < 0) throw new ApiError("Esse item não existe mais. Verifique de novo.");
+    if (op.set) Object.assign(list[i], op.set);
+    if (op.drop) for (const [k, gone] of Object.entries(op.drop)) list[i][k] = list[i][k].filter((v) => !gone.includes(v));
+    if (op.before) { const to = list.findIndex((x) => x.id === op.before); if (to < 0) throw new ApiError("Esse item não existe mais. Verifique de novo."); if (to < i) list.splice(to, 0, ...list.splice(i, 1)); }
+  }
 }
 /** Resolves when every edit already started is in the draft (or refused). */
 export const settled = () => queue;
@@ -68,7 +83,7 @@ export function strayVips(c = S.draft) {
     return v.enabled && v4(ip) && ["lan", "opt"].includes(i?.role) && nets.length > 0 && !nets.some((n) => { const [a, bits] = n.split("/"), size = 2 ** (32 - bits); return Math.floor(num(a) / size) === Math.floor(num(ip) / size); });
   }).map((v) => v.address.split("/")[0]);
 }
-export function discard() { S.draft = structuredClone(S.base); emit("draft"); }
+export function discard() { S.draft = structuredClone(S.base); S.warnings = []; S.fixes = []; emit("draft"); }
 /** Send a change of the whole configuration. When it would cut off this very computer the person decides; null means they went back. */
 export async function send(path, body, back = "Voltar sem aplicar") {
   try { return await api(path, body); }

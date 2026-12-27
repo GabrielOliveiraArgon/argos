@@ -22,7 +22,7 @@ import tempfile
 import threading
 import time
 from pathlib import Path, PurePosixPath
-from typing import Any, Callable, Dict, List, Optional, Tuple
+from typing import Any, Callable, Dict, Iterable, List, Optional, Tuple
 
 from pydantic.v1 import ValidationError
 
@@ -599,6 +599,35 @@ class Engine:
         if left:
             self.event("warn", f"Revisão {left['revision']} desfeita: o sistema reiniciou antes da confirmação")
         return errors
+
+    # ---------- self-repair, used by argos/diagnosis.py ----------
+    def altered(self) -> List[Tuple[str, str]]:
+        """(module, path) of each generated file that is missing or is not what the running configuration asks for."""
+        out = []
+        for name, fs in self.render(self.running_config())[0].items():
+            for path, f in fs.items():
+                to = self._at(path)
+                if not to.exists() or to.read_bytes() != f.content.encode() or to.stat().st_mode & 0o7777 != f.mode:
+                    out.append((name, path))
+        return out
+
+    def repair(self, names: Iterable[str], reload: Iterable[str] = ()) -> None:
+        """Load the confirmed configuration again in these modules, as a start of the daemon does, rewriting the files somebody
+        changed. reload: paths to load even if the file is right, because what the system holds is not."""
+        with self._lock():
+            rev, cfg, _ = self.current()
+            if self.pending() or not rev:
+                raise ApplyError([_err("", "há uma alteração aguardando confirmação")], "pending")
+            files, errors = self.render(cfg)
+            if errors:
+                raise ApplyError(errors)
+            for _, path in self.altered():           # somebody's work: kept, in case it was wanted
+                if self._at(path).exists():
+                    write_atomic(self.var / "altered" / PurePosixPath(path).name, self._at(path).read_bytes(), 0o600)
+            changed = self._install(files)
+            for m in self.modules:
+                if m.name in names or changed[m.name]:
+                    m.apply(cfg, self.node, sorted({*changed[m.name], *(p for p in reload if p in files[m.name])}))
 
     def tick(self) -> None:
         """Called every second by the daemon: expires the timer and notices what the CLI did."""
