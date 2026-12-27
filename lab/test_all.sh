@@ -211,10 +211,10 @@ if [ "$PART" = espera ]; then                        # the LAN address changed a
 fi
 if [ "$PART" = energia ]; then                       # the power cut in the middle of an import and of an update
     phase role 1 master; phase filter; phase role 2 backup
-    for d in ${CUTS:-0.5 0.3 0.5 0.8 0.5 1.2 0.4 0.6}; do cut importar $d "fw1 fw2"; done
-    echo "== o certificado do firewall 2 volta vazio, como um corte deixa"
+    [ -n "${SOLO:-}" ] || for d in ${CUTS:-0.5 0.3 0.5 0.8 0.5 1.2 0.4 0.6}; do cut importar $d "fw1 fw2"; done
+    if [ -z "${SOLO:-}" ]; then echo "== o certificado do firewall 2 volta vazio, como um corte deixa"
     fw 2 'truncate -s 0 /etc/argos/tls.crt /etc/argos/tls.key; sync'; off fw2; up fw2; phase role 2 backup; phase sane "certificado vazio" 0
-    fw 2 'openssl x509 -in /etc/argos/tls.crt -noout -subject; journalctl -b -u argos -o cat --no-pager | grep -i certificado'
+    fw 2 'openssl x509 -in /etc/argos/tls.crt -noout -subject; journalctl -b -u argos -o cat --no-pager | grep -i certificado'; fi
     current() { fw $1 'basename $(readlink /opt/argos/current)'; }
     quiet() { fw $1 'for i in $(seq 200); do test -e /etc/systemd/system/argos-update.service || exit 0; sleep 2; done; exit 1'; }
     look() { fw $1 'cut -c1-900 /var/lib/argos/update/job.json; echo; find /etc/systemd/system /etc/apparmor.d /opt/argos/current/argos -name "*argos*" -type f -size 0
@@ -231,7 +231,7 @@ if [ "$PART" = energia ]; then                       # the power cut in the midd
     settled() { # seconds to wait for both in one version, with no helper at work
         local i; for i in $(seq $(($1 / 10))); do sleep 10; a=$(current 1) b=$(current 2)
             [ -n "$a" ] && [ "$a" = "$b" ] && quiet 1 && quiet 2 && [ "$(current 1) $(current 2)" = "$a $a" ] && return; done; return 1; }
-    n=0; for c in "2 4" "1 4" "1 9"; do     # by the panel: the firewall that loses power, seconds after its helper starts
+    n=0; [ -n "${SOLO:-}" ] || for c in "2 4" "1 4" "1 9"; do     # by the panel: the firewall that loses power, seconds after its helper starts
         set -- $c; n=$((n + 1)); v=90.0.$n; echo "== pelo painel para a $v: o firewall $1 perde a energia em $2 s ($(date +%T))"
         offer $v; phase update $v
         for i in $(seq 300); do fw $1 'test -e /etc/systemd/system/argos-update.service' 2>/dev/null && break; sleep 1; done
@@ -244,7 +244,7 @@ if [ "$PART" = energia ]; then                       # the power cut in the midd
         fi
         [ "$FAILS" = "$before" ] || { look 1; look 2; }
     done
-    for d in 1 8 14 25; do                           # the helper alone
+    for d in 1 8 14 25; do                           # the helper alone; SOLO=1 runs only this
         n=$((n + 1)); v=90.0.$n; old=$(current 1); before=$FAILS; echo "== atualização para a $v: energia cai em $d s ($(date +%T))"
         offer $v; fw 1 "cp /root/www/v$v/* /var/lib/argos/update/; sync; cd /; PYTHONPATH=/opt/argos/current python3 -P -c 'from argos import updater; updater.launch(\"install\", \"$v\")'"; ok $? "a atualização começa"
         sleep $d; off fw1; up fw1; for i in $(seq 60); do fw 1 true 2>/dev/null && break; sleep 2; done
