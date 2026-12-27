@@ -214,7 +214,7 @@ if [ "$PART" = espera ]; then                        # the LAN address changed a
 fi
 if [ "$PART" = energia ] || [ "$PART" = publicada ]; then     # the power cut in the middle of an import and of an update
     phase role 1 master; phase filter; phase role 2 backup
-    if [ "$PART" = energia ]; then
+    if [ "$PART" = energia ] && [ -z "${SOLO:-}" ]; then
     for d in ${CUTS:-0.5 0.3 0.5 0.8 0.5 1.2 0.4 0.6}; do cut importar $d "fw1 fw2"; done
     echo "== o certificado do firewall 2 volta vazio, como um corte deixa"
     fw 2 'truncate -s 0 /etc/argos/tls.crt /etc/argos/tls.key; sync'; off fw2; up fw2; phase role 2 backup; phase sane "certificado vazio" 0
@@ -243,7 +243,7 @@ if [ "$PART" = energia ] || [ "$PART" = publicada ]; then     # the power cut in
         phase role 1 master; phase role 2 backup; phase sane "depois de atualizar" 0; phase state; [ "$FAILS" = 0 ] || { look 1; look 2; }
         echo "== $FAILS falha(s)"; [ "$FAILS" = 0 ]; exit
     fi
-    n=0; for c in "2 4" "1 4" "1 9"; do     # by the panel: the firewall that loses power, seconds after its helper starts
+    n=0; [ -n "${SOLO:-}" ] || for c in "2 4" "1 4" "1 9"; do     # by the panel: the firewall that loses power, seconds after its helper starts
         set -- $c; n=$((n + 1)); v=90.0.$n; echo "== pelo painel para a $v: o firewall $1 perde a energia em $2 s ($(date +%T))"
         offer $v; phase update $v
         for i in $(seq 300); do fw $1 'test -e /etc/systemd/system/argos-update.service' 2>/dev/null && break; sleep 1; done
@@ -256,7 +256,7 @@ if [ "$PART" = energia ] || [ "$PART" = publicada ]; then     # the power cut in
         fi
         [ "$FAILS" = "$before" ] || { look 1; look 2; }
     done
-    for d in 1 8 14 25; do                           # the helper alone
+    for d in 1 8 14 25; do                           # the helper alone; SOLO=1 runs only this
         n=$((n + 1)); v=90.0.$n; old=$(current 1); before=$FAILS; echo "== atualização para a $v: energia cai em $d s ($(date +%T))"
         offer $v; fw 1 "cp /root/www/v$v/* /var/lib/argos/update/; sync; cd /; PYTHONPATH=/opt/argos/current python3 -P -c 'from argos import updater; updater.launch(\"install\", \"$v\")'"; ok $? "a atualização começa"
         sleep $d; off fw1; up fw1; for i in $(seq 60); do fw 1 true 2>/dev/null && break; sleep 2; done

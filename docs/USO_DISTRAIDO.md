@@ -85,11 +85,11 @@ Com o mesmo computador sobrecarregado por outros testes, a tela mais lenta levou
 | Energia cortada de 0,3 a 1,2 s depois de importar | era defeito: em 6 de 8 cortes os nomes não voltavam. Corrigido: 14 de 14 passaram, 13 deles com os dois firewalls sem energia |
 | Certificado do painel vazio em um firewall | refeito sozinho, e os dois voltam a se falar |
 | Atualização pelo painel, energia cortada 3 vezes: no reserva em 4 s, no principal em 4 s e em 9 s | os dois terminam na mesma versão. Em 1 dos cortes a nova entrou; nos outros 2 voltou a antiga, e apertar Atualizar de novo funcionou |
-| Atualização de um firewall só, energia cortada em 1, 8, 14 e 25 s | fica uma versão inteira, com internet, nomes e painel |
+| Atualização de um firewall só, energia cortada em 1, 8, 14 e 25 s, em duas rodadas | em 1 e 8 s volta a antiga, em 14 e 25 s a nova termina de entrar; sempre uma versão inteira, com internet, nomes e o painel dos dois firewalls |
 | Cabos trocados no principal: rede local com internet, internet com reserva, rede local com SYNC | o outro firewall mantém a rede, e tudo volta com os cabos no lugar |
 | Dupla: IP da rede local trocado e ainda não confirmado | era defeito: os dois firewalls respondiam pelo mesmo endereço, e cerca de 1 em cada 4 ou 5 conexões novas falhava. Corrigido; a mesma prova passou |
 
-Rodado em 5333f29; cabos em 028f6d6; energia na importação e na atualização em 3026c11 e 7430434.
+Rodado em 5333f29; cabos em 028f6d6; energia na importação e na atualização em 3026c11 e 7430434, e a atualização de um firewall só repetida em dbb3816.
 
 Se a energia cair durante a atualização e a versão antiga voltar, aperte Atualizar de novo.
 
