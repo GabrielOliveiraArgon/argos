@@ -3,6 +3,7 @@ import argparse
 import asyncio
 import contextlib
 import getpass
+import importlib
 import json
 import logging
 import os
@@ -113,7 +114,7 @@ async def supervise(name: str, run, ctx: Context) -> None:
 
 async def daemon() -> None:
     from . import metrics, setup_cli, sync, wizard
-    from .api import create_app
+    from .api import create_app, without_diagnosis
     from .contracts import VAR
     from .store import Store
 
@@ -125,6 +126,10 @@ async def daemon() -> None:
     engine = Engine(load_modules(), store)
     ctx = Context(node=engine.node, get_config=engine.running_config, store=store)
     optional = [p for p in map(load_part, ("argos.packages", "argos.updater", "argos.pfsense")) if p]
+    try:
+        optional.append(importlib.import_module("argos.diagnosis"))
+    except Exception:
+        without_diagnosis(ctx)
     app = create_app(engine, ctx, metrics=metrics, wizard=wizard, setup_cli=setup_cli, sync=sync, routers=optional,
                      web=Path(__file__).parent.parent / "web")
     web = Web(app, ensure_tls(engine.etc), store)

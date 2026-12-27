@@ -22,7 +22,7 @@ import tempfile
 import threading
 import time
 from pathlib import Path, PurePosixPath
-from typing import Any, Callable, Dict, List, Optional, Tuple
+from typing import Any, Callable, Dict, Iterable, List, Optional, Tuple
 
 from pydantic.v1 import ValidationError
 
@@ -328,6 +328,7 @@ class Engine:
         self._callbacks: List[Callable[[int, Config, str], None]] = []
         self._deadline = 0.0                         # monotonic: a clock step must not stretch the timer
         self._notify_lock = threading.Lock()
+        self._working, self._worked = 0, float("-inf")
         self._live: Optional[Config] = None          # what the modules of this process hold; None until they are given one
         for d, mode in ((self.etc, 0o755), (self.var, 0o755), (self.run_dir, 0o755), (self._revisions, 0o700)):
             d.mkdir(mode=mode, parents=True, exist_ok=True)
@@ -381,7 +382,7 @@ class Engine:
 
     # ---------- the pieces of an apply ----------
     @contextlib.contextmanager
-    def _lock(self):
+    def _lock(self, work: bool = True):
         with open(self.run_dir / "engine.lock", "w") as f:
             end = time.monotonic() + LOCK_WAIT_S
             while True:
@@ -392,7 +393,21 @@ class Engine:
                     if time.monotonic() > end:
                         raise ApplyError([_err("", "outra alteração está em andamento, tente de novo")], "busy")
                     time.sleep(0.1)
-            yield
+            self._working += work
+            try:
+                yield
+            finally:
+                self._working -= work
+                if work:
+                    self._worked = time.monotonic()
+
+    def still(self):
+        """Nothing is applied, undone or copied while this is held, in any process: files and kernel belong together. Keep it short."""
+        return self._lock(work=False)
+
+    def worked(self) -> float:
+        """When the last change of the running system ended: now, if one is under way."""
+        return time.monotonic() if self._working else self._worked
 
     def render(self, cfg: Config) -> Tuple[Dict[str, Dict[str, File]], List[Dict[str, str]]]:
         """{module: {path: File}} and the errors found."""
@@ -599,6 +614,35 @@ class Engine:
         if left:
             self.event("warn", f"Revisão {left['revision']} desfeita: o sistema reiniciou antes da confirmação")
         return errors
+
+    # ---------- self-repair, used by argos/diagnosis.py ----------
+    def altered(self) -> List[Tuple[str, str]]:
+        """(module, path) of each generated file that is missing or is not what the running configuration asks for."""
+        out = []
+        for name, fs in self.render(self.running_config())[0].items():
+            for path, f in fs.items():
+                to = self._at(path)
+                if not to.exists() or to.read_bytes() != f.content.encode() or to.stat().st_mode & 0o7777 != f.mode:
+                    out.append((name, path))
+        return out
+
+    def repair(self, names: Iterable[str], reload: Iterable[str] = ()) -> None:
+        """Load the confirmed configuration again in these modules, as a start of the daemon does, rewriting the files somebody
+        changed. reload: paths to load even if the file is right, because what the system holds is not."""
+        with self._lock():
+            rev, cfg, _ = self.current()
+            if self.pending() or not rev:
+                raise ApplyError([_err("", "há uma alteração aguardando confirmação")], "pending")
+            files, errors = self.render(cfg)
+            if errors:
+                raise ApplyError(errors)
+            for _, path in self.altered():           # somebody's work: kept, in case it was wanted
+                if self._at(path).exists():
+                    write_atomic(self.var / "altered" / PurePosixPath(path).name, self._at(path).read_bytes(), 0o600)
+            changed = self._install(files)
+            for m in self.modules:
+                if m.name in names or changed[m.name]:
+                    m.apply(cfg, self.node, sorted({*changed[m.name], *(p for p in reload if p in files[m.name])}))
 
     def tick(self) -> None:
         """Called every second by the daemon: expires the timer and notices what the CLI did."""

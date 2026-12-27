@@ -1,6 +1,6 @@
 import { h, mount, icon, iconBtn, btn, helm, dialog, note, toast, tag, table, skeleton, failed, busy, ask, form } from "./ui.js";
 import { api } from "./api.js";
-import { S, on, emit, now, loadConfig, setStatus, discard, apply, confirm, rollback, changes, settled, typed, rejoin, movesTo, strayVips, gatewayNote } from "./state.js";
+import { S, on, emit, now, loadConfig, setStatus, discard, apply, confirm, rollback, changes, settled, typed, rejoin, movesTo, strayVips, gatewayNote, conflicts } from "./state.js";
 import { plural } from "./format.js";
 import { pauseBand } from "./pause.js";
 import { loginPage, signIn } from "./pages/login.js";
@@ -11,7 +11,7 @@ const NAV = [
   ["Proteção", [["regras", "Regras", "shield", "rules"], ["nat", "Redirecionamentos", "swap", "nat"], ["grupos", "Grupos de IPs e portas", "tag", "aliases"], ["sites", "Sites e DNS", "globe", "dns"], ["ids", "Detecção de invasões", "radar", "ids"]]],
   ["Rede", [["aparelhos", "Aparelhos", "device", "devices"], ["links", "Links de internet", "links", "links"], ["ha", "Alta disponibilidade", "pair", "ha"], ["rede", "Rede e DHCP", "net", "network"], ["vpn", "VPN", "key", "vpn"], ["banda", "Controle de banda", "gauge", "qos"]]],
   ["Recursos", [["portal", "Portal de visitantes", "wifi", "portal"], ["servicos", "Serviços", "bell", "services"], ["pacotes", "Pacotes", "box", "packages"]]],
-  ["Acompanhamento", [["registros", "Registros", "list", "logs"], ["metricas", "Métricas", "chart", "metrics"], ["sistema", "Sistema", "gear", "system"]]],
+  ["Acompanhamento", [["diagnostico", "Autodiagnóstico", "pulse", "diagnosis"], ["registros", "Registros", "list", "logs"], ["metricas", "Métricas", "chart", "metrics"], ["sistema", "Sistema", "gear", "system"]]],
 ];
 const PAGES = Object.fromEntries(NAV.flatMap(([, items]) => items.map(([id, label, , file]) => [id, { label, file }])));
 // Every screen is loaded on entry: the browser remembers a module that failed to load, and "try again" could not open it.
@@ -51,12 +51,12 @@ function drawBar() {
   if (S.pending) return drawPending();
   const list = S.draft ? changes() : [];
   if (!list.length) return mount(bar);
-  mount(bar, h("section.changebar", { "aria-label": "Alterações não aplicadas" }, h("div.row", h("span.count", list.length), h("p", list.length === 1 ? "alteração aguardando" : "alterações aguardando", h("small", "Nada muda na rede até você aplicar."))),
+  mount(bar, h("section.changebar", { "aria-label": "Alterações não aplicadas" }, h("div.row", h("span.count", list.length), h("p", list.length === 1 ? "alteração aguardando" : "alterações aguardando", h("small", "Nada muda na rede até você aplicar.")), conflicts().length > 0 && tag(plural(conflicts().length, "conflito encontrado", "conflitos encontrados"), "warn")),
     h("div.row", btn("Descartar", async () => { if (await ask("Descartar alterações", `${plural(list.length, "alteração será perdida", "alterações serão perdidas")}.`, "Descartar")) discard(); }, { k: "discard" }), btn("Revisar e aplicar", review, { kind: "primary", k: "review" }))));
 }
 async function review() {
   await settled(); if (!S.draft || !changes().length) return;   // what is reviewed is what gets applied
-  const list = changes(), f = form([{ k: "comment", label: "Comentário (opcional)", ph: "Ex.: bloqueio pedido pela recepção", len: 200, help: "Aparece no histórico de revisões." }], {});
+  const list = changes(), f = form([{ k: "comment", label: "Comentário (opcional)", ph: "Ex.: bloqueio pedido pela recepção", len: 200, help: "Aparece no histórico de revisões." }], { comment: S.fixes.length ? `Autodiagnóstico: ${S.fixes.join("; ")}`.slice(0, 200) : "" });
   const err = h("div"), ok = btn("Aplicar agora", async () => {
     ok.disabled = true; ok.setAttribute("aria-busy", "true");
     try { if (await apply(f.read().comment)) d.close(); }
@@ -71,7 +71,8 @@ async function review() {
     : h("p", "Só aplique se você souber por qual outro endereço vai entrar."), h("p", "Se você não confirmar, tudo volta sozinho ao endereço de hoje."));
   const stray = strayVips(), old = strayVips(S.base), left = stray.some((x) => !old.includes(x)) && note("warn", h("strong", "O IP virtual ficou fora da rede nova"),
     h("p", `Os computadores usam o endereço ${stray.join(", ")} para sair para a internet, e ele não é da rede nova. Antes de aplicar, troque também o IP virtual na tela Alta disponibilidade.`));
-  const d = dialog("sheet", "Revisar alterações", [moved, left, gatewayNote(S.base, S.draft), err, table([{ label: "Ação", cell: (c) => tag(c.verb, { Remover: "bad", Criar: "good" }[c.verb] || "info", { Remover: "trash", Criar: "plus", Reordenar: "swap", Ligar: "play", Desligar: "pause" }[c.verb] || "edit") }, { label: "Item", full: true, cell: (c) => [h("strong", c.what), c.name && h("span.sub.break", c.name)] }], list), f.el,
+  const clash = conflicts(), clashes = clash.length > 0 && note("warn", h("strong", "Esta alteração cria um conflito"), h("ul.clash", clash.map((f) => h("li", h("strong", f.title), h("span", f.effect), h("span.muted", f.how)))), h("p", "Você pode aplicar assim mesmo, ou voltar e ajustar antes."));
+  const d = dialog("sheet", "Revisar alterações", [clashes, moved, left, gatewayNote(S.base, S.draft), err, table([{ label: "Ação", cell: (c) => tag(c.verb, { Remover: "bad", Criar: "good" }[c.verb] || "info", { Remover: "trash", Criar: "plus", Reordenar: "swap", Ligar: "play", Desligar: "pause" }[c.verb] || "edit") }, { label: "Item", full: true, cell: (c) => [h("strong", c.what), c.name && h("span.sub.break", c.name)] }], list), f.el,
     note("", "Depois de aplicar, você tem 60 segundos para confirmar, ou 5 minutos se o IP do painel mudar. Se a rede parar e você perder o acesso, o ARGOS volta sozinho à configuração anterior.")], [btn("Voltar", () => d.close()), ok]);
   f.el.addEventListener("submit", (e) => { e.preventDefault(); ok.click(); });
 }

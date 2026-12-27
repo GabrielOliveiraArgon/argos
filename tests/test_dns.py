@@ -308,6 +308,9 @@ def test_log_line():
     assert (r["status"], r["ms"], r["client"], r["qtype"]) == ("allowed", 12.3, "192.168.50.200", "A")
     assert m.row(line.format("ok.com.", "NOERROR", 1))["status"] == "cached"
     assert m.row(line.format("ok.com.", "SERVFAIL", 0))["reason"] == "servfail"
+    ours = line.replace("192.168.50.200", "127.0.0.1").format("argos-0123456789ab.google.com.", "NXDOMAIN", 0)
+    assert "127.0.0.1" in ours and m.row(ours) is None                               # the question of the self-diagnosis
+    assert m.row(line.format("argos-0123456789ab.google.com.", "NXDOMAIN", 0)) and m.row(ours.replace("argos-", "x-"))
     m.cfg = config(anonymize_clients=True)
     assert m.row(line.format("ok.com.", "NOERROR", 0))["client"] == ""
     assert m.row(line.replace("50.200", "50.5").format("forcesafesearch.google.com.", "NOERROR", 0))["reason"] == "safe_search"

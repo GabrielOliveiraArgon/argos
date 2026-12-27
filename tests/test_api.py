@@ -199,7 +199,7 @@ def test_change_confirm_restore(ready):
     doc = got["config"]
     doc["system"]["site_name"] = "dois"
     doc["system"]["users"].append({"username": "novo", "password": "uma-senha-boa"})
-    assert c.post("/api/config/validate", json={"config": doc}).json() == {"ok": True, "errors": []}
+    assert c.post("/api/config/validate", json={"config": doc}).json() == {"ok": True, "errors": [], "warnings": []}
     r = c.post("/api/config/apply", json={"base_revision": 1, "config": doc, "comment": "c"}).json()
     assert r["revision"] == 2 and 55 < r["confirm_by"] - time.time() <= 60
     r = c.post("/api/config/apply", json={"base_revision": 1, "config": doc})

@@ -46,6 +46,8 @@ CONTROL = "/run/unbound.ctl"                         # the path Debian's AppArmo
 FILTERS = lists.DIR / "filters.conf"
 INDEX = lists.DIR / "index"
 MARKER = "argos-check.invalid"                       # in the filters
+PROBE = "argos-{}.google.com"                          # asked every minute by argos/diagnosis.py: nobody's visit
+PROBED = re.compile(r"argos-[0-9a-f]{12}\.google\.com")
 CONF_MARKER = "argos-conf.invalid"                   # in unbound.conf: a power cut can leave one file new and the other old
 SCRIPT, PATTERNS = lists.DIR / "patterns.py", lists.DIR / "patterns.json"      # see unbound_filter
 # Names unbound answers by itself unless told otherwise.
@@ -991,7 +993,7 @@ class DnsModule:
         else:
             return None
         name = name.lower().rstrip(".")
-        if name in (MARKER, CONF_MARKER):
+        if name in (MARKER, CONF_MARKER) or client == "127.0.0.1" and PROBED.fullmatch(name):
             return None
         status, reason, policy = self.check_domain(name, client).values()
         if self.cfg and policy in self.cfg.devices.unrecorded_policies:
@@ -1035,7 +1037,8 @@ class DnsModule:
         self.force = True
 
     def status(self) -> Dict[str, Any]:
-        warnings = [f"Lista de bloqueio com falha: {s['error']}" for s in lists.state().values() if s["error"]]
+        kept = {b.id for b in self.cfg.dns.blocklists} if self.cfg else set()       # one that was removed stays in the state until the next download
+        warnings = [f"Lista de bloqueio com falha: {s['error']}" for i, s in lists.state().items() if s["error"] and i in kept]
         if self.view:
             _, left, room = fitting(self.cfg, self.view)
             names = {b.id: b.name for b in self.cfg.dns.blocklists}

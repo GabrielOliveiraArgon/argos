@@ -230,6 +230,62 @@ await run("humano", port, async (p, t) => {
     const n = await p.eval(() => { const li = [...document.querySelectorAll(".bars li")].find((x) => x.textContent.includes("bet.example")); li.querySelector("a").click(); return Number(li.querySelector(".tn").textContent); }); await p.until(() => location.hash.includes("registros") && document.querySelector("main tbody tr")); const rows = await p.eval(() => document.querySelectorAll("main tbody tr").length); must(n === 27 && rows === n, `${n} on the button, ${rows} lines`);
   });
 
+  // ---------- self-diagnosis ----------
+  const TWICE = "c.firewall.rules.push({ ...structuredClone(c.firewall.rules[0]), id: 'copia', description: 'Cópia' })", FIX = 'article[aria-label*="Cópia"]';
+  /** A rule written twice is in force, and the self-diagnosis shows it. */
+  const twice = async (more) => { await start("sozinho", "painel", more); await change(TWICE); await apply(); await at("diagnostico"); await p.click("Verificar agora"); await p.until((q) => document.querySelector(q), FIX); };
+  const fix = () => p.eval((q) => document.querySelector(q + " .btn.primary").click(), FIX);
+  const on = async () => (await robo("state")).config.firewall.rules.find((r) => r.id === "copia")?.enabled;
+  await t.test("D01 a conflict is told before it is applied, and it can still be applied or thrown away", async () => {
+    await start("sozinho", "regras"); await change(TWICE.replace("id: 'copia'", "id: 'copia', action: 'allow'")); await p.see("1 conflito encontrado"); await review(); await p.see("Esta alteração cria um conflito"); await p.click("Voltar", "dialog"); await shut();
+    must((await robo("state")).revision === 1, "applied"); await p.click("Descartar"); await p.click("Descartar", "dialog"); await p.until(() => !document.querySelector(".changebar"));
+    await change("c.system.site_name = 'Outro'"); await p.see("alteração aguardando"); must(!(await text()).includes("conflito"), "the warning stayed after it was thrown away");
+  });
+  await t.test("D02 the correction only prepares; it is reviewed, applied, confirmed, and undone back to what it was", async () => {
+    await twice(); const before = await robo("state"); await fix(); await p.see("alteração aguardando"); must((await robo("state")).revision === before.revision, "it changed the network by itself");
+    await review(); await p.until(() => document.querySelector("dialog input")?.value.startsWith("Autodiagnóstico: ")); await p.click("Aplicar agora", "dialog"); await p.see("em teste"); await p.click("Está funcionando, manter"); await p.until(() => !document.querySelector(".changebar"));
+    const after = await robo("state"); must(after.config.firewall.rules.find((r) => r.id === "copia").enabled === false, "not corrected"); after.config.firewall.rules.find((r) => r.id === "copia").enabled = true; must(JSON.stringify(after.config) === JSON.stringify(before.config), "it changed something else");
+    await at("diagnostico"); await p.click("Verificar agora"); await p.until((q) => !document.querySelector(q), FIX);
+    await at("diagnostico/historico"); await p.see("Corrigido por você"); await p.click("Desfazer"); await p.click("Desfazer", "dialog"); await p.see("em teste"); await p.click("Está funcionando, manter"); await p.until(() => !document.querySelector(".changebar"));
+    const back = await robo("state"); must(JSON.stringify(back.config) === JSON.stringify(before.config) && back.whole, "undo did not go back");
+  });
+  await t.test("D03 pressing many times, checking many times at once and leaving in the middle prepare one single change", async () => {
+    await twice(); await p.eval((q) => { for (let i = 0; i < 12; i++) document.querySelector(q + " .btn.primary").click(); }, FIX); await p.see("alteração aguardando"); await sleep(300); must(await waits() === 1, "changes: " + await waits());
+    await fix(); await p.see("Isso já está nas alterações"); must(await waits() === 1, "changes after: " + await waits());
+    await p.eval(() => { for (let i = 0; i < 8; i++) [...document.querySelectorAll("button")].find((b) => b.textContent.trim() === "Verificar agora").click(); }); await at("regras"); await at("diagnostico"); await p.until((q) => document.querySelector(q), FIX); must(await waits() === 1 && await on() === true, "it lost or applied the change");
+  });
+  await t.test("D04 without an answer in time the correction goes back by itself", async () => {
+    await twice({ confirm_s: 30 }); const before = await robo("state"); await fix(); await p.see("alteração aguardando"); await robo("mode", { confirm_s: 2 }); await apply(false); await until(async () => !(await robo("state")).pending, "still in test");
+    const s = await robo("state"); must(JSON.stringify(s.config) === JSON.stringify(before.config) && s.whole, "it stayed"); await at("diagnostico"); await p.click("Verificar agora"); await p.until((q) => document.querySelector(q), FIX);
+  });
+  await t.test("D05 power cut in the middle of a correction: the firewall wakes up with the configuration of before, whole", async () => {
+    await twice(); const before = await robo("state"); await fix(); await p.see("alteração aguardando"); await apply(false); await power(); const s = await robo("state");
+    must(!s.pending && s.whole && s.revision === before.revision && JSON.stringify(s.config) === JSON.stringify(before.config), JSON.stringify([s.revision, before.revision, s.pending, s.whole]));
+    await visit("diagnostico"); await p.click("Verificar agora"); await p.until((q) => document.querySelector(q), FIX);
+  });
+  await t.test("D06 two people correct the same thing: one change, and the second is told", async () => {
+    await twice(); await fix(); await p.see("alteração aguardando"); const other = await p.tab(); await other.goto(base + "/#/diagnostico"); await other.until((q) => document.querySelector(q + " .btn.primary"), FIX);
+    await other.eval((q) => document.querySelector(q + " .btn.primary").click(), FIX); await other.see("alteração aguardando"); await other.click("Revisar e aplicar"); await other.click("Aplicar agora", "dialog"); await other.see("em teste"); await other.click("Está funcionando, manter"); await other.until(() => !document.querySelector(".changebar"));
+    const n = (await robo("state")).revision; await sleep(400); if (await p.eval(() => [...document.querySelectorAll("button")].some((b) => b.textContent.trim() === "Revisar e aplicar"))) { await review(); await sleep(200); if (await p.eval(() => !!document.querySelector("dialog[open]"))) { await p.click("Aplicar agora", "dialog"); await sleep(600); } }
+    const s = await robo("state"); must(s.revision === n && !s.pending && await on() === false, "the second one was applied over the first: " + JSON.stringify([n, s.revision, s.pending]));
+  });
+  await t.test("D07 what the network shows: the causes come with their symptoms, and ignoring is undone", async () => {
+    await start("sozinho", "painel", { found: [{ check: "dhcp", id: "dhcp.other:lan", kind: "dhcp.other", level: "error", title: "Há outro aparelho distribuindo IPs", effect: "Fica sem internet.", how: "Desligue o DHCP dele.", link: "rede/dhcp", change: null }] });
+    await at("diagnostico"); await p.click("Verificar agora"); await p.see("Há outro aparelho distribuindo IPs"); await p.click("Ignorar: Há outro aparelho distribuindo IPs"); await p.see("1 aviso ignorado"); must(!(await p.eval(() => document.querySelector("article[aria-label^='Há outro aparelho']").checkVisibility())), "still there");
+    await p.eval(() => { [...document.querySelectorAll("main details")].forEach((d) => { d.open = true; }); }); await p.click("Voltar a avisar: Há outro aparelho distribuindo IPs"); await p.until(() => document.querySelector("section[aria-label='O que resolver'] article")); must((await robo("state")).revision === 1, "ignoring changed the configuration");
+  });
+  await t.test("D08 why does it not work: nonsense is refused in words, and the answer names what stopped it", async () => {
+    await start("sozinho", "diagnostico/porque"); await p.click("Descobrir a causa"); must(await p.eval(() => !!document.querySelector("[aria-invalid=true]")), "an empty form was sent");
+    await p.fill("Aparelho", "192.168.0.50"); await p.fill("Site ou endereço", "isto não é um site"); await p.click("Descobrir a causa"); await p.until(() => document.querySelector("main [role=alert], main .err, main [aria-invalid=true]"));
+    await p.fill("Aparelho", "Fantasma"); await p.fill("Site ou endereço", "www.gov.br"); await p.click("Descobrir a causa"); await p.until(() => document.querySelector(".path li.bad")); must((await text()).includes("Fantasma"), "it does not say which device");
+    for (const nasty of ["<img src=x onerror=alert(1)>", "'; DROP TABLE dns;--", "a".repeat(253), "🙂"]) { await p.fill("Aparelho", nasty); await p.click("Descobrir a causa"); await sleep(250); must(await p.eval(() => !document.querySelector("main img") && !document.querySelector(".btn[aria-busy=true]")), "stuck or drawn: " + nasty); }
+  });
+  await t.test("D09 the support report is shown before it is downloaded and has no name of the office", async () => {
+    await start("sozinho", "diagnostico"); const s = await robo("state"); await p.click("Verificar agora"); await p.see("Relatório para o suporte"); await p.click("Relatório para o suporte"); await p.until(() => document.querySelector("pre.report")); const r = await p.eval(() => document.querySelector("pre.report").textContent);
+    const c = s.config, names = [c.system.site_name, ...c.devices.known.map((d) => d.name), ...c.devices.known.flatMap((d) => d.macs), ...c.firewall.rules.map((x) => x.description), ...c.dns.policies.map((x) => x.name), ...c.dns.policies.flatMap((x) => x.blocked_domains), ...c.system.users.map((u) => u.username)].filter((x) => x && x.length > 3 && x !== "admin");
+    const seen = names.filter((x) => r.includes(x)); must(names.length > 15 && !seen.length, "in the report: " + seen.slice(0, 5).join(", ")); const secrets = []; JSON.stringify(c, (k, v) => { if (/password|secret|_key$|psk/.test(k) && typeof v === "string" && v.length > 3) secrets.push(v); return v; }); must(secrets.length > 3 && !secrets.some((x) => r.includes(x)), "a secret");
+  });
+
   // ---------- understanding ----------
   await t.test("U24 U27 the everyday tasks take few clicks: block a site 4, fix an address 5, block a port 6", async () => {
     let clicks = 0; const c = async (x, s) => { clicks++; await p.click(x, s); }, end = async (most, what) => { await c("Revisar e aplicar"); await c("Aplicar agora", "dialog"); await c("Está funcionando, manter"); await p.until(() => !document.querySelector(".changebar")); if (process.env.VERBOSE) console.log(`     ${what}: ${clicks} clicks`); must(clicks <= most, `${what}: ${clicks} clicks`); clicks = 0; };

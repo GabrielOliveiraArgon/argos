@@ -22,7 +22,7 @@ screen() {                                           # [VAR=VALUE] FILE [ARGS]: 
     kill $tunnel
 }
 
-if [ "$PART" = small ]; then ARGOS_LAB_MEM=${FW_MEM:-512} lab up "$L" fw1 && lab up "$L" client isp || exit 2
+if [ "$PART" = small ] || [ "$PART" = diag1 ]; then ARGOS_LAB_MEM=${FW_MEM:-512} lab up "$L" fw1 && lab up "$L" client isp || exit 2
 else lab up "$L" fw1 fw2 client isp || exit 2; fi
 mkdir "$T/push"
 tar -czf "$T/push/argos.tar.gz" -C "$ROOT" --exclude .git --exclude __pycache__ --exclude .pytest_cache --transform 's,^\.,argos-main,' .
@@ -59,7 +59,7 @@ cat >"$T/push/answers.json" <<'J'
  "admin": {"username": "admin", "password": "senha-de-laboratorio"}}
 J
 lab push "$L" client "$ARGOS_LAB_DIR/id_lab" /root/id_lab
-lab push "$L" client "$ROOT/lab/all_client.py" /root/all_client.py
+lab push "$L" client "$ROOT/lab/all_client.py" /root/all_client.py; lab push "$L" client "$ROOT/lab/diagnosis_client.py" /root/diagnosis_client.py
 lab ssh "$L" client 'ip link set lan0 promisc on; ip netns add pc2; ip link add m1 link lan0 address 02:00:00:00:01:01 type macvlan mode bridge; ip link set m1 netns pc2
     ip -n pc2 link set lo up; ip -n pc2 addr add 192.168.50.101/24 dev m1; ip -n pc2 link set m1 up; ip -n pc2 route add default via 192.168.50.1'
 
@@ -89,7 +89,7 @@ isp 'for a in 1.1.1.1 8.8.8.8 9.9.9.9 203.0.113.80 203.0.113.81; do ip addr add 
   sleep 1; systemctl is-active isp names' >/dev/null; ok $? "provedores de teste no ar"
 
 # ---------- install ----------
-for n in fw1 $([ "$PART" = small ] || echo fw2); do
+for n in fw1 $([ "$PART" = small ] || [ "$PART" = diag1 ] || echo fw2); do
     lab push "$L" $n "$T/push/" /root/push/
     lab ssh "$L" $n "ip route add default via 10.0.2.2 dev mgmt0; rm -f /etc/resolv.conf; echo nameserver 10.0.2.3 >/etc/resolv.conf
         apt-get update -q >/root/apt.log 2>&1; DEBIAN_FRONTEND=noninteractive apt-get install -yq --no-install-recommends wireguard-tools qrencode tcpdump >>/root/apt.log 2>&1; command -v wg >/dev/null"; ok $? "$n: pacotes da VPN baixados"
@@ -115,15 +115,27 @@ for n, name in (200000, \"big\"), (1000000, \"huge\"):
     open(name + \".txt\", \"w\").writelines(f\"host{i:07d}.blocked{i % 977}.example\\n\" for i in range(n))"
         ip addr add 203.0.113.82/32 dev lo; systemd-run -q --unit=www --working-directory=/srv/www python3 -m http.server --bind 203.0.113.82 8088; ls -l /srv/www; sleep 1; dig +short @127.0.0.1 rules.emergingthreats.net | grep -v 203.0.113.80'; ok $? "listas e regras prontas"
 fi
-if [ "$PART" = solo ] || [ "$PART" = small ]; then   # one firewall, no SYNC card; the second one comes later
+if [ "$PART" = solo ] || [ "$PART" = small ] || [ "$PART" = diag1 ]; then   # one firewall, no SYNC card; the second one comes later
     sed -i 's/"ha": {"enabled": true/"ha": {"enabled": false/; s,192.168.50.2/24,192.168.50.1/24,; s/, "sync": {[^}]*}//' "$T/push/answers.json"; lab push "$L" fw1 "$T/push/" /root/push/
 fi
 start=$SECONDS
 lab ssh "$L" fw1 "systemd-run -q sh -c 'umask 077; bash /root/push/install.sh --source /root/push/argos.tar.gz --answers /root/push/answers.json >/root/inst.log 2>&1; echo \$? >/root/inst.rc'"
-[ "$PART" != solo ] && [ "$PART" != small ] || fw() { lab ssh "$L" "fw$1" "$2"; }      # alone, it has the address the pair would share
+[ "$PART" != solo ] && [ "$PART" != small ] && [ "$PART" != diag1 ] || fw() { lab ssh "$L" "fw$1" "$2"; }      # alone, it has the address the pair would share
 wait_install 1 >"$T/out" 2>&1; r=$?; ok $r "instala o firewall 1 com as respostas"; [ $r = 0 ] || { cat "$T/out"; exit 1; }
 echo "MEASURED instalação do firewall 1: $((SECONDS - start)) s"
 if [ "$PART" = small ]; then phase small; echo "== $FAILS falha(s)"; [ "$FAILS" = 0 ]; exit; fi
+if [ "$PART" = diag1 ]; then                         # the self-diagnosis, one firewall: DIAG=... picks the phases
+    for p in ${DIAG:-start changing truth causes network links fixes heals names cost absent insists}; do
+        [ "$p" = links ] || { phase diag ${p/:/ }; continue; }
+        lab link "$L" fw1 wan0 off; phase diag link link.down "cabo está desconectado"; lab link "$L" fw1 wan0 on; phase diag fine
+        isp 'nft "add table ip stop; add chain ip stop i { type filter hook input priority 0; }; add rule ip stop i iifname wan0 ip daddr 1.1.1.1 drop"'
+        phase diag link link.down "Testar com"; isp 'nft delete table ip stop'; phase diag fine
+        isp 'nft "add table ip stop; add chain ip stop i { type filter hook input priority 0; }; add rule ip stop i iifname wan0 ip daddr != 10.10.1.1 drop"'
+        phase diag link link.down "problema é da operadora"; isp 'nft delete table ip stop'; phase diag fine
+        isp 'ip link set wan0 down; ip link set wan1 down'; phase diag link internet.down ""; isp 'ip link set wan0 up; ip link set wan1 up'; phase diag fine
+    done
+    echo "== $FAILS falha(s)"; [ "$FAILS" = 0 ]; exit
+fi
 [ "$PART" != solo ] || { phase filter; phase solo; phase extra; screen STEP=grow tests/ui/pair.mjs; }
 code=$(lab ssh "$L" client 'python3 - <<P
 import json, ssl, urllib.request as u, http.cookiejar as c, time
@@ -148,6 +160,12 @@ fi
 if [ "$PART" = pair ]; then
     phase role 1 master; phase import_pair; phase state
     lab kill "$L" fw1; phase role 2 master; phase broken "importado, firewall 1 desligado"
+    echo "== $FAILS falha(s)"; [ "$FAILS" = 0 ]; exit
+fi
+if [ "$PART" = diag ]; then                          # the self-diagnosis, two firewalls
+    phase role 1 master; phase diag start; phase diag pair; phase diag changing; phase diag heals 2; phase diag heals 1
+    fw 1 "systemctl stop argos-unbound"; sleep 40; lab kill "$L" fw1; phase role 2 master; phase diag lonely; lab up "$L" fw1 >/dev/null 2>&1; phase role 1 master; phase role 2 backup; phase diag fine 240; phase diag pair
+    lab link "$L" fw1 sync0 off; phase diag lonely; lab link "$L" fw1 sync0 on; phase diag fine 240
     echo "== $FAILS falha(s)"; [ "$FAILS" = 0 ]; exit
 fi
 if [ "$PART" = mixed ]; then

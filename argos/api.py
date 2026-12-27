@@ -11,7 +11,7 @@ import time
 from concurrent.futures import ThreadPoolExecutor
 from http.cookies import CookieError, SimpleCookie
 from pathlib import Path
-from typing import Any, Dict, List, Literal, Optional
+from typing import Any, Dict, List, Literal, Optional, Tuple
 
 from fastapi import BackgroundTasks, FastAPI, HTTPException, Request
 from fastapi.exceptions import RequestValidationError
@@ -379,6 +379,36 @@ def services() -> Dict[str, str]:
     return dict(zip(UNITS, out)) if len(out) == len(UNITS) else {}
 
 
+def without_diagnosis(ctx: Context) -> None:
+    """Called while handling the error. The self-diagnosis is an extra: the firewall protects without it, and says that it is off."""
+    log.exception("diagnosis")
+    ctx.state["diagnosis_off"] = True
+    ctx.store.event("error", "diagnostico", "O Autodiagnóstico não carregou neste firewall. A proteção continua funcionando.")
+
+
+def health(engine: Engine, ctx: Context, units: Dict[str, str]) -> Tuple[List[str], Dict[str, Dict[str, Any]]]:
+    """Everything the parts of ARGOS complain about, one sentence each, and the status() they came from. argos/diagnosis.py
+    explains each sentence: a new one here or in a module needs a line there."""
+    state, status = ctx.state, {}
+    peer, pair = state.get("peer"), engine.running_config().ha.enabled
+    warnings = [f"O serviço {u} falhou" for u, s in units.items() if s == "failed"]
+    warnings += [f"O link {g} está fora do ar" for g, x in (state.get("gateways") or {}).items() if not x["up"]]
+    if pair and not (peer or {}).get("reachable"):
+        warnings.append("O outro firewall não responde")
+    elif pair and not peer.get("in_sync", True):
+        warnings.append("A configuração dos dois firewalls está diferente")
+    if state.get("diagnosis_off"):
+        warnings.append("O Autodiagnóstico não carregou: a proteção continua. Atualize ou instale de novo a mesma versão do ARGOS.")
+    for m in engine.modules:
+        try:
+            status[m.name] = m.status()
+            warnings += status[m.name].get("warnings", [])
+        except Exception:
+            log.exception("status %s", m.name)
+            warnings.append(f"Sem informações do módulo {m.name}")
+    return warnings, status
+
+
 # ---------- application ----------
 def create_app(engine: Engine, ctx: Context, *, metrics, wizard, setup_cli, sync, routers=(), web: Optional[Path] = None) -> FastAPI:
     app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)
@@ -573,6 +603,8 @@ def create_app(engine: Engine, ctx: Context, *, metrics, wizard, setup_cli, sync
         return {"revision": rev, "config": mask(cfg), "pending": engine.pending(),
                 "writable": ok, "writable_reason": None if ok else reason}
 
+    known: Dict[str, Any] = {"of": None, "ids": set()}       # the findings of the configuration in force, looked for once
+
     @app.post("/api/config/validate")
     def validate(x: ConfigIn, request: Request):
         try:
@@ -581,7 +613,17 @@ def create_app(engine: Engine, ctx: Context, *, metrics, wizard, setup_cli, sync
             errors = engine.validate(cfg)
         except ApplyError as e:
             errors = e.errors
-        return {"ok": not errors, "errors": errors}
+        news = []
+        if not errors:
+            try:                                     # what this change brings, not what was already there: that is in the self-diagnosis
+                from . import analysis
+                now = engine.current()[1]
+                if known["of"] is not now:
+                    known.update(ids={f["id"] for f in analysis.findings(now, engine.node)}, of=now)
+                news = [f for f in analysis.findings(cfg, engine.node) if f["id"] not in known["ids"]]
+            except Exception:                        # advice only: it must never stop the editing
+                log.exception("analysis")
+        return {"ok": not errors, "errors": errors, "warnings": news}
 
     @app.post("/api/config/apply")
     def apply_config(x: ApplyIn, request: Request):
@@ -667,27 +709,14 @@ def create_app(engine: Engine, ctx: Context, *, metrics, wizard, setup_cli, sync
         with cache_lock:
             if time.monotonic() - cache["at"] < STATUS_S * 0.9:
                 return {**cache["value"], "dns_paused_until": ctx.state.get("dns_paused_until")}      # the button that ends it must see it end
-            cfg, state, units = engine.running_config(), ctx.state, services()
-            peer = state.get("peer")
-            warnings = [f"O serviço {u} falhou" for u, s in units.items() if s == "failed"]
-            warnings += [f"O link {g} está fora do ar" for g, x in (state.get("gateways") or {}).items() if not x["up"]]
-            if cfg.ha.enabled and not (peer or {}).get("reachable"):
-                warnings.append("O outro firewall não responde")
-            elif cfg.ha.enabled and not peer.get("in_sync", True):
-                warnings.append("A configuração dos dois firewalls está diferente")
+            state, units = ctx.state, services()
+            warnings, parts = health(engine, ctx, units)
             live = metrics.snapshot(ctx)
-            for m in engine.modules:
-                try:
-                    st = m.status()
-                    warnings += st.get("warnings", [])
-                    if m.name == "dns":
-                        live["dns"] = {**live.get("dns", {}), "domains_blocked": st.get("domains_blocked", 0)}
-                except Exception:
-                    log.exception("status %s", m.name)
-                    warnings.append(f"Sem informações do módulo {m.name}")
+            if "dns" in parts:
+                live["dns"] = {**live.get("dns", {}), "domains_blocked": parts["dns"].get("domains_blocked", 0)}
             value = {"node": ctx.node, "name": own_name(),
                      "uptime_s": int(float(Path("/proc/uptime").read_text().split()[0])), "time": time.time(),
-                     "version": __version__, "ha_role": state.get("ha_role", "standalone"), "peer": peer,
+                     "version": __version__, "ha_role": state.get("ha_role", "standalone"), "peer": state.get("peer"),
                      "gateways": state.get("gateways") or {}, "dns_paused_until": state.get("dns_paused_until"), "services": units, "warnings": warnings, **live}
             cache.update(at=time.monotonic(), value=value)
             return value
@@ -850,7 +879,12 @@ def create_app(engine: Engine, ctx: Context, *, metrics, wizard, setup_cli, sync
         return out
 
     for part in (sync, *routers):                    # these bring their full paths
-        app.include_router(part.router(engine, ctx))
+        try:
+            app.include_router(part.router(engine, ctx))
+        except Exception:
+            if part.__name__ != "argos.diagnosis":
+                raise
+            without_diagnosis(ctx)
     for m in engine.modules:
         if hasattr(m, "router"):
             app.include_router(m.router(engine, ctx), prefix=f"/api/{m.name}")
