@@ -13,6 +13,7 @@ in a private TXT record with a hash of everything loaded, which proves a reload 
 A restricted group with only_resolved ("locked") asks a small dnsmasq of its own, which writes every address it
 answers into the group's nftables sets before it replies, and passes the question on to unbound from an address
 that carries the group's tags. The firewall lets the group reach only what is in those sets."""
+import base64
 import asyncio
 import hashlib
 import ipaddress
@@ -39,6 +40,7 @@ from ..model import Config, Dns, DnsRecord, LockedPolicy, Schedule, ip, locked_p
 
 log = logging.getLogger("argos.dns")
 UNIT = "argos-unbound"
+DOH, DOH_UNIT, DOH_AT = str(RENDERED / "doh.toml"), "argos-doh", "127.0.0.1@5053"      # unbound cannot ask over HTTPS itself
 CONF = str(RENDERED / "unbound.conf")
 CONTROL = "/run/unbound.ctl"                         # the path Debian's AppArmor profile allows
 FILTERS = lists.DIR / "filters.conf"
@@ -73,6 +75,29 @@ def tool_errors(r: subprocess.CompletedProcess, what: str) -> List[str]:
         return []
     text = (r.stderr + r.stdout).strip().splitlines()
     return [f"{what}: {line.strip()[:300]}" for line in text[:5]] or [f"{what}: código {r.returncode}"]
+
+
+def doh_stamp(upstream: str) -> str:
+    """"ip@port#name/path" in the form dnscrypt-proxy reads (dnscrypt.info/stamps-specifications)."""
+    address, _, host = upstream.partition("#")
+    address, _, port = address.partition("@")
+    host, _, path = host.partition("/")
+    if not host:
+        raise ValueError(f"DNS: o servidor {upstream} precisa do nome (ip#nome), sem ele a identidade não é conferida")
+    address = f"[{address}]" if ":" in address else address
+    if port not in ("", "853", "443"):               # 853: one written for TLS still works here
+        address += f":{port}"
+    parts = [address.encode(), b"", host.encode(), ("/" + (path or "dns-query")).encode()]
+    return "sdns://" + base64.urlsafe_b64encode(b"\2" + bytes(8) + b"".join(bytes([len(x)]) + x for x in parts)).decode().rstrip("=")
+
+
+def doh_conf(dns: Dns) -> str:
+    if not dns.upstreams:
+        raise ValueError("DNS: informe ao menos um servidor DNS externo ou use o modo recursivo")
+    names = [f"s{n}" for n in range(len(dns.upstreams))]
+    out = ["# Written by ARGOS. Changes here are lost.", f"listen_addresses = ['{DOH_AT.replace('@', ':')}']", f"server_names = {names}",
+           "cache = false", "netprobe_timeout = 0", "ignore_system_dns = true", "bootstrap_resolvers = []", "[static]"]
+    return "\n".join(out + [x for n, u in zip(names, dns.upstreams) for x in (f"[static.{n}]", f"stamp = '{doh_stamp(u)}'")]) + "\n"
 
 
 def locked_unit(l: LockedPolicy) -> str:
@@ -389,18 +414,23 @@ def compile_patterns(cfg: Config, view: View) -> str:
     return json.dumps({"groups": groups, "nets": nets, "zero": cfg.dns.block_mode == "zero"}) if groups else ""
 
 
-def marker() -> str:
-    """The hash unbound has loaded, or "" if it does not answer."""
+def _ask(name: str) -> bytes:
+    """unbound's answer about a TXT of this name, or b"" if there is none."""
     q = struct.pack(">6H", os.getpid() & 0xffff, 0x100, 1, 0, 0, 0)
-    q += b"".join(bytes([len(p)]) + p.encode() for p in MARKER.split(".")) + b"\0" + struct.pack(">2H", 16, 1)
+    q += b"".join(bytes([len(p)]) + p.encode() for p in name.split(".")) + b"\0" + struct.pack(">2H", 16, 1)
     with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
         s.settimeout(1)
         try:
             s.connect(("127.0.0.1", 53))
             s.send(q)
-            m = re.search(rb"[0-9a-f]{32}", s.recv(1500))
+            return s.recv(1500)
         except OSError:
-            return ""
+            return b""
+
+
+def marker() -> str:
+    """The hash unbound has loaded, or "" if it does not answer."""
+    m = re.search(rb"[0-9a-f]{32}", _ask(MARKER))
     return m.group().decode() if m else ""
 
 
@@ -417,6 +447,7 @@ class DnsModule:
         self.force = False
         self.updating = False
         self.error = ""
+        self.deaf = False                            # unbound runs without the expressions
         self.listening: Optional[Tuple[bool, ...]] = None
         self.until: Optional[float] = None           # end of the pause in force
         self.seen: Dict[str, str] = {}               # address -> MAC, of the computers that a policy names by MAC
@@ -460,7 +491,11 @@ class DnsModule:
         out += [f'include: "{FILTERS}*"']            # with a wildcard, a missing file is not an error
         if scripted:
             out += ["python:", f'python-script: "{SCRIPT}"']
-        if dns.upstream_mode != "recursive":
+        https = dns.upstream_mode == "forward_https"
+        if https:
+            out += ["forward-zone:", 'name: "."', f"forward-addr: {DOH_AT}"]
+            out.insert(2, "do-not-query-localhost: no")
+        elif dns.upstream_mode != "recursive":
             tls = dns.upstream_mode == "forward_tls"
             out += ["forward-zone:", 'name: "."', f"forward-tls-upstream: {'yes' if tls else 'no'}"]
             for u in dns.upstreams:
@@ -473,7 +508,8 @@ class DnsModule:
         for z in forwards:
             out += ["forward-zone:", f'name: "{z.domain}."'] + [f"forward-addr: {a}" for a in z.servers]
         # Group unbound: a reload reads the file again without root.
-        return [File(CONF, "\n".join(out) + "\n", 0o640, "root:unbound")] + [self._locked_file(l, dns) for l in locked_policies(dns)]
+        return [File(CONF, "\n".join(out) + "\n", 0o640, "root:unbound")] + [self._locked_file(l, dns) for l in locked_policies(dns)] + (
+            [File(DOH, doh_conf(dns), 0o644)] if https else [])
 
     @staticmethod
     def _locked_file(l: LockedPolicy, dns: Dns) -> File:
@@ -516,7 +552,11 @@ class DnsModule:
 
     def check(self, staged: Dict[str, Path]) -> List[str]:
         for path, copy in staged.items():
-            if path != CONF:
+            if path == DOH:
+                errors = tool_errors(run("dnscrypt-proxy", "-check", "-config", str(copy)), "DNS por HTTPS")
+                if errors:
+                    return errors
+            elif path != CONF:
                 errors = tool_errors(run("dnsmasq", "--test", "-C", str(copy)), "DNS")
                 if errors:
                     return errors
@@ -555,6 +595,7 @@ class DnsModule:
             if changed or not same or not marker():
                 self.view = None                     # until it loads, a retry must not take the short way
                 self._load()
+            self._run_doh(changed)
             self._run_locked(changed)
             self._open_locked()
 
@@ -571,6 +612,14 @@ class DnsModule:
         if r.returncode:
             raise RuntimeError(f"DNS: a pausa não chegou ao firewall: {r.stderr.strip()[:300]}")
 
+    def _run_doh(self, changed: List[str]) -> None:
+        if not (self.cfg.dns.enabled and self.cfg.dns.upstream_mode == "forward_https"):
+            run("systemctl", "stop", DOH_UNIT)
+        elif DOH in changed or run("systemctl", "is-active", "--quiet", DOH_UNIT).returncode:
+            r = run("systemctl", "restart", DOH_UNIT)
+            if r.returncode:
+                raise RuntimeError(f"DNS: o serviço de DNS por HTTPS não iniciou: {r.stderr.strip()[:300]}")
+
     def _run_locked(self, changed: List[str]) -> None:
         locked = {locked_unit(l): locked_conf(l) for l in locked_policies(self.cfg.dns)}
         r = run("systemctl", "list-units", "--all", "--plain", "--no-legend", "argos-locked@*")
@@ -584,7 +633,7 @@ class DnsModule:
 
     def unload(self) -> None:
         with self.lock:
-            run("systemctl", "stop", UNIT, "argos-locked@*")
+            run("systemctl", "stop", UNIT, DOH_UNIT, "argos-locked@*")
             FILTERS.unlink(missing_ok=True)
             INDEX.unlink(missing_ok=True)
             self.cfg = self.view = self.listening = None
@@ -633,6 +682,7 @@ class DnsModule:
                     run("systemctl", "restart", UNIT)
                 raise RuntimeError("DNS: o unbound não carregou a nova configuração. " + (why[-1][-300:] if why else ""))
         self.listening = listen
+        self.deaf = bool(patterns) and _ask(unbound_filter.PROBE)[3:4] not in (b"\x80", b"\xa0")      # any other code is an error
         lists.write(INDEX, (f"{d}\t{','.join(index[d])}\n" for d in sorted(index)))
         self.blocked_names = sum(d[0] != "@" for d in index)
         view.index = lists.Index(INDEX)
@@ -968,8 +1018,8 @@ class DnsModule:
     def status(self) -> Dict[str, Any]:
         warnings = [f"Lista de bloqueio com falha: {s['error']}" for s in lists.state().values() if s["error"]]
         return {"domains_blocked": self.blocked_names, "updating": self.updating, "paused_until": paused_until(),
-                "warnings": warnings + ["As expressões de bloqueio não estão valendo: falta o pacote python3-re2."] * bool(
-                    self.view and any(p.patterns and not p.pattern for p in self.view.policies)) + ([self.error] if self.error else [])}
+                "warnings": warnings + ["As expressões de bloqueio não estão valendo: falta o pacote python3-re2 ou o unbound não as carregou."] * bool(
+                    self.deaf or self.view and any(p.patterns and not p.pattern for p in self.view.policies)) + ([self.error] if self.error else [])}
 
 
 module = DnsModule()

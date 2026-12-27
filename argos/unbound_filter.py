@@ -8,6 +8,8 @@ import ipaddress
 import json
 from functools import lru_cache
 
+FILE = "/var/lib/argos/lists/patterns.json"
+PROBE = "expressions.argos.arpa"                     # exists only while the expressions are in force
 DATA = {"groups": {}, "nets": []}                    # {id: (expression, allowed names)}, [(network, id)], smallest network first
 ZERO = False
 
@@ -41,11 +43,8 @@ def blockers(name):
 
 def init_standard(id, env):                          # noqa: A002  the name unbound calls
     global ZERO
-    script = env.cfg.python_script
-    while script and not isinstance(script, str):
-        script = script.str
     try:
-        with open(script.rsplit("/", 1)[0] + "/patterns.json") as f:
+        with open(FILE) as f:
             doc = json.load(f)
         DATA["groups"] = {g: (expression(x["patterns"]), frozenset(x["allowed"])) for g, x in doc["groups"].items()}
         nets = [(ipaddress.ip_network(n), g) for n, g in doc["nets"]]
@@ -53,7 +52,7 @@ def init_standard(id, env):                          # noqa: A002  the name unbo
         ZERO = doc["zero"]
     except Exception as e:                           # the rest of the filter, and the DNS itself, must go on
         DATA["groups"] = {}
-        log_err(f"argos patterns: {e!r}")            # noqa: F821
+        log_err(f"argos patterns: {type(e).__name__} {e}")            # noqa: F821
     return True
 
 
@@ -65,22 +64,34 @@ def inform_super(id, qstate, superqstate, qdata):    # noqa: A002
     return True
 
 
+def answer(id, qstate, address=None):                # noqa: A002
+    """NOERROR with this address or with nothing. Without a message unbound would say SERVFAIL."""
+    m = DNSMessage(qstate.qinfo.qname_str, qstate.qinfo.qtype, RR_CLASS_IN, PKT_QR | PKT_RA)                # noqa: F821
+    if address:
+        m.answer.append(f"{qstate.qinfo.qname_str} 60 IN {address}")
+    m.set_return_msg(qstate)
+    qstate.return_rcode = RCODE_NOERROR                                                            # noqa: F821
+    qstate.ext_state[id] = MODULE_FINISHED                                                         # noqa: F821
+
+
 def operate(id, event, qstate, qdata):               # noqa: A002
     # unbound puts these names in the script: MODULE_*, RCODE_*, RR_TYPE_*, DNSMessage
     if event in (MODULE_EVENT_NEW, MODULE_EVENT_PASS):                                             # noqa: F821
-        who = blockers(qstate.qinfo.qname_str.rstrip(".").lower()) if DATA["groups"] else ()
+        name = qstate.qinfo.qname_str.rstrip(".").lower()
+        if name == PROBE and DATA["groups"]:
+            qstate.no_cache_store = 1
+            answer(id, qstate)
+            return True
+        who = blockers(name) if DATA["groups"] else ()
         if who:
             qstate.no_cache_store = 1
             r = qstate.mesh_info.reply_list
             if r and r.query_reply and group(r.query_reply.addr) in who:
-                kind = qstate.qinfo.qtype
-                nothing = {RR_TYPE_A: "A 0.0.0.0", RR_TYPE_AAAA: "AAAA ::"}.get(kind) if ZERO else None      # noqa: F821
-                if nothing:
-                    m = DNSMessage(qstate.qinfo.qname_str, kind, RR_CLASS_IN, PKT_QR | PKT_RA)              # noqa: F821
-                    m.answer.append(f"{qstate.qinfo.qname_str} 60 IN {nothing}")
-                    m.set_return_msg(qstate)
-                qstate.return_rcode = RCODE_NOERROR if ZERO else RCODE_NXDOMAIN                            # noqa: F821
-                qstate.ext_state[id] = MODULE_FINISHED                                             # noqa: F821
+                if ZERO:
+                    answer(id, qstate, {RR_TYPE_A: "A 0.0.0.0", RR_TYPE_AAAA: "AAAA ::"}.get(qstate.qinfo.qtype))      # noqa: F821
+                else:
+                    qstate.return_rcode = RCODE_NXDOMAIN                                           # noqa: F821
+                    qstate.ext_state[id] = MODULE_FINISHED                                         # noqa: F821
                 return True
         qstate.ext_state[id] = MODULE_WAIT_MODULE                                                  # noqa: F821
     elif event == MODULE_EVENT_MODDONE:                                                            # noqa: F821

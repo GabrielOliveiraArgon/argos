@@ -199,12 +199,14 @@ def free_mb():
 
 
 def turn(name, *cmd):
-    """One lab at a time on this machine. The turn ends when COMMAND ends, or after 20 minutes (ARGOS_LAB_LIMIT seconds, up to an hour)."""
+    """One lab at a time on this machine. The turn ends when COMMAND ends, or after 20 minutes (ARGOS_LAB_LIMIT seconds, up to an hour).
+    ARGOS_LAB_SECOND=1 runs beside the round that has the turn: only with memory to spare, and for tests that measure no time."""
+    second = bool(os.environ.get("ARGOS_LAB_SECOND"))
     limit = min(int(os.environ.get("ARGOS_LAB_LIMIT", 1200)), 3600)
     lab_index(name)
-    lock = open(LAB / "turn.lock", "a+")
+    lock = open(LAB / ("turn2.lock" if second else "turn.lock"), "a+")
     fcntl.flock(lock, fcntl.LOCK_EX)                 # blocking: the kernel serves the waiters in order of arrival
-    while any(x.startswith("argoslab-") and not x.startswith(f"argoslab-{name}-") for x in
+    while not second and any(x.startswith("argoslab-") and not x.startswith(f"argoslab-{name}-") for x in
               subprocess.run(["VBoxManage", "list", "runningvms"], capture_output=True, text=True).stdout.split('"')):
         time.sleep(3)                                # a lab started without a turn: wait, never stop it
     lock.truncate(0)

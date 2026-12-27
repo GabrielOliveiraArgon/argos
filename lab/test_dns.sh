@@ -15,7 +15,7 @@ is() { if [[ "$2" == $3 ]]; then ok "$1"; else bad "$1: got '$2', wanted '$3'"; 
 lab up "$N" fw1 client isp || exit 2
 lab ssh "$N" fw1 mkdir -p /opt/argos/argos
 lab push "$N" fw1 "$HERE/argos/" /opt/argos/argos/ || exit 2
-lab push "$N" fw1 "$HERE/packaging/units/argos-locked@.service" /etc/systemd/system/ || exit 2
+lab push "$N" fw1 "$HERE/packaging/units/argos-locked@.service" /etc/systemd/system/ && lab push "$N" fw1 "$HERE/packaging/units/argos-doh.service" /etc/systemd/system/ || exit 2
 
 # ---------- a fake internet: DNS over TLS with its own CA, plain DNS, and a list server ----------
 on isp <<'EOF' >/dev/null 2>&1
@@ -126,10 +126,11 @@ printf '[Journal]\nStorage=volatile\nRuntimeMaxUse=16M\nRateLimitIntervalSec=0\n
 # The cloud image runs systemd-resolved, which holds port 53 on loopback; the installer turns that off too.
 mkdir -p /etc/systemd/resolved.conf.d; printf '[Resolve]\nDNSStubListener=no\n' > /etc/systemd/resolved.conf.d/argos.conf; systemctl restart systemd-resolved
 # Debian confines unbound with AppArmor to /etc/unbound; the installer ships this same file.
-printf '/etc/argos/rendered/unbound.conf r,\n/etc/argos/tls.* r,\n/var/lib/argos/lists/ r,\n/var/lib/argos/lists/* r,\n#include <abstractions/python>\n/usr/lib/python3/dist-packages/** mr,\n' > /etc/apparmor.d/local/usr.sbin.unbound
-dpkg -s python3-re2 python3-unbound >/dev/null 2>&1 || {
+printf '/etc/argos/rendered/unbound.conf r,\n/etc/argos/tls.* r,\n/var/lib/argos/lists/ r,\n/var/lib/argos/lists/* r,\n/etc/unbound/ r,\n#include <abstractions/python>\n/usr/lib/python3/dist-packages/** mr,\n' > /etc/apparmor.d/local/usr.sbin.unbound
+dpkg -s python3-re2 python3-unbound dnscrypt-proxy >/dev/null 2>&1 || {
     ip route replace default via 10.0.2.2 dev mgmt0; cp -L /etc/resolv.conf /root/resolv.lab; rm -f /etc/resolv.conf; echo nameserver 10.0.2.3 > /etc/resolv.conf
-    apt-get update -q; DEBIAN_FRONTEND=noninteractive apt-get install -yq --no-install-recommends python3-re2 python3-unbound
+    systemctl mask dnscrypt-proxy.service dnscrypt-proxy.socket dnscrypt-proxy-resolvconf.service
+    apt-get update -q; DEBIAN_FRONTEND=noninteractive apt-get install -yq --no-install-recommends python3-re2 python3-unbound dnscrypt-proxy
     ip route del default via 10.0.2.2 dev mgmt0; rm -f /etc/resolv.conf; cp /root/resolv.lab /etc/resolv.conf; }
 apparmor_parser -r /etc/apparmor.d/usr.sbin.unbound
 systemctl daemon-reload; systemctl stop argos-unbound argos-dnsmasq drv 2>/dev/null; systemctl reset-failed; rm -rf /var/lib/argos/lists
@@ -293,8 +294,9 @@ base ',"upstreams":["10.10.1.1"]' | sed 's/"upstreams":\["10.10.1.1@853#dns.isp.
 is "an upstream without a TLS name is refused" "$(apply)" "*nome TLS*"
 
 echo "--- block mode, DHCP"
-base ',"block_mode":"zero","upstream_mode":"forward"' ',"dhcp":[{"id":"lan","interface":"lan","range_start":"192.168.50.150","range_end":"192.168.50.160","router":"192.168.50.1","domain":"cartorio.lan"}]' | put
+base ',"block_mode":"zero","upstream_mode":"forward"' ',"dhcp":[{"id":"lan","interface":"lan","range_start":"192.168.50.150","range_end":"192.168.50.160","router":"192.168.50.1","domain":"cartorio.lan"}]' | sed 's/"blocked_domains":\["blocked.test"\]/"blocked_patterns":["cassino"],&/' | put
 apply; daemon; wait_for 's["dhcp"]["serving"]'
+is "zero mode, by expression" "$(ask $D www.cassino1.example.net)|$(ask $D www.cassino1.example.net AAAA)|$(ask $D www.cassino1.example.net TXT)" "NOERROR 0.0.0.0|NOERROR ::|NOERROR"
 is "zero mode, plain forwarding" "$(ask $D ads.example.com)$(ask $D ads.example.com AAAA)$(ask $D www.example.net)" "NOERROR 0.0.0.0NOERROR ::NOERROR 203.0.113.80"
 # Debian 13 (AppArmor) lets dhclient write its leases only there.
 LEASE='rm -f /var/lib/dhcp/dhclient.lab.leases; dhclient -1 -v -sf /bin/true -lf /var/lib/dhcp/dhclient.lab.leases -pf /run/dhclient.lab.pid lan0 >/tmp/o 2>&1; pkill dhclient; awk "/fixed-address|routers|domain-name/{gsub(/[;\"]/,\"\"); printf \"%s \", \$NF}" /var/lib/dhcp/dhclient.lab.leases'
@@ -395,20 +397,22 @@ own record | 192.168.50.5 | servidor.lan | A | NOERROR 192.168.50.7
 danger name in the default group | $D | golpe.gov.br | A | NXDOMAIN
 the default group stays open | $D | www.example.com | A | NOERROR 203.0.113.80
 EOF
-# One thousand questions in one go: the burst (5 s of the limit) is answered, the rest is dropped.
-flood() { lab ssh "$N" client "python3 -c '
-import socket, struct, time
+# SOURCE QUESTIONS PER_SECOND: how many were answered.
+load() { lab ssh "$N" client "python3 -c '
+import select, socket, struct, time
 s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM); s.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 4000000); s.bind((\"$1\", 0))
-for n in range(1000):
-    s.sendto(struct.pack(\">6H\", n, 256, 1, 0, 0, 0) + b\"\\x08servidor\\x03lan\\0\" + struct.pack(\">2H\", 1, 1), (\"192.168.50.2\", 53)); time.sleep(0.0005)
-s.settimeout(2); got = 0
-try:
-    while s.recv(512): got += 1
-except TimeoutError: print(\"few\" if 100 < got < 800 else \"got %d\" % got)
-'"; }
-is "a flood of questions is cut" "$(flood $D)" "few"
-is "and another computer is still answered" "$(ask 192.168.50.9 www.example.net)" "NOERROR 203.0.113.80"
-is "a restricted computer too" "$(flood 192.168.50.5)" "few"
+start, sent, got, end = time.time(), 0, 0, None
+while end is None or time.time() < end:
+    while sent < $2 and sent <= (time.time() - start) * $3:
+        s.sendto(struct.pack(\">6H\", sent, 256, 1, 0, 0, 0) + b\"\\x08servidor\\x03lan\\0\" + struct.pack(\">2H\", 1, 1), (\"192.168.50.2\", 53)); sent += 1
+    if sent == $2 and end is None: end = time.time() + 2
+    while select.select([s], [], [], 0.0002)[0]: s.recv(512); got += 1
+print(got)'"; }
+enough() { [ "$2" -ge "$3" ] && [ "$2" -le "$4" ] && ok "$1 ($2)" || bad "$1: $2 answers, wanted $3 to $4"; }
+enough "a server with 300 questions a second loses none" "$(load $D 1800 300)" 1790 1800
+FLOOD=$(mktemp); load 192.168.50.9 15000 5000 >"$FLOOD" & sleep 1
+is "during a flood another computer is answered" "$(ask $D www.example.net)" "NOERROR 203.0.113.80"
+wait $!; enough "a flood of 5000 a second is cut" "$(cat "$FLOOD"; rm -f "$FLOOD")" 1000 11000
 is "the limit is counted" "$(lab ssh "$N" fw1 "nft list counter inet argos r_dns_limit" | grep -o 'packets [1-9]')" "packets ?"
 sleep 6
 SETS='nft list set inet argos ok4_balcao | grep -oE "[0-9]+(\.[0-9]+){3}" | sort | tr "\n" " "'
@@ -468,6 +472,9 @@ if lab ssh "$N" fw1 "ip route replace default via 10.0.2.2 dev mgmt0; timeout 5 
     is "$1: broken signature is refused" "$(ask $D dnssec-failed.org)" "SERVFAIL"
   }
   echo "{$IFACES}" | put; apply; check "public DoT"
+  echo "{$IFACES,\"packages\":[\"doh\"],\"dns\":{\"upstream_mode\":\"forward_https\"}}" | put; apply; sleep 3; check "public DoH"
+  is "DoH: the questions leave through port 443 only" "$(lab ssh "$N" fw1 "timeout 6 tcpdump -nni mgmt0 -c1 '(port 53 or port 853) and (host 1.1.1.1 or host 9.9.9.9)' >/tmp/leak 2>/dev/null & sleep 1; dig +time=4 @192.168.50.2 debian.org | grep -o 'status: [A-Z]*'; wait; grep -c . /tmp/leak; systemctl is-active argos-doh" | tr '\n' ' ')" "status: NOERROR 0 active "
+  lab ssh "$N" fw1 "cat /tmp/leak; ss -tunp | grep -E ':(53|853) '; journalctl -u argos-doh -o cat --no-pager | tail -8; systemctl show -p MemoryCurrent argos-doh"
   echo "{$IFACES,\"dns\":{\"upstream_mode\":\"recursive\",\"dnssec\":false}}" | put; apply
   is "recursion without DNSSEC" "$(lab ssh "$N" client "dig +time=15 -b $D @192.168.50.2 cloudflare.com" | grep -o 'status: [A-Z]*')" "status: NOERROR"
   # The root keys do not fit in one UDP answer. Some providers block TCP to port 53, and there nothing can validate.

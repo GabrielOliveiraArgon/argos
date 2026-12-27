@@ -1,5 +1,7 @@
 """The compiled filters are checked against View.verdict through a small model of unbound's tag matching.
 lab/test_dns.sh proves the same against the real unbound."""
+import base64
+import tomllib
 import asyncio
 import re
 import time
@@ -197,6 +199,19 @@ def test_render_upstreams_and_records():
     assert "forward-addr: 1.1.1.1@53\n" in text(upstream_mode="forward")
     assert "forward-zone" not in text(upstream_mode="recursive")
     assert "trust-anchor" not in text(dnssec=False)
+
+
+def test_upstream_over_https():
+    """The stamp follows dnscrypt.info/stamps-specifications; the lab asks real servers with it."""
+    assert D.doh_stamp("1.1.1.1@853#cloudflare-dns.com") == "sdns://AgAAAAAAAAAABzEuMS4xLjEAEmNsb3VkZmxhcmUtZG5zLmNvbQovZG5zLXF1ZXJ5"
+    assert base64.urlsafe_b64decode(D.doh_stamp("fd00::5@8443#dns.lan/outro")[7:] + "==").endswith(b"\x0e[fd00::5]:8443\0\x07dns.lan\x06/outro")
+    files = {f.path: f.content for f in D.module.render(Config.parse_obj({"packages": ["doh"], "dns": {"upstream_mode": "forward_https"}}), "a")}
+    assert "forward-addr: 127.0.0.1@5053\n" in files[D.CONF] and "do-not-query-localhost: no" in files[D.CONF] and "forward-tls" not in files[D.CONF]
+    assert tomllib.loads(files[D.DOH])["static"]["s1"]["stamp"] == D.doh_stamp("9.9.9.9#dns.quad9.net")
+    with pytest.raises(ValueError, match="needs the package"):
+        Config.parse_obj({"dns": {"upstream_mode": "forward_https"}})
+    with pytest.raises(ValueError, match="precisa do nome"):
+        D.doh_stamp("1.1.1.1")
 
 
 def test_check_needs_tls_name(tmp_path, monkeypatch):
@@ -432,7 +447,7 @@ def test_block_by_expression_in_one_group():
     assert D.compile_patterns(cfg, paused) == "" and paused.verdict("cassino.com", c)[0] == "allowed"
 
 
-def test_unbound_answers_like_the_verdict(tmp_path):
+def test_unbound_answers_like_the_verdict(tmp_path, monkeypatch):
     """unbound_filter with stand-ins for what unbound gives it."""
     from argos import unbound_filter as F
     cfg = config(block_mode="zero", policies=[
@@ -444,7 +459,9 @@ def test_unbound_answers_like_the_verdict(tmp_path):
         setattr(F, n, v)
     F.DNSMessage = lambda *a: SimpleNamespace(answer=[], set_return_msg=lambda q: setattr(q, "sent", a))
     F.group.cache_clear(), F.blockers.cache_clear()
-    F.init_standard(0, SimpleNamespace(cfg=SimpleNamespace(python_script=SimpleNamespace(str=str(tmp_path / "patterns.py")))))
+    assert F.FILE == str(D.PATTERNS)
+    monkeypatch.setattr(F, "FILE", str(tmp_path / "patterns.json"))
+    F.init_standard(0, None)
 
     def ask(name, client, kind=1):
         reply = SimpleNamespace(query_reply=SimpleNamespace(addr=client)) if client else None
@@ -452,8 +469,9 @@ def test_unbound_answers_like_the_verdict(tmp_path):
                             return_rcode=None, sent=None)
         F.operate(0, 0, q, None)
         return q.ext_state[0], q.no_cache_store, bool(q.sent)
+    assert ask(F.PROBE, None) == ("done", 1, True)
     assert ask("www.Cassino.com", "192.168.50.200") == ("done", 1, True)
-    assert ask("www.cassino.com", "192.168.50.200", 15) == ("done", 1, False)
+    assert ask("www.cassino.com", "192.168.50.200", 15) == ("done", 1, True)             # a message even without an address, or it is SERVFAIL
     assert ask("www.cassino.com", "192.168.50.9") == ("wait", 1, False)                  # let through, and never cached for the others
     assert ask("www.cassino.com", None) == ("wait", 1, False)                            # unbound's own question
     assert ask("a.ok.cassino.com", "192.168.50.200") == ("wait", 0, False)
@@ -461,7 +479,8 @@ def test_unbound_answers_like_the_verdict(tmp_path):
     (tmp_path / "patterns.json").write_text("{")
     F.log_err = lambda *a: None
     F.blockers.cache_clear()
-    F.init_standard(0, SimpleNamespace(cfg=SimpleNamespace(python_script=str(tmp_path / "patterns.py"))))
+    F.init_standard(0, None)
+    assert ask(F.PROBE, None) == ("wait", 0, False)                                      # and the panel hears of it
     assert ask("cassino.com", "192.168.50.200") == ("wait", 0, False)                    # damaged file: DNS goes on
 
 

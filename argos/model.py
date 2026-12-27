@@ -22,7 +22,7 @@ from .unbound_filter import expression
 NodeId = Literal["a", "b"]
 # Optional parts, installed from the panel (argos/data/packages.json). Everything else is always there.
 PackageId = Literal["wireguard", "openvpn", "ipsec", "ids", "qos", "portal", "haproxy", "mdns", "snmp", "acme",
-                    "lldp", "ups", "upnp", "igmp", "frr", "radius", "nrpe", "node_exporter", "zabbix", "netflow"]
+                    "lldp", "ups", "upnp", "igmp", "frr", "radius", "nrpe", "node_exporter", "zabbix", "netflow", "doh"]
 VPN_ID = r"^[a-z0-9]{1,10}\Z"                     # becomes a device name
 KEY32 = r"^[A-Za-z0-9+/]{43}=\Z"                  # WireGuard keys
 PEM = r"^(-----BEGIN [A-Z0-9 ]+-----\n[A-Za-z0-9+/=\n]+-----END [A-Z0-9 ]+-----\n?)+\Z"
@@ -501,7 +501,7 @@ class Dns(M):
     serve_doh: bool = False
     anonymize_clients: bool = False                  # the query log keeps no client address
     enabled: bool = True
-    upstream_mode: Literal["recursive", "forward", "forward_tls"] = "forward_tls"
+    upstream_mode: Literal["recursive", "forward", "forward_tls", "forward_https"] = "forward_tls"    # https: package doh
     upstreams: List[str] = ["1.1.1.1@853#cloudflare-dns.com", "9.9.9.9@853#dns.quad9.net"]
     dnssec: bool = True
     block_mode: Literal["nxdomain", "zero"] = "nxdomain"
@@ -515,7 +515,9 @@ class Dns(M):
     rebind_protection: bool = True                   # drop inside addresses from the answers of outside servers
     rebind_exceptions: List[str] = Field([], max_items=1000)  # domains that may give them, besides the ones Dns.may_be_inside() adds
     list_update_hours: int = Field(24, ge=1, le=720)
-    rate_limit: int = Field(100, ge=0, le=100000)    # questions per second from one address; above that they are dropped. 0: no limit
+    # Questions per second from one address, the rest is dropped; 0: no limit. High enough for a server that asks for a whole office,
+    # which would look like a slow internet if it were cut; low enough to hold a machine that floods.
+    rate_limit: int = Field(1000, ge=0, le=100000)
     rate_limit_exempt: List[str] = Field([], max_items=200)   # servers that ask for many people
 
     @validator("rate_limit_exempt", each_item=True)
@@ -537,7 +539,7 @@ class Dns(M):
 
     @validator("upstreams", each_item=True)
     def _u(cls, v):
-        m = re.match(r"^([0-9a-fA-F.:]+)(?:@(\d{1,5}))?(?:#([A-Za-z0-9.-]{1,253}))?\Z", v.strip())
+        m = re.match(r"^([0-9a-fA-F.:]+)(?:@(\d{1,5}))?(?:#([A-Za-z0-9.-]{1,253})(/[A-Za-z0-9._~/-]{0,200})?)?\Z", v.strip())
         if not m:
             raise ValueError("use ip, ip@port or ip@port#tls-name")
         ip(m.group(1))
@@ -1402,6 +1404,8 @@ class Config(M):
         need(v["ids"].interfaces, real, "ids.interfaces")
         need(v["portal"].interfaces, {i.id for i in v["interfaces"] if i.role in ("lan", "opt")}, "portal.interfaces")
         need(svc.mdns_interfaces, ifs, "services.mdns_interfaces")
+        if v["dns"].upstream_mode == "forward_https" and "doh" not in v["packages"]:
+            raise ValueError("DNS over HTTPS needs the package doh")
         need([svc.netflow_interface] if svc.netflow_interface else [], ifs, "services.netflow_interface")
         rt = v["routing"]
         ids(rt.frr.bgp_neighbors, "BGP neighbor"); ids(rt.radius.clients, "RADIUS client"); ids(rt.radius.users, "RADIUS user")

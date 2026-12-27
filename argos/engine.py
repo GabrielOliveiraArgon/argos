@@ -189,6 +189,7 @@ _MODEL = [(re.compile(a), b) for a, b in (
     (r"unreadable panel certificate", "não foi possível ler o certificado ou a chave. A chave não pode ter senha"),
     (r"the panel's certificate and key do not match", "a chave não é a deste certificado. O certificado do painel vem primeiro, e os da autoridade depois"),
     (r"one network has two sources of DHCP", "a mesma rede tem duas origens de DHCP: escolha entre a faixa e o repasse"),
+    (r"DNS over HTTPS needs the package doh", "o DNS por HTTPS usa o pacote DNS por HTTPS: instale-o em Pacotes, ou escolha outro modo em Sites e DNS"),
     (r"an editor needs an area", "escolha pelo menos uma área que o usuário pode alterar"),
     (r"invalid text record", "texto do registro inválido: use até 255 caracteres, sem acento, aspas ou barra invertida"),
     (r"DHCP option (\S+) is set by ARGOS", r"a opção \1 do DHCP já é preenchida pelo ARGOS"),
