@@ -81,7 +81,7 @@ internet="ip route add default via 10.0.2.2 dev mgmt0 2>/dev/null; rm -f /etc/re
 lab ssh "$LABNAME" fw1 "$internet
     apt-get purge -yq traceroute ethtool >/dev/null 2>&1; ! dpkg -s ethtool >/dev/null 2>&1" || echo "note: could not remove the packages"
 # As a power cut in the middle of apt leaves it: apt-get refuses to work until dpkg finishes.
-check "o Debian ficou no meio de uma instalação cortada" lab ssh "$LABNAME" fw1 "dpkg-query -s bash >/var/lib/dpkg/updates/0001; apt-get -s install ethtool 2>&1 | grep 'dpkg was interrupted'"
+check "o Debian ficou no meio de uma instalação cortada" lab ssh "$LABNAME" fw1 "dpkg-query -s bash >/var/lib/dpkg/updates/0001; apt-get install -yq ethtool 2>&1 | grep 'dpkg was interrupted'"
 
 A="|Cartorio de Teste|||wan0|wan1|lan0|sync0"                 # firewall 1, name, state, class, ports
 A="$A|Fibra|2|10.10.1.2/24|10.10.1.1||1"                    # WAN1 static, WAN2 DHCP
