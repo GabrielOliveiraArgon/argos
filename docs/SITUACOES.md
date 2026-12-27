@@ -1,9 +1,9 @@
 # Situações testadas
 
-Versão testada: `db3b237`. Gerado por `lab/situations.py`, não edite à mão.
+Versão testada: `d1c07ef`. Gerado por `lab/situations.py`, não edite à mão.
 
-- **916 situações em código**, 916 passaram. Conferem as decisões e os arquivos que o ARGOS gera, sem rede de verdade.
-- **0 verificações em máquinas virtuais** com Debian 13, 0 passaram. Usam os programas reais e tráfego real.
+- **919 situações em código**, 919 passaram. Conferem as decisões e os arquivos que o ARGOS gera, sem rede de verdade.
+- **83 verificações em máquinas virtuais** com Debian 13, 83 passaram. Usam os programas reais e tráfego real.
 
 O número (P01 a P64) liga o teste à reclamação feita sobre outra ferramenta.
 
@@ -11,48 +11,48 @@ O número (P01 a P64) liga o teste à reclamação feita sobre outra ferramenta.
 
 | Nº | Em código | Em VM | Falhas |
 | --- | --- | --- | --- |
-| P01 | 1 |  |  |
-| P02 | 4 |  |  |
+| P01 | 1 | 4 |  |
+| P02 | 5 | 3 |  |
 | P03 |  |  |  |
-| P04 |  |  |  |
-| P05 |  |  |  |
-| P06 |  |  |  |
+| P04 |  | 3 |  |
+| P05 |  | 2 |  |
+| P06 |  | 3 |  |
 | P07 | 2 |  |  |
 | P08 | 1 |  |  |
-| P09 |  |  |  |
-| P10 |  |  |  |
-| P11 |  |  |  |
-| P12 | 1 |  |  |
-| P13 |  |  |  |
+| P09 |  | 1 |  |
+| P10 |  | 3 |  |
+| P11 | 2 | 2 |  |
+| P12 | 1 | 3 |  |
+| P13 |  | 1 |  |
 | P14 |  |  |  |
 | P15 |  |  |  |
-| P16 | 2 |  |  |
-| P17 |  |  |  |
-| P18 | 3 |  |  |
-| P19 |  |  |  |
-| P20 | 4 |  |  |
-| P21 | 2 |  |  |
+| P16 | 2 | 1 |  |
+| P17 |  | 4 |  |
+| P18 | 3 | 1 |  |
+| P19 |  | 1 |  |
+| P20 | 4 | 2 |  |
+| P21 | 2 | 2 |  |
 | P22 | 1 |  |  |
-| P23 | 3 |  |  |
+| P23 | 3 | 1 |  |
 | P24 | 3 |  |  |
-| P25 |  |  |  |
+| P25 |  | 2 |  |
 | P26 | 3 |  |  |
 | P27 |  |  |  |
 | P28 | 3 |  |  |
-| P29 | 17 |  |  |
+| P29 | 17 | 2 |  |
 | P30 | 4 |  |  |
 | P31 | 5 |  |  |
-| P32 | 8 |  |  |
-| P33 | 2 |  |  |
-| P34 |  |  |  |
+| P32 | 8 | 1 |  |
+| P33 | 2 | 1 |  |
+| P34 |  | 2 |  |
 | P35 | 5 |  |  |
-| P36 |  |  |  |
-| P37 |  |  |  |
-| P38 | 1 |  |  |
+| P36 |  | 1 |  |
+| P37 |  | 1 |  |
+| P38 | 1 | 1 |  |
 | P39 | 3 |  |  |
 | P40 |  |  |  |
-| P41 | 1 |  |  |
-| P42 | 12 |  |  |
+| P41 | 1 | 2 |  |
+| P42 | 12 | 3 |  |
 | P43 | 2 |  |  |
 | P44 | 2 |  |  |
 | P45 | 3 |  |  |
@@ -73,10 +73,19 @@ O número (P01 a P64) liga o teste à reclamação feita sobre outra ferramenta.
 | P60 | 1 |  |  |
 | P61 | 2 |  |  |
 | P62 | 6 |  |  |
-| P63 |  |  |  |
-| P64 |  |  |  |
+| P63 |  | 8 |  |
+| P64 |  | 10 |  |
 
 Linha vazia: não foi testada aqui.
+
+## Limites conhecidos
+
+- Os resultados em VM são com 2 GB de memória no firewall, o mínimo pedido. Com 512 MB e o disco ocupado, o DNS quase parou de responder.
+- Não houve rodada de 24 ou 72 horas seguidas (P14), nem comparação do uso de processador entre versões (P15).
+- Grupo por MAC leva até uns 5 segundos depois de um IP novo e não funciona atrás de outro roteador, que esconde o MAC.
+- Uma exceção escrita dentro de uma lista já baixada só passa a valer quando a lista for baixada de novo com alguma mudança.
+- Acima de 1000 consultas de DNS por segundo de um só endereço, o excesso é ignorado e o administrador é avisado. Servidor que passe disso vai em "Aparelhos sem limite".
+- Uma instalação que falha devolve endereços, rotas, DNS e serviços. Regras de firewall digitadas à mão, sem arquivo, não voltam.
 
 ## Listas de bloqueio
 
@@ -483,7 +492,7 @@ Linha vazia: não foi testada aqui.
 |  | notas da versão enormes | cortadas em 4000 letras | passou |
 |  | publicação sem notas | aceita | passou |
 |  | resposta com mais de um megabyte | recusada | passou |
-|  | nenhuma versão publicada ainda (404): sem erro no painel |  | passou |
+|  | nenhuma versão publicada ainda (404) | sem erro no painel | passou |
 |  | versão baixada uma vez | não é baixada de novo | passou |
 |  | arquivo da versão estragado no disco | baixado de novo | passou |
 | P62 | limite do GitHub durante o download | explicado, nada instalado | passou |
@@ -498,7 +507,7 @@ Linha vazia: não foi testada aqui.
 | P59 | versão nova cai segundos depois de iniciar | não é aceita | passou |
 | P59 | versão nova demora a subir e fica estável | é aceita | passou |
 | P59 | versão nova liga e desliga sem parar | não é aceita | passou |
-| P61 | país dos servidores do GitHub bloqueado: a atualização, as listas e a hora do próprio firewall não passam pela regra |  | passou |
+| P61 | país dos servidores do GitHub bloqueado | a atualização, as listas e a hora do próprio firewall não passam pela regra | passou |
 | P61 | a resposta do GitHub entra antes de a regra de país ser lida |  | passou |
 |  | atualização automática só em dias úteis, hoje é sábado | espera | passou |
 |  | vários ciclos dentro da hora marcada | começa uma vez só | passou |
@@ -550,8 +559,8 @@ Linha vazia: não foi testada aqui.
 | P45 | alarme falso silenciado pelo painel | a regra sai do exame | passou |
 |  | silenciar uma regra que não existe | nada muda | passou |
 |  | a mesma regra em duas fontes entra uma vez, e a fonte ainda não baixada não atrapalha |  | passou |
-| P44 | o exame olha só o que atravessa o firewall: acesso ao próprio firewall, IP virtual, par, gateways e DNS nunca são cortados |  | passou |
-| P44 | um ataque corta o pacote, não o endereço: ninguém entra em lista de banidos |  | passou |
+| P44 | o exame olha só o que atravessa o firewall | acesso ao próprio firewall, IP virtual, par, gateways e DNS nunca são cortados | passou |
+| P44 | um ataque corta o pacote, não o endereço | ninguém entra em lista de banidos | passou |
 |  | rede interna com faixa pública | conta como rede de dentro | passou |
 |  | faixas privadas | contam como rede de dentro | passou |
 |  | IPv6 local | conta como rede de dentro | passou |
@@ -586,7 +595,7 @@ Linha vazia: não foi testada aqui.
 |  | registro das regras gravado como lista | recomeça e baixa | passou |
 |  | registro das regras cortado | recomeça e baixa | passou |
 |  | registro das regras com valor sem sentido | recomeça e baixa | passou |
-|  | relógio esteve adiantado: a busca de regras não fica parada por meses |  | passou |
+|  | relógio esteve adiantado | a busca de regras não fica parada por meses | passou |
 
 ## Listas de ameaças e países
 
@@ -640,7 +649,7 @@ Linha vazia: não foi testada aqui.
 |  | registro de listas com valor sem sentido | recomeça e baixa | passou |
 |  | registro de listas cortado | recomeça e baixa | passou |
 |  | registro de versão antiga, sem campos | completa e baixa | passou |
-|  | relógio esteve adiantado: a lista de endereços volta a atualizar |  | passou |
+|  | relógio esteve adiantado | a lista de endereços volta a atualizar | passou |
 |  | a mesma lista em dois grupos é baixada uma vez, no intervalo menor |  | passou |
 
 ## Portal de visitantes
@@ -722,10 +731,10 @@ Linha vazia: não foi testada aqui.
 |  | aparelho de outra rede | o horário do grupo não o atinge | passou |
 |  | notebook com reserva no DHCP, ainda desligado | já conta no grupo da reserva | passou |
 |  | aparelho com horário livre o dia todo | livre | passou |
-|  | cadastro desligado: o aparelho volta a ser desconhecido e não fica preso no bloqueio |  | passou |
-|  | notebook com cabo e Wi-Fi: bloqueio corta os dois MACs |  | passou |
-|  | funcionário na VPN, sem MAC: bloqueado pelo endereço, IPv4 e IPv6 |  | passou |
-|  | aparelho bloqueado troca de IP para tentar escapar: o bloqueio é pelo MAC |  | passou |
+|  | cadastro desligado | o aparelho volta a ser desconhecido e não fica preso no bloqueio | passou |
+|  | notebook com cabo e Wi-Fi | bloqueio corta os dois MACs | passou |
+|  | funcionário na VPN, sem MAC | bloqueado pelo endereço, IPv4 e IPv6 | passou |
+|  | aparelho bloqueado troca de IP para tentar escapar | o bloqueio é pelo MAC | passou |
 | P29 | expediente com almoço, às 11h | internet aberta | passou |
 | P29 | expediente com almoço, às 12h30 | internet fechada | passou |
 | P29 | expediente com almoço, às 14h | internet aberta | passou |
@@ -740,8 +749,8 @@ Linha vazia: não foi testada aqui.
 |  | 80% da cota usada | um aviso | passou |
 |  | cota estourada com bloqueio | corta a internet e avisa | passou |
 |  | cota estourada só com aviso | avisa e não corta | passou |
-|  | cota de quem usa cabo e Wi-Fi: os dois somam |  | passou |
-|  | cota aumentada no painel: a internet volta na hora |  | passou |
+|  | cota de quem usa cabo e Wi-Fi | os dois somam | passou |
+|  | cota aumentada no painel | a internet volta na hora | passou |
 |  | contagem gravada como lista | recomeça sem travar | passou |
 |  | contagem gravada pela metade | recomeça sem travar | passou |
 |  | contagem com texto no lugar do número | recomeça sem travar | passou |
@@ -751,12 +760,12 @@ Linha vazia: não foi testada aqui.
 |  | pausa com texto no lugar da hora | não vale | passou |
 |  | pausa de aparelho que foi apagado | ignorada | passou |
 |  | arquivo de pausas gravado como lista | ignorado | passou |
-|  | alguém troca de MAC sem parar: a memória do firewall não acaba, e o cadastrado segue contado |  | passou |
+|  | alguém troca de MAC sem parar | a memória do firewall não acaba, e o cadastrado segue contado | passou |
 | P39 | repetidor de Wi-Fi com vários aparelhos atrás | aviso de roteador na rede | passou |
 | P39 | roteador cadastrado como equipamento de rede | sem aviso | passou |
 |  | servidor com vários endereços | sem aviso | passou |
 |  | dois aparelhos com o mesmo MAC | aviso de conflito | passou |
-| P39 | aparelhos atrás de um repetidor, com o mesmo MAC: cada IP cadastrado tem o próprio nome |  | passou |
+| P39 | aparelhos atrás de um repetidor, com o mesmo MAC | cada IP cadastrado tem o próprio nome | passou |
 |  | MAC de grupo (multicast) | recusado, não é de um aparelho | passou |
 |  | MAC de difusão (ff:ff) | recusado | passou |
 |  | aparelho sem MAC nem endereço | recusado | passou |
@@ -776,7 +785,7 @@ Linha vazia: não foi testada aqui.
 |  | pedir consumo com data inválida | recusado | passou |
 |  | consumo de aparelho não cadastrado, pelo MAC | responde vazio, sem erro | passou |
 |  | consumo de aparelho que não existe | avisado | passou |
-|  | cota somada nos dois firewalls: valores estranhos do outro lado não estragam a conta |  | passou |
+|  | cota somada nos dois firewalls | valores estranhos do outro lado não estragam a conta | passou |
 
 ## Cópia e restauração
 
@@ -815,7 +824,7 @@ Linha vazia: não foi testada aqui.
 | P48 | placa que não será usada | a rede dela fica desligada, o resto volta | passou |
 | P48 | rede desligada na cópia, com placa que não existe | não pergunta à toa | passou |
 | P48 | duas redes na mesma placa nova | recusado | passou |
-|  | a mesma máquina com uma placa USB desconectada: restaura sem perguntar |  | passou |
+|  | a mesma máquina com uma placa USB desconectada | restaura sem perguntar | passou |
 | P52 | cópia diária | é aberta e conferida depois de gravada | passou |
 | P52 | cópia diária gravada pela metade | descartada com aviso, e a cópia antiga não é apagada | passou |
 | P52 | disco cheio na hora da cópia | aviso, sem parar o firewall | passou |
@@ -934,7 +943,7 @@ Linha vazia: não foi testada aqui.
 |  | sessão inventada | recusada | passou |
 |  | outro site tenta usar a sessão aberta | recusado | passou |
 | P46 | atacante de um endereço trava só a si mesmo; o administrador entra de outro |  | passou |
-| P46 | atacante troca o final do IPv6 a cada tentativa: a trava vale para a rede inteira dele |  | passou |
+| P46 | atacante troca o final do IPv6 a cada tentativa | a trava vale para a rede inteira dele | passou |
 
 ## Avisos, Nagios, DDNS, nobreak e pacotes
 
@@ -959,16 +968,16 @@ Linha vazia: não foi testada aqui.
 |  | conversa do Telegram que não existe | motivo claro | passou |
 |  | robô expulso do grupo | motivo claro | passou |
 |  | Telegram pede para esperar (429) | tenta de novo depois | passou |
-|  | resumo do dia num dia com milhares de erros: diz "1000 ou mais", não um número errado |  | passou |
+|  | resumo do dia num dia com milhares de erros | diz "1000 ou mais", não um número errado | passou |
 |  | DDNS: provedor em manutenção (página HTML) | tenta de novo | passou |
 |  | DDNS: resposta vazia | tenta de novo | passou |
 |  | DDNS: nome que não é da conta | para e avisa, insistir bloqueia a conta | passou |
 |  | DDNS: conta bloqueada por excesso | para e avisa | passou |
 |  | DDNS: resposta em maiúsculas | entendida | passou |
 |  | DDNS: provedor pede cadastro pago | para e avisa | passou |
-|  | DDNS desligado, como chega do pfSense: nenhum pedido sai, o nome do cliente não muda |  | passou |
-|  | dois nomes, um recusado: o outro é atualizado |  | passou |
-|  | todos os links fora do ar: nenhum pedido, e atualiza ao voltar |  | passou |
+|  | DDNS desligado, como chega do pfSense | nenhum pedido sai, o nome do cliente não muda | passou |
+|  | dois nomes, um recusado | o outro é atualizado | passou |
+|  | todos os links fora do ar | nenhum pedido, e atualiza ao voltar | passou |
 |  | Nagios: placa que não existe | desconhecido, não verde | passou |
 |  | Nagios: verificação sem dizer a placa | desconhecido | passou |
 |  | Nagios: verificação com nome de comando de sistema | desconhecido, nada é executado | passou |
@@ -1019,7 +1028,7 @@ Linha vazia: não foi testada aqui.
 |  | exceção do próprio domínio bloqueado | abre inteiro | passou |
 |  | exceção no formato RPZ | abre | passou |
 |  | exceção para site com busca segura | busca segura continua valendo | passou |
-|  | 300 combinações sorteadas de listas, exceções e grupos: o programa de DNS e o registro sempre concordam |  | passou |
+|  | 300 combinações sorteadas de listas, exceções e grupos | o programa de DNS e o registro sempre concordam | passou |
 | P32 | lista com linhas que não são sites | puladas e contadas | passou |
 | P32 | lista perfeita | nenhuma linha contada | passou |
 | P32 | linha de 100 mil letras | pulada e contada, as outras valem | passou |
@@ -1048,7 +1057,7 @@ Linha vazia: não foi testada aqui.
 | P42 | o firewall também escolhe o grupo pelo MAC, antes de olhar o IP |  | passou |
 | P42 | aparelho dormindo mantém o grupo; outro que responde no mesmo IP toma o lugar |  | passou |
 | P42 | aparelho com reserva no DHCP do ARGOS já entra no grupo antes de aparecer na rede |  | passou |
-| P42 | mesmo MAC em dois grupos, um em maiúsculas: recusado com o nome dos dois |  | passou |
+| P42 | mesmo MAC em dois grupos, um em maiúsculas | recusado com o nome dos dois | passou |
 | P20 | limpar um site da memória do DNS | limpo, com os subdomínios | passou |
 | P20 | limpar com texto que não é site | recusado, nada é executado | passou |
 | P20 | limpar com opção de programa no lugar do site | recusado | passou |
@@ -1057,4 +1066,100 @@ Linha vazia: não foi testada aqui.
 | P02 | DNS lento uma vez | não é reiniciado | passou |
 | P02 | DNS continua travado depois de reiniciar | tenta de novo, sem reiniciar a cada pergunta | passou |
 | P02 | DNS normal | ninguém mexe | passou |
+| P11 | DNS inundado por um computador, mas trabalhando | não é reiniciado | passou |
 | P21 | curinga próprio com um nome que continua com o endereço da internet |  | passou |
+| P02 | serviço reiniciado muitas vezes seguidas | o systemd não desiste de nenhum | passou |
+| P11 | um aparelho passa do limite de consultas | um aviso por dia com o endereço, sem repetir a cada segundo | passou |
+
+## Em VM: lab/test_situations.sh
+
+| Nº | Verificação | Resultado |
+| --- | --- | --- |
+| P16 | own record beats a block list | passou |
+| P17 | no address of its own in IPv6: empty, never the public one | passou |
+| P21 | own wildcard | passou |
+| P21 | the exception to it answers from outside | passou |
+| P23 | name with an underscore, allowed | passou |
+|  | an exception of a list opens the name | passou |
+|  | and all under it | passou |
+|  | but not its parent | passou |
+| P18 | internal domain | passou |
+| P32 | lines that are no site are counted | passou |
+| P17 | 1000 questions of type A, four computers: never the public answer ({"sent": 1000, "lost": 0, "max_ms": 7, "p50_ms": 1.0, "answers": {"NOERROR 192.168.50.7": 1000}}) | passou |
+| P17 | 1000 questions of type AAAA, four computers: never the public answer ({"sent": 1000, "lost": 0, "max_ms": 13, "p50_ms": 1.0, "answers": {"NOERROR": 1000}}) | passou |
+| P17 | 1000 questions of type HTTPS, four computers: never the public answer ({"sent": 1000, "lost": 0, "max_ms": 13, "p50_ms": 0.9, "answers": {"NOERROR": 1000}}) | passou |
+| P19 | 10 thousand answers, all right ({"sent": 10000, "lost": 0, "max_ms": 834, "p50_ms": 2.3, "answers": {"NOERROR 203.0.113.80": 10000}}) | passou |
+| P20 | the old answer goes with the button, without a restart | passou |
+| P20 | only root and unbound reach the control socket | passou |
+| P42 | the group follows the MAC | passou |
+| P42 | the computer changed its address, and is still in the group | passou |
+| P42 | the firewall chooses by MAC too | passou |
+| P25 | a question to 8.8.8.8 is answered by ARGOS | passou |
+| P25 | over TCP too | passou |
+| P29 | the second period of the day filters now | passou |
+| P29 | outside both, it does not | passou |
+| P04 | a site allowed opens | passou |
+| P04 | in 1816 ms | passou |
+| P04 | no question failed meanwhile ({"sent": 2500, "lost": 0, "max_ms": 2004, "p50_ms": 0.6, "answers": {"NOERROR 192.168.50.7": 2500}}) | passou |
+| P05 | 50 records, one after the other: the last answers, same process | passou |
+| P05 | no question failed meanwhile ({"sent": 3000, "lost": 0, "max_ms": 2005, "p50_ms": 0.6, "answers": {"NOERROR 192.168.50.7": 3000}}) | passou |
+| P06 | outside names answer during the download ({"sent": 900, "lost": 0, "max_ms": 1862, "p50_ms": 657.0, "answers": {"NOERROR 203.0.113.80": 900}}) | passou |
+| P06 | the list was still coming | passou |
+| P06 | the list ends up loaded | passou |
+| P11 | one computer asking 5000 times a second does not stop the others ({"sent": 800, "lost": 0, "max_ms": 72, "p50_ms": 2.4, "answers": {"NOERROR 203.0.113.80": 800}}) | passou |
+| P41 | 300 thousand questions from one computer: only its share is answered ({"sent": 299768, "lost": 232233, "max_ms": 4801, "p50_ms": 2077.9, "answers": {"NOERROR 203.0.113.80": 67535}}) | passou |
+| P41 | the administrator is told who it is, once | passou |
+|  | limit of 1000: 400 questions in 2 seconds, as when a computer starts: nothing is lost ({"sent": 400, "lost": 0, "max_ms": 8, "p50_ms": 1.3, "answers": {"NOERROR 203.0.113.80": 400}}) | passou |
+|  | limit of 1000: a router asking for a whole office, 300 a second: nothing is lost ({"sent": 6000, "lost": 0, "max_ms": 13, "p50_ms": 1.4, "answers": {"NOERROR 203.0.113.80": 6000}}) | passou |
+|  | limit of 1000: 900 a second, all the time, from one address: nothing is lost ({"sent": 18000, "lost": 0, "max_ms": 26, "p50_ms": 1.5, "answers": {"NOERROR 203.0.113.80": 18000}}) | passou |
+|  | limit of 1000: and nobody is told about those three | passou |
+|  | limit of 1000: a server with 1500 a second: the excess waits or is lost ({"sent": 22498, "lost": 227, "max_ms": 4027, "p50_ms": 2.8, "answers": {"NOERROR 203.0.113.80": 22271}}) | passou |
+|  | limit of 1000: the same server, in the exceptions: nothing is lost ({"sent": 22500, "lost": 0, "max_ms": 56, "p50_ms": 3.4, "answers": {"NOERROR 203.0.113.80": 22500}}) | passou |
+| P11 | the DNS was not restarted for being busy | passou |
+| P13 | memory steady under the same load (225 MB, then 225 MB) | passou |
+| P12 | the same questions before the disk is busy ({"sent": 1500, "lost": 0, "max_ms": 4, "p50_ms": 1.3, "answers": {"NOERROR 203.0.113.80": 1500}}) | passou |
+| P12 | busy disk, the own names answer ({"sent": 2000, "lost": 0, "max_ms": 6, "p50_ms": 0.9, "answers": {"NOERROR 192.168.50.7": 2000}}) | passou |
+| P12 | busy disk, the names answer ({"sent": 2000, "lost": 0, "max_ms": 14, "p50_ms": 2.1, "answers": {"NOERROR 203.0.113.80": 2000}}) | passou |
+| P01 | servidor.lan without internet ({"sent": 150, "lost": 0, "max_ms": 3, "p50_ms": 0.7, "answers": {"NOERROR 192.168.50.7": 150}}) | passou |
+| P01 | www.meu.example without internet ({"sent": 150, "lost": 0, "max_ms": 5, "p50_ms": 0.7, "answers": {"NOERROR 192.168.50.7": 150}}) | passou |
+| P01 | pc{n}.rede.interna without internet ({"sent": 150, "lost": 0, "max_ms": 4, "p50_ms": 1.5, "answers": {"NOERROR 10.9.9.9": 150}}) | passou |
+| P01 | and the internet is back by itself | passou |
+| P02 | killed, back in 4 s | passou |
+| P02 | hung, back in 27 s | passou |
+| P02 | and the log says it | passou |
+| P09 | short of memory, the DNS goes last | passou |
+| P37 | computers that ask in strange ways get addresses ({'sem dizer nada': '192.168.50.134', 'nome com acento e sinais': '192.168.50.135', 'nome gigante': '192.168.50.136', 'pede IP de outra rede': '192.168.50.137', 'nome repetido 1': '192.168.50.138', 'nome repetido 2': '192.168.50.139', 'nome vazio': '192.168.50.140', 'identificador estranho': '192.168.50.141'}) | passou |
+| P10 | 500 leases in 15 s | passou |
+| P10 | the names answer meanwhile ({"sent": 1200, "lost": 0, "max_ms": 7, "p50_ms": 1.6, "answers": {"NOERROR 203.0.113.80": 1200}}) | passou |
+| P10 | the DNS did not restart | passou |
+| P34 | another range added: the address stays | passou |
+| P38 | the second network has its own range | passou |
+| P34 | the range removed: the address stays | passou |
+| P33 | a reservation wins at the next renewal | passou |
+| P36 | the card came up 60 s after the service | passou |
+|  | AppArmor stopped nothing | passou |
+
+## Em VM: lab/test_uninstall.sh
+
+| Nº | Verificação | Resultado |
+| --- | --- | --- |
+| P64 | the file is not ARGOS: stops and says why | passou |
+| P64 | the file is not ARGOS: network, DNS and firewall as they were | passou |
+| P64 | answers refused: stops and says why | passou |
+| P64 | answers refused: network, DNS and firewall as they were | passou |
+| P64 | the panel does not open: stops and says why | passou |
+| P64 | the panel does not open: network, DNS and firewall as they were | passou |
+| P64 | another program has port 53: stops and says why | passou |
+| P64 | another program has port 53: network, DNS and firewall as they were | passou |
+| P64 | installation interrupted half way: as it was | passou |
+| P64 | the terminal was closed half way: as it was | passou |
+|  | after five failures, it installs | passou |
+|  | and the panel answers | passou |
+| P63 | it is removed | passou |
+| P63 | no package of the owner left, only the clock was traded | passou |
+| P63 | the names go back to the resolver of before, at once | passou |
+| P63 | something still sets the clock | passou |
+| P63 | after a restart, network, DNS and firewall as before ARGOS | passou |
+| P63 | installed again over the configuration that was kept | passou |
+| P63 | with the same site and user | passou |
+| P63 | and a minute later it was never restarted | passou |
