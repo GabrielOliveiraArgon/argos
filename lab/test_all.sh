@@ -1,7 +1,7 @@
 #!/bin/bash
 # The whole system: installs the pair as a person would and uses it through the panel's API and from a computer behind it.
 #   ARGOS_LAB_DIR=... ARGOS_LAB_LIMIT=3600 lab/lab.py turn int lab/test_all.sh int      PYTHON: interpreter with pycdlib. KEEP=1 leaves it up.
-# PART: 1 (default) installs, uses and cuts cables; 2 is attack, bad luck and load; small measures one firewall with FW_MEM MB; import brings an invented pfSense backup to a single firewall, pair to two, ui opens the panel, crowd slows both links, solo starts with one firewall.
+# PART: 1 (default) installs, uses and cuts cables; 2 is attack, bad luck and load; small measures one firewall with FW_MEM MB; mixed starts with the pair in version OLD and updates one at a time; import brings an invented pfSense backup to a single firewall, pair to two, ui opens the panel, crowd slows both links, solo starts with one firewall.
 set -u
 L=${1:?lab name}; ROOT=$(cd "$(dirname "$0")/.." && pwd); T=$(mktemp -d); FAILS=0; PART=${PART:-1}
 [ "$PART" = 2 ] && export ARGOS_LAB_MEM=${ARGOS_LAB_MEM:-1024}
@@ -27,6 +27,11 @@ else lab up "$L" fw1 fw2 client isp || exit 2; fi
 mkdir "$T/push"
 tar -czf "$T/push/argos.tar.gz" -C "$ROOT" --exclude .git --exclude __pycache__ --exclude .pytest_cache --transform 's,^\.,argos-main,' .
 cp "$ROOT/install.sh" "$T/push/"
+if [ "$PART" = mixed ]; then                         # the pair starts in the published version; the tree is the next one
+    mv "$T/push/argos.tar.gz" "$T/push/new.tar.gz"; mkdir "$T/new"; tar -xzf "$T/push/new.tar.gz" -C "$T/new"
+    sed -i 's/^__version__ = .*/__version__ = "9.9.9"/' "$T"/new/argos-main/argos/__init__.py; tar -czf "$T/push/new.tar.gz" -C "$T/new" argos-main
+    git -C "$ROOT" archive --prefix=argos-main/ -o "$T/push/argos.tar.gz" "${OLD:-v0.2.1}" || exit 2
+fi
 sed -n '/^cat >"\$TMP\/push\/drive.py"/,/^PY$/p' "$ROOT/lab/test_install.sh" | sed '1d;$d' >"$T/push/drive.py"
 cat >"$T/push/answers.json" <<'J'
 {"site_name": "Cartorio de Teste", "state": "SP", "class": 3,
@@ -127,6 +132,21 @@ fi
 if [ "$PART" = pair ]; then
     phase role 1 master; phase import_pair; phase state
     lab kill "$L" fw1; phase role 2 master; phase broken "importado, firewall 1 desligado"
+    echo "== $FAILS falha(s)"; [ "$FAILS" = 0 ]; exit
+fi
+if [ "$PART" = mixed ]; then
+    phase role 1 master; phase role 2 backup
+    to() { # firewall, tarball, words: one firewall changes version while the office works
+        echo "== $3 ($(date +%T))"; fw $1 "rm -f /root/up.rc; systemd-run -q sh -c 'umask 077; bash /root/push/install.sh --source /root/push/$2 >/root/up.log 2>&1; echo \$? >/root/up.rc'"
+        phase one_gateway "$3" 75
+        fw $1 'cat /root/up.rc; grep -h ^__version__ /opt/argos/current/argos/__init__.py; tail -2 /root/up.log' | tee "$T/up"; [ "$(head -1 "$T/up")" = 0 ]; ok $? "$3: a troca terminou"; }
+    reboots() { echo "== $1"; lab kill "$L" fw1; phase role 2 master; lab up "$L" fw1 >/dev/null 2>&1; phase one_gateway "$1" 75; phase role 1 master; phase role 2 backup; }
+    to 2 new.tar.gz "só o reserva na versão nova"; reboots "o principal, na antiga, cai e volta"
+    to 2 argos.tar.gz "o reserva volta para a antiga"
+    to 1 new.tar.gz "só o principal na versão nova"; reboots "o principal, na nova, cai e volta"
+    to 2 new.tar.gz "os dois na versão nova"
+    to 1 argos.tar.gz "o principal volta para a antiga"
+    phase role 1 master; phase role 2 backup
     echo "== $FAILS falha(s)"; [ "$FAILS" = 0 ]; exit
 fi
 if [ "$PART" = crowd ]; then                         # both providers crowded: slow and losing, but answering

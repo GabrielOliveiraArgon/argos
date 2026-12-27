@@ -236,7 +236,8 @@ def test_outbound_nat():
 
 def test_ha_accepts_only_the_peer():
     text = "\n".join(chains(ha=HA)["input"])
-    assert 'iifname "lan0" ip saddr { 192.168.50.3/32 } ip ttl 255 meta l4proto 112 accept' in text
+    # The other node may already be on an address this one does not know: it goes by what the announcement carries.
+    assert 'iifname { "lan0", "sync0" } ip ttl 255 meta l4proto 112 @th,64,32 0xa9fe6101 accept' in text
     assert not [x for x in text.splitlines() if "wan0" in x and "112" in x]
     assert 'iifname "sync0" ip saddr 172.31.0.2 udp dport 3780 accept' in text
     assert 'iifname "sync0" ip saddr 172.31.0.1 udp dport 3780 accept' in "\n".join(chains(ha=HA, node="b")["input"])

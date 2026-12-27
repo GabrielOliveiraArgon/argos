@@ -342,6 +342,22 @@ def phase_role(n, want):
     check(f"firewall {n} fica {want}", until(120, lambda: fw(int(n), "cat /run/argos/ha.state").strip().lower() == want), fw(int(n), "cat /run/argos/ha.state"))
 
 
+def phase_one_gateway(what, seconds):
+    """Who answers for the gateway, all the time, and does the internet open?"""
+    rows, end = [], time.time() + float(seconds)
+    while time.time() < end:
+        out = subprocess.run(["arping", "-I", "lan0", "-c", "2", "-w", "2", "192.168.50.1"], capture_output=True, text=True).stdout
+        macs = sorted(set(re.findall(r"\[([0-9A-Fa-f:]{17})\]", out)))
+        roles = [fw(n, "cat /run/argos/ha.state").strip() for n in (1, 2)]
+        rows.append((len(macs), roles.count("MASTER"), opens(WEB)))
+        if len(macs) > 1 or roles.count("MASTER") > 1:
+            print("     dois ao mesmo tempo:", time.strftime("%T"), macs, roles)
+    # Two in a row: a single look may fall in the middle of a normal change of command.
+    twice = [a for a, b in zip(rows, rows[1:]) if min(a[0], b[0]) > 1 or min(a[1], b[1]) > 1]
+    print(f"MEASURED {what}: {len(rows)} medidas, dois no comando em {sum(max(r[:2]) > 1 for r in rows)}, sem internet em {sum(not r[2] for r in rows)}")
+    check(f"{what}: um só firewall no comando", len(rows) > 10 and not twice, rows)
+
+
 def phase_link(want):
     check(f"sai pelo link {want}", until(40, lambda: (opens(OTHER) or opens(WEB)).startswith(want)), (opens(OTHER), opens(WEB)))
 

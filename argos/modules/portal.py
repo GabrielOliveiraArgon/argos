@@ -74,7 +74,7 @@ def ruleset(cfg: Config) -> str:
         "cross": [f"iifname != {_names(near)} accept", "ct direction reply accept",
                   *([f"oifname {_names(wan)} ether saddr @{s} accept" for s in ("free", "guests")] if wan else []), *reject],
         "arrive": [f"iifname != {_names(near)} accept",
-                   "meta l4proto 112 accept",           # the other node; the firewall checks who sends it
+                   "meta l4proto 112 accept",           # the other node; the firewall checks what it is
                    "ct direction reply accept", "meta l4proto { icmp, ipv6-icmp } accept", "udp dport 67 accept",
                    f"meta l4proto {{ tcp, udp }} th dport {_set(dns)} accept",
                    f"tcp dport {PORT} ct state new add @knocks {{ ether saddr limit rate over 10/second burst 60 packets }} drop",

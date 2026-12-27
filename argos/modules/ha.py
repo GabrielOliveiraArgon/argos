@@ -24,6 +24,7 @@ STATE = RUN / "ha.state"            # written by NOTIFY: MASTER, BACKUP or FAULT
 NET = Path("/sys/class/net")
 YIELD = RUN / "ha.yield"            # 1: keepalived gives the addresses up; watched by keepalived
 BOTH = "Os dois firewalls estão no comando ao mesmo tempo. Confira o switch e os cabos da rede local."
+ADVERTISED = "169.254.97.1"         # the only address in the announcements, see _keepalived; the firewall knows them by it
 PREEMPT_DELAY = 30                  # a returning node first copies connections and configuration
 
 # Runs without the daemon, so a takeover never depends on it.
@@ -75,7 +76,7 @@ def _keepalived(cfg: Config, node: str) -> str:
         f"    preempt_delay {PREEMPT_DELAY}" if ha.preempt else "    nopreempt",
         # keepalived requires an address here and drops adverts whose list differs from its own.
         # A constant one on loopback, with the real ones "excluded", keeps nodes one revision apart in agreement.
-        "    virtual_ipaddress {", "        169.254.97.1/32 dev lo", "    }",
+        "    virtual_ipaddress {", f"        {ADVERTISED}/32 dev lo", "    }",
     ]
     if vips:
         out += ["    virtual_ipaddress_excluded {", *vips, "    }"]
