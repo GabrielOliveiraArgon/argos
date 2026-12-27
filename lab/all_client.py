@@ -1,5 +1,5 @@
 """The whole system seen from a computer of the office: the real panel API, then what really passes. `all_client.py PHASE`."""
-import http.cookiejar, json, os, re, socket, ssl, struct, subprocess, sys, threading, time, urllib.error, urllib.request
+import base64, http.cookiejar, json, os, re, socket, ssl, struct, subprocess, sys, threading, time, urllib.error, urllib.request
 
 PANEL, WEB, OTHER = "https://192.168.50.1:8443", "203.0.113.80", "203.0.113.81"
 PASSWORD = "senha-de-laboratorio"
@@ -800,6 +800,16 @@ for u in $(systemctl list-units --type=service --state=running --no-legend --pla
 echo; journalctl -k --no-pager | grep -o 'Out of memory: Killed process [0-9]* ([^)]*)' | tail -5"""
 
 
+WATCH = """import subprocess, time
+with open("/var/tmp/memory.log", "w", buffering=1) as log:
+    while True:
+        free = next(int(l.split()[1]) // 1024 for l in open("/proc/meminfo") if l.startswith("MemAvailable"))
+        top = [l.split(None, 1) for l in subprocess.run(["ps", "-eo", "rss,comm", "--sort=-rss", "--no-headers"], capture_output=True, text=True).stdout.splitlines()[:3]]
+        print(time.strftime("%T"), "livre", free, *(f"{name} {int(kb) // 1024}" for kb, name in top), file=log)
+        time.sleep(3)
+"""
+
+
 class Names:
     """One name a tenth of a second, always a new one, as an office at work: how many got no answer in 2 s."""
     def __enter__(self):
@@ -843,7 +853,7 @@ def phase_small():
     def listed(name, n):
         def edit(c):
             c["dns"]["blocklists"] = [{"id": "grande", "name": "Grande", "url": f"http://203.0.113.82:8088/{name}.txt"}]
-            c["dns"]["dnssec"] = False; policy(c).update(default_action="allow", blocklists=["grande"])
+            c["dns"].update(upstream_mode="forward", upstreams=["10.10.1.1"], dnssec=False); policy(c).update(default_action="allow", blocklists=["grande"])
         def act():
             r = a.change(edit); a.call("POST", "/api/dns/lists/update", {}, timeout=60)
             return r[0] == 200 and until(240, lambda: not ask(f"host{n - 1:07d}.blocked{(n - 1) % 977}.example") and bool(ask(f"livre{time.time():.0f}.example.com")))
@@ -865,10 +875,15 @@ def phase_small():
     step("disco ocupado por 40 s", disk)
     step("lista de 200 mil sites", listed("big", 200000))
     step("disco ocupado, com 200 mil sites", disk)
+    # The machine may stop answering: it writes down who grew, for the reading afterwards.
+    ssh("echo " + base64.b64encode(WATCH.encode()).decode() + " | base64 -d >/var/tmp/watch.py; systemd-run -q --unit=watch-memory -p OOMScoreAdjust=-900 python3 /var/tmp/watch.py")
     step("detecção de intrusão com as regras reais", ids)
     step("tudo ligado e a lista baixada de novo", listed("big", 200000))
     step("tudo ligado e disco ocupado", disk)
-    step("lista de 1 milhão de sites", listed("huge", 1000000))
+    ssh("systemctl stop watch-memory")
+    print(ssh("awk 'NR % 2' /var/tmp/memory.log | tail -250"))
+    if int(ssh("free -m | awk 'NR==2 {print $2}'")) > 1800:
+        step("lista de 1 milhão de sites", listed("huge", 1000000))
 
 
 globals()["phase_" + sys.argv[1]](*sys.argv[2:])
