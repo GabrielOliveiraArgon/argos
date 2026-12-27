@@ -469,7 +469,7 @@ if lab ssh "$N" fw1 "ip route replace default via 10.0.2.2 dev mgmt0; timeout 5 
   }
   echo "{$IFACES}" | put; apply; check "public DoT"
   echo "{$IFACES,\"packages\":[\"doh\"],\"dns\":{\"upstream_mode\":\"forward_https\"}}" | put; apply; sleep 3; check "public DoH"
-  is "DoH: the questions leave through port 443 only" "$(lab ssh "$N" fw1 "timeout 6 tcpdump -nni mgmt0 -c1 '(port 53 or port 853) and (host 1.1.1.1 or host 9.9.9.9)' >/tmp/leak 2>/dev/null & sleep 1; dig +time=4 @192.168.50.2 debian.org | grep -o 'status: [A-Z]*'; wait; wc -l </tmp/leak; systemctl is-active argos-doh" | tr '\n' ' ')" "status: NOERROR 0 active "
+  is "DoH: the questions leave through port 443 only" "$(lab ssh "$N" fw1 "timeout 6 tcpdump -nni mgmt0 -c1 '(port 53 or port 853) and (host 1.1.1.1 or host 9.9.9.9)' >/tmp/leak 2>/dev/null & sleep 1; dig +time=4 @192.168.50.2 debian.org | grep -o 'status: [A-Z]*'; wait; grep -c . /tmp/leak; systemctl is-active argos-doh" | tr '\n' ' ')" "status: NOERROR 0 active "
   lab ssh "$N" fw1 "cat /tmp/leak; ss -tunp | grep -E ':(53|853) '; journalctl -u argos-doh -o cat --no-pager | tail -8; systemctl show -p MemoryCurrent argos-doh"
   echo "{$IFACES,\"dns\":{\"upstream_mode\":\"recursive\",\"dnssec\":false}}" | put; apply
   is "recursion without DNSSEC" "$(lab ssh "$N" client "dig +time=15 -b $D @192.168.50.2 cloudflare.com" | grep -o 'status: [A-Z]*')" "status: NOERROR"
