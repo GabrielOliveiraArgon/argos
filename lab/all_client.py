@@ -680,7 +680,7 @@ def phase_cut(kind):
         a.call("POST", "/api/config/confirm", {})
 
 
-def phase_sane(what, exact="1"):
+def phase_sane(what, exact="1", pair="1"):
     """After the accident nobody typed anything: whole configuration, old or new, the internet and the names work."""
     t = time.time(); got = until(200, settled)
     if not check(f"{what}: o painel volta e não há nada pela metade", got):
@@ -700,6 +700,8 @@ def phase_sane(what, exact="1"):
     panels = [f"https://192.168.50.{k}:8443" for k in (2, 3)]
     check(f"{what}: o painel responde nos dois firewalls", until(60, lambda: all(Api(p).call("GET", "/api/session")[0] == 200 for p in panels)),
           [Api(p).call("GET", "/api/session")[0] for p in panels])
+    if pair != "1":                                  # different versions: the pair holds the copies on purpose
+        return
     peer = lambda: got[0].call("GET", "/api/status")[1].get("peer") or {}
     check(f"{what}: os dois se conversam e ficam com a mesma configuração", until(120, lambda: peer().get("in_sync")), peer())
 
