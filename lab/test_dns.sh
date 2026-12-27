@@ -126,7 +126,11 @@ printf '[Journal]\nStorage=volatile\nRuntimeMaxUse=16M\nRateLimitIntervalSec=0\n
 # The cloud image runs systemd-resolved, which holds port 53 on loopback; the installer turns that off too.
 mkdir -p /etc/systemd/resolved.conf.d; printf '[Resolve]\nDNSStubListener=no\n' > /etc/systemd/resolved.conf.d/argos.conf; systemctl restart systemd-resolved
 # Debian confines unbound with AppArmor to /etc/unbound; the installer ships this same file.
-printf '/etc/argos/rendered/unbound.conf r,\n/etc/argos/tls.* r,\n/var/lib/argos/lists/ r,\n/var/lib/argos/lists/* r,\n' > /etc/apparmor.d/local/usr.sbin.unbound
+printf '/etc/argos/rendered/unbound.conf r,\n/etc/argos/tls.* r,\n/var/lib/argos/lists/ r,\n/var/lib/argos/lists/* r,\n#include <abstractions/python>\n/usr/lib/python3/dist-packages/** mr,\n' > /etc/apparmor.d/local/usr.sbin.unbound
+dpkg -s python3-re2 python3-unbound >/dev/null 2>&1 || {
+    ip route replace default via 10.0.2.2 dev mgmt0; cp -L /etc/resolv.conf /root/resolv.lab; rm -f /etc/resolv.conf; echo nameserver 10.0.2.3 > /etc/resolv.conf
+    apt-get update -q; DEBIAN_FRONTEND=noninteractive apt-get install -yq --no-install-recommends python3-re2 python3-unbound
+    ip route del default via 10.0.2.2 dev mgmt0; rm -f /etc/resolv.conf; cp /root/resolv.lab /etc/resolv.conf; }
 apparmor_parser -r /etc/apparmor.d/usr.sbin.unbound
 systemctl daemon-reload; systemctl stop argos-unbound argos-dnsmasq drv 2>/dev/null; systemctl reset-failed; rm -rf /var/lib/argos/lists
 for i in $(seq 20); do curl -sf http://10.10.1.1/ca.crt -o /usr/local/share/ca-certificates/lab.crt && break; sleep 1; done
@@ -185,7 +189,7 @@ EOF
 put() { lab ssh "$N" fw1 "cat > /tmp/cfg.json"; }
 daemon() { lab ssh "$N" fw1 "systemctl stop drv 2>/dev/null; rm -f /tmp/rows /tmp/status; systemd-run -q --collect --unit=drv python3 /opt/argos/driver.py daemon"; }
 apply() { lab ssh "$N" fw1 "python3 /opt/argos/driver.py apply" 2>&1; }
-wait_for() { lab ssh "$N" fw1 "for i in \$(seq 100); do python3 -c 'import json;s=json.load(open(\"/tmp/status\"));raise SystemExit(not($1))' 2>/dev/null && exit 0; sleep 0.5; done; journalctl -u drv -n 20 --no-pager; exit 1"; }
+wait_for() { lab ssh "$N" fw1 "for i in \$(seq 200); do python3 -c 'import json;s=json.load(open(\"/tmp/status\"));raise SystemExit(not($1))' 2>/dev/null && exit 0; sleep 0.5; done; journalctl -u drv -n 20 --no-pager; exit 1"; }
 ANSWER='awk -f /root/answer.awk'                     # status and the last field of each answer
 ask() { lab ssh "$N" client "dig +time=4 +tries=2 +noall +comments +answer -b $1 @${4:-192.168.50.2} $2 ${3:-A} | $ANSWER"; }
 # stdin: what | source | name | type | wanted answer. All asked at once, over one ssh connection.
@@ -256,6 +260,30 @@ is "log: service" "$(row www.tiktok.com $D)" "blocked/service:tiktok/default/A"
 is "log: allowed" "$(row ok.blocked.test $D)" "allowed/allowed/default/A"
 is "log: other group" "$(row casino.example.org 192.168.50.5)" "blocked/list:bad/balcao/A"
 is "log: safe search" "$(row forcesafesearch.google.com 192.168.50.5)" "*/safe_search/balcao/A"
+
+echo "--- blocking by expression, a list that lets through"
+on isp <<<'printf "cdn.ads.example.com\n" > /srv/www/ok.txt' >/dev/null
+base | sed 's/"blocklists":\[{"id":"ads"/"blocklists":[{"id":"ok","name":"Ok","url":"http:\/\/10.10.1.1\/ok.txt","allows":true},{"id":"ads"/; s/"blocklists":\["ads"/"blocklists":["ok","ads"/; s/"blocked_domains":\["blocked.test"\]/"blocked_patterns":["cassino","(^|[.-])bets?[0-9]*[.-]"],&/; s/"ok.blocked.test"/&,"cassino.gov.br"/' | put
+apply; daemon; wait_for 's["dns"]["domains_blocked"]==3 and not s["dns"]["updating"] and not s["dns"]["warnings"]' && ok "expressions loaded" || bad "expressions loaded"
+asks <<X
+an exempt computer asks first | 192.168.50.9 | www.cassino1.example.net | A | NOERROR 203.0.113.80
+the same name, now in the cache if it were stored, is blocked for the others | $D | www.cassino1.example.net | A | NXDOMAIN
+and again | $D | www.cassino1.example.net | A | NXDOMAIN
+for AAAA too | $D | www.cassino1.example.net | AAAA | NXDOMAIN
+another group is not under the expression | 192.168.50.5 | www.cassino1.example.net | A | NOERROR 203.0.113.80
+in capitals | $D | WWW.CASSINO2.example.net | A | NXDOMAIN
+a short word between dots | $D | bet365.example.net | A | NXDOMAIN
+but not inside another word | $D | alphabet.example.net | A | NOERROR 203.0.113.80
+an allowed site stays open | $D | www.cassino.gov.br | A | NOERROR 203.0.113.80
+the list lets through a part of a blocked site | $D | cdn.ads.example.com | A | NOERROR 203.0.113.80
+the rest of it stays blocked | $D | ads.example.com | A | NXDOMAIN
+other names go on | $D | www.example.net | A | NOERROR 203.0.113.80
+X
+lab ssh "$N" fw1 "cat /tmp/status; cat /var/lib/argos/lists/ok.txt; cut -c1-300 /var/lib/argos/lists/patterns.json; journalctl --namespace='*' -u argos-unbound -o cat -n 40 | grep -iE 'patterns|python|error'; journalctl -k --no-pager | grep DENIED | tail -3"
+sleep 1; ROWS=$(lab ssh "$N" fw1 cat /tmp/rows)
+is "log: blocked by expression" "$(row www.cassino1.example.net $D) $(row www.cassino1.example.net 192.168.50.9)" "blocked/pattern/default/A* allowed//ti/A"
+echo "MEASURED unbound with expressions: $(lab ssh "$N" fw1 'grep VmRSS /proc/$(pgrep -x unbound)/status; dig @127.0.0.1 a1.example.net >/dev/null; dig @127.0.0.1 a2.example.net | grep time:')"
+is "AppArmor refused nothing" "$(lab ssh "$N" fw1 "journalctl -k --no-pager | grep DENIED | grep -v net_admin | grep -c unbound")" "0"
 
 echo "--- encrypted upstream"
 is "no plain DNS left the firewall" "$(lab ssh "$N" isp "(timeout 4 tcpdump -ni wan0 -c1 src 10.10.1.2 and dst port 53 2>/dev/null) & sleep 1; wait" & sleep 1.5; ask $D "n$RANDOM.example.net" >/dev/null; wait)" ""
@@ -367,6 +395,22 @@ own record | 192.168.50.5 | servidor.lan | A | NOERROR 192.168.50.7
 danger name in the default group | $D | golpe.gov.br | A | NXDOMAIN
 the default group stays open | $D | www.example.com | A | NOERROR 203.0.113.80
 EOF
+# One thousand questions in one go: the burst (5 s of the limit) is answered, the rest is dropped.
+flood() { lab ssh "$N" client "python3 -c '
+import socket, struct, time
+s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM); s.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 4000000); s.bind((\"$1\", 0))
+for n in range(1000):
+    s.sendto(struct.pack(\">6H\", n, 256, 1, 0, 0, 0) + b\"\\x08servidor\\x03lan\\0\" + struct.pack(\">2H\", 1, 1), (\"192.168.50.2\", 53)); time.sleep(0.0005)
+s.settimeout(2); got = 0
+try:
+    while s.recv(512): got += 1
+except TimeoutError: print(\"few\" if 100 < got < 800 else \"got %d\" % got)
+'"; }
+is "a flood of questions is cut" "$(flood $D)" "few"
+is "and another computer is still answered" "$(ask 192.168.50.9 www.example.net)" "NOERROR 203.0.113.80"
+is "a restricted computer too" "$(flood 192.168.50.5)" "few"
+is "the limit is counted" "$(lab ssh "$N" fw1 "nft list counter inet argos r_dns_limit" | grep -o 'packets [1-9]')" "packets ?"
+sleep 6
 SETS='nft list set inet argos ok4_balcao | grep -oE "[0-9]+(\.[0-9]+){3}" | sort | tr "\n" " "'
 is "only addresses of allowed names enter the set" "$(lab ssh "$N" fw1 "$SETS")" "192.168.50.7 203.0.113.80 203.0.113.99 "
 is "restricted group: the address of an allowed name opens" "$(reach 192.168.50.5 203.0.113.80)" "open"

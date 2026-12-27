@@ -33,7 +33,7 @@ from pathlib import Path
 from typing import Any, Callable, Dict, Iterator, List, Optional, Set, Tuple
 from zoneinfo import ZoneInfo
 
-from .. import lists
+from .. import lists, unbound_filter
 from ..contracts import ETC, RENDERED, VAR, Context, File
 from ..model import Config, Dns, DnsRecord, LockedPolicy, Schedule, ip, locked_policies, norm_domain
 
@@ -44,6 +44,7 @@ CONTROL = "/run/unbound.ctl"                         # the path Debian's AppArmo
 FILTERS = lists.DIR / "filters.conf"
 INDEX = lists.DIR / "index"
 MARKER = "argos-check.invalid"
+SCRIPT, PATTERNS = lists.DIR / "patterns.py", lists.DIR / "patterns.json"      # see unbound_filter
 # Names unbound answers by itself unless told otherwise.
 BUILTIN = {"10.in-addr.arpa", "168.192.in-addr.arpa", "254.169.in-addr.arpa", "d.f.ip6.arpa", "home.arpa", "test",
            *(f"{n}.172.in-addr.arpa" for n in range(16, 32))}
@@ -57,6 +58,7 @@ PAUSE = VAR / "shared" / "dns_pause.json"            # the same
 MAX_PAUSE_S = 86400
 MAC = re.compile(r"([0-9a-f]{2}:){5}[0-9a-f]{2}\Z")
 SEEN_S = 5                                           # how often the addresses of those computers are looked up
+DAY_S = 86400
 ASK_S, DEAF = 5, 3                                   # seconds between looks at unbound; looks without an answer before a restart
 QUERY = re.compile(r"query\[(\S+)\] (\S+) from (\S+)\s*$")
 REPLY = re.compile(r"reply: (\S+) (\S+) (\S+) IN (\S+) ([\d.]+) ([01]) (\d+)\s*$")
@@ -152,7 +154,8 @@ class Policy:
         self.id = p.id
         self.nets = [ipaddress.ip_network(c) for c in p.clients if not MAC.match(c)] if p.enabled else []
         self.macs = {c for c in p.clients if MAC.match(c)} if p.enabled else set()
-        used = [b for b in dns.blocklists if on and b.enabled and b.id in p.blocklists]
+        chosen = [b for b in dns.blocklists if on and b.enabled and b.id in p.blocklists]
+        used = [b for b in chosen if not b.allows]
         self.danger: Set[str] = {b.id for b in used if b.beats_allowed}
         self.lists: Set[str] = set() if paused else {b.id for b in used} - self.danger
         self.danger_names: Set[str] = set(dns.danger_domains) if on else set()
@@ -169,6 +172,14 @@ class Policy:
                 self.own.update({d: f"service:{s['id']}" for d in s["domains"]})
         if filters:
             self.own.update({d: "rule" for d in p.blocked_domains})
+        # What the office itself blocks, or a part of it, is not opened by a list from outside.
+        over = {s for d in self.own for s in suffixes(d)}
+        self.allowed |= {d for b in chosen if b.allows for d in lists.read(b.id) if d not in over and not any(s in self.own for s in suffixes(d))}
+        self.patterns: List[str] = p.blocked_patterns if filters else []
+        try:
+            self.pattern = unbound_filter.expression(self.patterns)
+        except Exception:                            # the package is missing: unbound would not block either
+            self.pattern = None
 
 
 class View:
@@ -201,12 +212,15 @@ class View:
 
     def verdict(self, name: str, client: str) -> Tuple[str, str, str]:
         """(allowed|blocked, reason, policy id). Reasons: "", record, allowed, safe_search, rule,
-        danger, encrypted_dns, service:<id>, list:<id>, not_allowed."""
+        danger, encrypted_dns, service:<id>, list:<id>, not_allowed, pattern."""
         p, names = self.policy(client), list(suffixes(name.lower().rstrip(".")))
         allow = any(n in p.allowed for n in names)
         find = self.index.get if self.index and (p.lists or p.danger) else lambda n: []
         spared = {x for n in names if n for x in find("@" + n)}      # lists with an exception of their own for this name
-        return (*self._walk(p, names, allow, find, spared), p.id)
+        status, why = self._walk(p, names, allow, find, spared)
+        if not why and p.pattern and p.pattern.search(names[0]) and not (p.safe and names[0] in safe_targets()):
+            status, why = "blocked", "pattern"
+        return status, why, p.id
 
     def _walk(self, p: Policy, names: List[str], allow: bool, find: Callable[[str], List[str]], spared: Set[str]) -> Tuple[str, str]:
         for i, n in enumerate(names):
@@ -334,13 +348,7 @@ def compile_filters(cfg: Config, view: View) -> Tuple[List[str], Dict[str, List[
     if tags:
         out.append(f'define-tag: "{" ".join(tags)}"\n')
 
-    base = [ipaddress.ip_network(n) for n in networks(cfg)]
-    nets = set(base) | {c for p in view.policies for c in p.nets
-                        if any(c.version == b.version and c.subnet_of(b) for b in base)}
-    nets |= {c for c in map(ipaddress.ip_network, view.seen) if any(c.version == b.version and c.subnet_of(b) for b in base)}
-    asking = [(n, view.policy(str(n))) for n in sorted(nets, key=lambda n: (n.version, n))]
-    asking += [(l.source, next(p for p in view.policies if p.id == l.policy.id)) for l in locked_policies(cfg.dns)]
-    for net, p in asking:
+    for net, p in asking(cfg, view):
         out.append(f"access-control: {net} allow\n")
         if p not in pols:
             continue
@@ -362,6 +370,23 @@ def compile_filters(cfg: Config, view: View) -> Tuple[List[str], Dict[str, List[
         out.append(f'local-zone: "{d}." {block}\nlocal-zone-tag: "{d}." "{names[key]}"\n')
     return out, {d: [lid for n, lid in enumerate(used) if m >> n & 1]
                  for d, m in [*owners.items(), *(("@" + d, m) for d, m in spared.items())]}
+
+
+def asking(cfg: Config, view: View) -> List[Tuple[Any, Policy]]:
+    """Every network that may ask, or a part of it with a group of its own, and its policy."""
+    base = [ipaddress.ip_network(n) for n in networks(cfg)]
+    nets = set(base) | {c for p in view.policies for c in p.nets
+                        if any(c.version == b.version and c.subnet_of(b) for b in base)}
+    nets |= {c for c in map(ipaddress.ip_network, view.seen) if any(c.version == b.version and c.subnet_of(b) for b in base)}
+    out = [(n, view.policy(str(n))) for n in sorted(nets, key=lambda n: (n.version, n))]
+    return out + [(l.source, next(p for p in view.policies if p.id == l.policy.id)) for l in locked_policies(cfg.dns)]
+
+
+def compile_patterns(cfg: Config, view: View) -> str:
+    """patterns.json, or "" when no group blocks by expression now."""
+    groups = {p.id: {"patterns": p.patterns, "allowed": sorted(p.allowed | (safe_targets() if p.safe else set()))} for p in view.policies if p.pattern}
+    nets = [[str(n), p.id] for n, p in asking(cfg, view)]       # the others too: a part of a network may be exempt
+    return json.dumps({"groups": groups, "nets": nets, "zero": cfg.dns.block_mode == "zero"}) if groups else ""
 
 
 def marker() -> str:
@@ -392,14 +417,16 @@ class DnsModule:
         self.force = False
         self.updating = False
         self.error = ""
-        self.listening: Optional[Tuple[bool, bool]] = None
+        self.listening: Optional[Tuple[bool, ...]] = None
         self.until: Optional[float] = None           # end of the pause in force
         self.seen: Dict[str, str] = {}               # address -> MAC, of the computers that a policy names by MAC
         self.looked = 0.0
+        self.told: Dict[str, float] = {}             # who passed the limit of questions, and when it was said
         self.asked, self.deaf = 0.0, 0               # last look at unbound, and how many in a row had no answer
 
     def render(self, cfg: Config, node: str) -> List[File]:
         dns = cfg.dns
+        scripted = any(p.blocked_patterns for p in dns.policies if p.enabled and p.filtering)
         ports = ["53"] + ["853"] * dns.serve_dot + ["8053"] * dns.serve_doh
         out = ["# Written by ARGOS. Changes here are lost.", "server:",
                'username: "unbound"', 'chroot: ""', 'directory: "/etc/unbound"', 'pidfile: ""', "use-syslog: no", 'logfile: ""',
@@ -410,7 +437,7 @@ class DnsModule:
                "harden-below-nxdomain: yes", "aggressive-nsec: yes", "deny-any: yes", "prefetch: yes",
                # A link that fails over must not take name resolution with it.
                "serve-expired: yes", "serve-expired-ttl: 86400", "serve-expired-client-timeout: 1800", "infra-keep-probing: yes",
-               f"module-config: \"{'validator ' if dns.dnssec else ''}iterator\"",
+               f"module-config: \"{'python ' if scripted else ''}{'validator ' if dns.dnssec else ''}iterator\"",
                'root-hints: "/usr/share/dns/root.hints"', 'tls-cert-bundle: "/etc/ssl/certs/ca-certificates.crt"']
         if dns.dnssec:
             out.append('trust-anchor-file: "/usr/share/dns/root.key"')
@@ -431,6 +458,8 @@ class DnsModule:
         # Only root and unbound reach this socket. "server:" again, for what comes after.
         out += ["remote-control:", "control-enable: yes", f"control-interface: {CONTROL}", "control-use-cert: no", "server:"]
         out += [f'include: "{FILTERS}*"']            # with a wildcard, a missing file is not an error
+        if scripted:
+            out += ["python:", f'python-script: "{SCRIPT}"']
         if dns.upstream_mode != "recursive":
             tls = dns.upstream_mode == "forward_tls"
             out += ["forward-zone:", 'name: "."', f"forward-tls-upstream: {'yes' if tls else 'no'}"]
@@ -501,8 +530,15 @@ class DnsModule:
         if "forward-tls-upstream: yes" in main:
             errors += [f"DNS: o servidor {a} precisa do nome TLS (ip@853#nome), sem ele a identidade não é conferida"
                        for a in re.findall(r"^forward-addr: ([^#\n]+)$", main, re.M)]
+        if "python-script:" in text:
+            self._script()
         # The filters on disk belong to the previous configuration; apply checks the new ones.
         return errors or self._checkconf(text, "/dev/null")
+
+    @staticmethod
+    def _script() -> None:
+        lists.DIR.mkdir(parents=True, exist_ok=True)
+        lists.write(SCRIPT, [Path(unbound_filter.__file__).read_text()])
 
     @staticmethod
     def _checkconf(text: str, filters: str) -> List[str]:
@@ -566,10 +602,18 @@ class DnsModule:
         h = hashlib.sha256(text.encode())
         for line in lines:
             h.update(line.encode())
+        patterns = compile_patterns(cfg, view)
+        h.update(patterns.encode())
+        if (cfg.dns.serve_dot or cfg.dns.serve_doh) and (ETC / "tls.crt").exists():
+            h.update((ETC / "tls.crt").read_bytes())             # a renewed certificate
         want = h.hexdigest()[:32]
         lines += [f'local-zone: "{MARKER}." static\n', f'local-data: "{MARKER}. 0 IN TXT {want}"\n']
-        listen = (cfg.dns.serve_dot, cfg.dns.serve_doh)
+        scripted = "python-script:" in text
+        listen = (cfg.dns.serve_dot, cfg.dns.serve_doh, scripted)
         if marker() != want:
+            if scripted:
+                self._script()
+                lists.write(PATTERNS, [patterns or '{"groups": {}, "nets": [], "zero": false}'])
             new = FILTERS.with_name("new-filters")
             lists.write(new, lines)
             errors = self._checkconf(text, str(new))
@@ -581,7 +625,7 @@ class DnsModule:
                 os.replace(shutil.copyfile(FILTERS, previous.with_suffix(".tmp")), previous)
             os.replace(new, FILTERS)
             del lines
-            if not self._reload(want, listen == self.listening):
+            if not self._reload(want, listen == self.listening and not scripted):
                 why = [x for x in run("journalctl", "--namespace=*", "-u", UNIT, "-n30", "-o", "cat").stdout.splitlines() if "error:" in x]
                 if previous.exists():                # a bad list must not leave the network without DNS
                     os.replace(previous, FILTERS)
@@ -596,6 +640,7 @@ class DnsModule:
 
     @staticmethod
     def _reload(want: str, same_ports: bool) -> bool:
+        # Python does not start twice in one process, so expressions need a restart too.
         # New ports and the TLS key need root, which unbound gives up after it starts. A restart also
         # covers a process that died on the way.
         for verb in ("reload", "restart") if same_ports else ("restart",):
@@ -778,6 +823,8 @@ class DnsModule:
         while True:
             try:
                 cfg = ctx.get_config()
+                if cfg.dns.enabled and cfg.dns.rate_limit:
+                    await asyncio.to_thread(self._limited, ctx, cfg.dns.rate_limit)
                 locked = locked_policies(cfg.dns) if cfg.ha.enabled else []
                 before, role = role, ctx.state.get("ha_role")
                 if locked and role == "master":
@@ -798,15 +845,30 @@ class DnsModule:
                 log.exception("addresses given out")
             await asyncio.sleep(5)
 
+    def _limited(self, ctx: Context, limit: int) -> None:
+        """A server or a router that asks for many people looks like a flood: say who it is, once a day."""
+        now = time.monotonic()
+        for address in sorted({a for v in "46" for _, a in self._elements(f"asked{v}", missing=True)}):
+            if now - self.told.get(address, -DAY_S) >= DAY_S:
+                self.told[address] = now
+                ctx.store.event("warn", "dns", f"{address} passou de {limit} consultas de DNS por segundo e o excesso foi ignorado. Se for um servidor ou "
+                                "roteador que consulta por muita gente, inclua em Aparelhos sem limite. Se for um computador, procure vírus")
+        if len(self.told) > MAX_GIVEN:
+            self.told = {a: t for a, t in self.told.items() if now - t < DAY_S}
+
+    @staticmethod
+    def _elements(name: str, missing: bool = False) -> List[Tuple[int, str]]:
+        """(seconds left, address) of a set of the firewall. missing: a set that is not there is empty."""
+        r = run("nft", "-j", "list", "set", "inet", "argos", name)
+        if r.returncode:
+            if missing:
+                return []
+            raise RuntimeError(r.stderr.strip()[:300])
+        return [(e["elem"].get("expires", 0), e["elem"]["val"]) for part in json.loads(r.stdout)["nftables"] for e in part.get("set", {}).get("elem", [])]
+
     @staticmethod
     def _given(locked: List[LockedPolicy]) -> Dict[str, List[str]]:
-        found = []
-        for name in [n for l in locked for n in (l.set4, l.set6)]:
-            r = run("nft", "-j", "list", "set", "inet", "argos", name)
-            if r.returncode:
-                raise RuntimeError(r.stderr.strip()[:300])
-            for part in json.loads(r.stdout)["nftables"]:
-                found += [(e["elem"].get("expires", 0), name, e["elem"]["val"]) for e in part.get("set", {}).get("elem", [])]
+        found = [(left, n, address) for l in locked for n in (l.set4, l.set6) for left, address in DnsModule._elements(n)]
         out: Dict[str, List[str]] = {}
         for _, name, address in sorted(found, reverse=True)[:MAX_GIVEN]:
             out.setdefault(name, []).append(address)
@@ -906,7 +968,8 @@ class DnsModule:
     def status(self) -> Dict[str, Any]:
         warnings = [f"Lista de bloqueio com falha: {s['error']}" for s in lists.state().values() if s["error"]]
         return {"domains_blocked": self.blocked_names, "updating": self.updating, "paused_until": paused_until(),
-                "warnings": warnings + ([self.error] if self.error else [])}
+                "warnings": warnings + ["As expressões de bloqueio não estão valendo: falta o pacote python3-re2."] * bool(
+                    self.view and any(p.patterns and not p.pattern for p in self.view.policies)) + ([self.error] if self.error else [])}
 
 
 module = DnsModule()

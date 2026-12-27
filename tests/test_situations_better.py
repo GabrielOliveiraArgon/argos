@@ -1,5 +1,6 @@
 """What another tool did better: exceptions of a list, more periods in a day, groups by MAC, forgetting one domain."""
 from pathlib import Path
+import json
 import random
 import re
 import subprocess
@@ -257,6 +258,19 @@ def test_every_service_comes_back():
     assert [p.name for p in units if "StartLimitIntervalSec=0" not in p.read_text()] == []
 
 
-def test_one_computer_cannot_take_the_dns():
-    """P11: um computador que pergunta sem parar tem limite próprio, os outros continuam"""
-    assert "ip-ratelimit: 1000" in D.DnsModule().render(config(), "a")[0].content
+def test_one_computer_cannot_take_the_dns(monkeypatch):
+    """P11: um aparelho passa do limite de consultas: um aviso por dia com o endereço, sem repetir a cada segundo"""
+    asked = {"asked4": ["192.168.50.20"], "asked6": []}
+    monkeypatch.setattr(D, "run", lambda *a, **k: SimpleNamespace(returncode=a[-1] == "asked6", stderr="", stdout=json.dumps(
+        {"nftables": [{"set": {"name": a[-1], "elem": [{"elem": {"val": v, "expires": 9}} for v in asked[a[-1]]]}}]})))
+    said, m = [], D.DnsModule()
+    ctx = SimpleNamespace(store=SimpleNamespace(event=lambda *a: said.append(a[2])))
+    m._limited(ctx, 100)
+    m._limited(ctx, 100)
+    assert len(said) == 1 and "192.168.50.20" in said[0] and "Aparelhos sem limite" in said[0]
+    asked["asked4"].append("192.168.50.21")
+    m._limited(ctx, 100)
+    assert len(said) == 2 and "192.168.50.21" in said[1]
+    m.told["192.168.50.20"] -= 86401
+    m._limited(ctx, 100)
+    assert len(said) == 3

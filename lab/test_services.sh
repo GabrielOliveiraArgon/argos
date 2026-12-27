@@ -29,14 +29,14 @@ cat >"$T/make.py" <<'PY'
 import json, sys
 services = {
     "ntp_upstreams": ["10.10.1.1"], "nrpe_clients": ["10.10.1.1"], "exporter_clients": ["10.10.1.1"],
-    "snmp_community": "leitura", "snmp_clients": ["10.10.1.1"], "mdns_interfaces": ["lan", "opt"], "lldp_interfaces": ["w0"],
+    "snmp_community": "leitura", "snmp_clients": ["10.10.1.1"], "mdns_interfaces": ["lan", "opt"], "zabbix_clients": ["10.10.1.1"], "netflow_collector": "10.10.1.1:2055", "netflow_interface": "lan", "lldp_interfaces": ["w0"],
     "ddns": [{"id": "casa", "provider": "dyndns2", "hostname": "fw.example.org", "server": "ddns.example.net", "token": "senha-de-laboratorio"}],
     "notifications": {"telegram_token": "123:robo-de-laboratorio", "telegram_chat": "42", "min_level": "warn"},
     "load_balancers": [
         {"id": "site", "interface": "w0", "port": 443, "mode": "https", "hosts": ["www.example.org"], "servers": [{"address": "192.168.50.100", "port": 443}]},
         {"id": "antigo", "interface": "w0", "port": 8080, "servers": [{"address": "192.168.50.100", "port": 80}]}],
     "auto_backup_passphrase": "frase de laboratorio"}
-doc = {"schema_version": 1, "packages": ["nrpe", "node_exporter", "snmp", "mdns", "lldp", "haproxy"],
+doc = {"schema_version": 1, "packages": ["nrpe", "node_exporter", "snmp", "mdns", "lldp", "haproxy", "zabbix", "netflow"],
        "interfaces": [{"id": "lan", "device": "lan0", "role": "lan"}, {"id": "opt", "device": "opt0", "role": "opt"},
                       {"id": "w0", "device": "wan0", "role": "wan"}, {"id": "w1", "device": "wan1", "role": "wan"}],
        "gateways": [{"id": "g0", "interface": "w0", "address": "10.10.1.1", "monitor": "10.10.1.1"},
@@ -83,12 +83,12 @@ prepare() { # VM PACKAGES...
         ip route del default via 10.0.2.2 dev mgmt0"; }
 on fw1 "systemctl mask \$($NODE units) >/dev/null 2>&1"
 prepare fw1 chrony haproxy avahi-daemon snmpd lldpd nut-client nut-server nagios-nrpe-server monitoring-plugins-basic \
-    prometheus-node-exporter python3-cryptography >"$T/p1" 2>&1 & p1=$!
+    prometheus-node-exporter zabbix-agent softflowd python3-cryptography >"$T/p1" 2>&1 & p1=$!
 prepare isp chrony nagios-nrpe-plugin snmp lldpd nut-client nut-server >"$T/p2" 2>&1 & p2=$!
 wait $p1; r1=$?; wait $p2; r2=$?
 check "pacotes do Debian instalados" eval "cat $T/p1 $T/p2; [ $r1 = 0 ] && [ $r2 = 0 ]"
 [ "$FAILS" = 0 ] || stop_here
-check "nenhum serviço do Debian subiu sozinho" on fw1 "for u in chrony haproxy avahi-daemon snmpd lldpd nut-server nagios-nrpe-server prometheus-node-exporter; do ! systemctl is-active \$u || exit 1; done"
+check "nenhum serviço do Debian subiu sozinho" on fw1 "for u in chrony haproxy avahi-daemon snmpd lldpd nut-server nagios-nrpe-server prometheus-node-exporter zabbix-agent softflowd; do ! systemctl is-active \$u || exit 1; done"
 
 # isp: its own authority, trusted by fw1 as the real ones are, so nothing in ARGOS is changed for the test.
 on isp "ip addr add 1.1.1.1/32 dev lo; cd /root
@@ -123,7 +123,7 @@ on fw1 "systemd-run -q --unit=drv -E PYTHONPATH=/opt/argos/current python3 -P /r
 n=$FAILS
 check "a configuração é aceita" within 60 applied 0
 [ "$FAILS" = "$n" ] || { on fw1 "journalctl -u drv --no-pager | tail -20"; stop_here; }
-ALL="chrony haproxy avahi snmpd nrpe node-exporter lldpd"
+ALL="chrony haproxy avahi snmpd nrpe node-exporter lldpd zabbix softflowd"
 check "todos os serviços sobem" within 20 units $ALL
 off() { on isp "date +%s" >"$T/a"; on fw1 "date +%s" >"$T/b"; echo "$(cat "$T/a") $(cat "$T/b")"; [ $(($(cat "$T/b") - $(cat "$T/a"))) -lt 4 ] && [ $(($(cat "$T/a") - $(cat "$T/b"))) -lt 4 ]; }
 check "o relógio, uma hora errado, é acertado" within 60 off
@@ -139,6 +139,22 @@ check "SNMP lê o tráfego, mas não os programas" on isp "snmpwalk -v2c -c leit
 check "SNMP recusa outra origem" eval 'asks && no asks --clientaddr=1.1.1.1'
 check "vizinho de rede aparece" within 40 on fw1 "lldpcli -f json0 show neighbors | grep -q isp"
 check "e o firewall não se anuncia" on isp "sleep 5; ! lldpcli show neighbors | grep -q fw1"
+zabbix() { on isp "python3 -c '
+import socket, sys
+s = socket.create_connection((\"10.10.1.2\", 10050), 5, (sys.argv[2], 0)); s.settimeout(8); s.sendall(sys.argv[1].encode() + b\"\\n\"); d = b\"\"
+try:
+    while (x := s.recv(4096)): d += x
+except OSError: pass
+print(d[13:].decode())' '$1' ${2:-10.10.1.1}" | tee /dev/stderr; }
+check "Zabbix lê a versão e os links" eval 'zabbix argos.version | grep -q ARGOS && zabbix argos.ha_role | grep -q "sem alta" && zabbix system.uptime | grep -qE "^[0-9]+$"'
+check "Zabbix: outra origem não recebe nada" eval '! zabbix argos.version 1.1.1.1 | grep ARGOS'
+check "Zabbix: comando de fora não é aceito" eval '! zabbix "system.run[id]" | grep uid='
+flows() { on isp "python3 -c '
+import socket, struct
+s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM); s.bind((\"\", 2055)); s.settimeout(20)
+print(struct.unpack(\">H\", s.recv(4096)[:2])[0], \"NetFlow\")'" & local p=$!; sleep 2
+    on client "ping -c3 192.168.50.2 >/dev/null"; on fw1 "softflowctl -c /run/argos-softflowd/ctl expire-all"; wait $p; }
+check "o coletor recebe NetFlow versão 9" eval 'flows | tee /dev/stderr | grep -q "^9 NetFlow"'
 hear() { on fw1 "ip netns exec visita python3 /root/peer.py mdns-hear 192.168.60.9" & local p=$!; sleep 3
     for _ in 1 2 3; do on client "python3 /root/peer.py mdns-ask 192.168.50.100"; sleep 2; done; wait $p; }
 check "descoberta passa de uma rede para a outra" hear
@@ -174,16 +190,22 @@ check "a cópia abre com a senha e é igual" within 90 on fw1 "$NODE unseal"
 echo "== mudanças"
 check "sem servir a hora, o relógio continua certo" eval 'configure ntp_server=false && within 60 on fw1 "chronyc tracking | tee /dev/stderr | grep -q \"Leap status *: Normal\"" && no on client "python3 /root/peer.py ntp 192.168.50.2" && no on fw1 "ss -Hlun sport = :123 | grep ."'
 check "nobreak USB ausente não impede a configuração" eval 'configure "packages=[\"ups\"]" && within 20 units upsd && on fw1 "test -d /run/nut" && within 30 warned "nobreak não responde\|serviço argos-ups"'
-stopped() { on fw1 "for u in haproxy avahi snmpd nrpe node-exporter lldpd; do ! systemctl is-active argos-\$u || exit 1; done; ! ss -Hltn | grep -E ':(5666|9100|443|8080) '"; }
+stopped() { on fw1 "for u in haproxy avahi snmpd nrpe node-exporter lldpd zabbix softflowd; do ! systemctl is-active argos-\$u || exit 1; done; ! ss -Hltn | grep -E ':(5666|9100|443|8080|10050) '"; }
 check "pacote removido: serviço para e porta fecha" stopped
 n=$(on fw1 "wc -l </run/apply.log")
 python3 "$T/make.py" "$T/config.json" 'ddns=[{"id": "x", "provider": "dyndns2", "hostname": "fw.example.org"}]' && lab push "$L" fw1 "$T/config.json" /root/config.json
 check "DDNS sem servidor é recusado com explicação" within 30 on fw1 "test \$(wc -l </run/apply.log) -gt $n && tail -1 /run/apply.log | grep -q 'refused.*informe o servidor'"
 
+echo "== certificado próprio"
+quoted() { on isp "python3 -c 'import json; print(json.dumps(open(\"/root/$1.pem\").read()))'"; }
+same() { on fw1 "openssl x509 -in /etc/argos/tls.crt -noout -subject; openssl x509 -in /etc/argos/tls.crt -noout -subject | grep -q 'CN *= *lab'"; }
+check "o certificado enviado passa a valer no painel" eval 'configure "panel_certificate=$(quoted crt)" "panel_key=$(quoted key)" && within 30 same'
+check "tirado, volta o do ARGOS" eval 'configure && within 30 no same && on fw1 "test -s /etc/argos/tls.crt && test -s /etc/argos/tls.key"'
+
 echo "== o que ficou nos registros"
 check "nenhuma senha" on fw1 "! { journalctl --no-pager; cat /run/events.log /run/status.json; } | grep -E 'senha-de-laboratorio|robo-de-laboratorio|frase de laboratorio|leitura'"
-check "o AppArmor não barrou nada" on fw1 "! journalctl -k --no-pager | grep -E 'DENIED.*(chron|haproxy|avahi|lldp|snmp|nrpe|ups)'"
-check "nenhum serviço reiniciou por falha" on fw1 "! journalctl --no-pager | grep -E 'argos-(chrony|haproxy|avahi|snmpd|nrpe|node-exporter|lldpd|upsd)\.service: (Failed|Scheduled restart)'"
+check "o AppArmor não barrou nada" on fw1 "! journalctl -k --no-pager | grep -E 'DENIED.*(chron|haproxy|avahi|lldp|snmp|nrpe|ups|zabbix|softflow)'"
+check "nenhum serviço reiniciou por falha" on fw1 "! journalctl --no-pager | grep -E 'argos-(chrony|haproxy|avahi|snmpd|nrpe|node-exporter|lldpd|upsd|zabbix|softflowd)\.service: (Failed|Scheduled restart)'"
 
 echo "== nobreak no fim: desliga"
 check "nobreak de outro servidor é lido" eval 'configure "packages=[\"ups\"]" "ups_host=\"10.10.1.1\"" && within 30 on fw1 "python3 -c \"import json; u = json.load(open(\\\"/run/status.json\\\"))[\\\"ups\\\"]; print(u); assert u[\\\"connected\\\"] and u[\\\"charge\\\"] == 100\""'

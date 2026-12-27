@@ -86,7 +86,7 @@ def box(monkeypatch, tmp_path):
     def put(path, data, mode):
         Path(path).parent.mkdir(parents=True, exist_ok=True)
         Path(path).write_bytes(data)
-    for name in "CHECKS", "SHARED", "BACKUPS", "ACME", "PENDING", "ETC":
+    for name in "CHECKS", "SHARED", "BACKUPS", "ACME", "PENDING", "ETC", "OWN":
         monkeypatch.setattr(sv, name, tmp_path / name.lower())
     (tmp_path / "etc").mkdir()
     monkeypatch.setattr(sv, "ready", lambda package: True)
@@ -727,6 +727,28 @@ def test_certificate(box, cert, clock):
     assert len(box.acted()) == 1                                      # the same certificate: no restart
 
 
+def test_own_certificate(box, cert, tmp_path):
+    crt, key = (cert / "crt").read_text(), (cert / "key").read_text()
+    subprocess.run(["openssl", "ecparam", "-name", "prime256v1", "-genkey", "-noout", "-out", tmp_path / "other"], check=True, capture_output=True)
+    for bad in dict(panel_certificate=crt), dict(panel_key=key), dict(panel_certificate="x", panel_key=key), dict(panel_certificate=key, panel_key=key), \
+            dict(panel_certificate=crt, panel_key=(tmp_path / "other").read_text()):
+        with pytest.raises(ValueError):
+            config((), bad)
+    box.m.cfg = box.cfg = config(("acme",), dict(acme_domain="fw.example.org", panel_certificate="Bag Attributes\r\n" + crt.replace("\n", "\r\n"), panel_key=key))
+    for f in "tls.crt", "tls.key":
+        (sv.ETC / f).write_bytes(b"old")
+    box.m.ctx.state["ha_role"] = "backup"                             # both firewalls use it
+    box.m._certificate()
+    assert (sv.ETC / "tls.crt").read_text() == crt and (sv.ETC / "tls.key").read_text() == key
+    box.m._certificate()
+    assert box.acted() == [["restart", "--no-block", "argos.service"]] and not any(c[0] == "certbot" for c in box.calls)
+    assert any("vence em" in w for w in box.m.status()["warnings"])    # the test's certificate lasts two days
+    box.cfg = config()
+    box.m._certificate()
+    box.m._certificate()
+    assert not (sv.ETC / "tls.crt").exists() and len(box.acted()) == 2  # the daemon makes its own when it starts
+
+
 # ---------- backup ----------
 def test_daily_backup(box, monkeypatch):
     sealed = []
@@ -822,3 +844,16 @@ def test_real_programs_accept_the_files(box, tmp_path):
             ran += 1
     if not ran:
         pytest.skip("haproxy and chronyd are not installed here")
+
+
+# ---------- Zabbix and NetFlow ----------
+def test_zabbix_and_netflow_files(box):
+    cfg = config(("zabbix", "netflow"), dict(zabbix_clients=["10.9.0.5", "10.9.1.0/24"], netflow_collector="10.9.0.6:2055", netflow_interface="lan"))
+    got = {f.path.rsplit("/", 1)[1]: f.content for f in box.m.render(cfg, "a")}
+    assert "Server=10.9.0.5,10.9.1.0/24\n" in got["zabbix.conf"] and "ServerActive" not in got["zabbix.conf"] and "DenyKey=system.run[*]" in got["zabbix.conf"]
+    assert "UserParameter=argos.ha_role," in got["zabbix.conf"]
+    assert got["netflow.env"] == f"DEVICE={cfg.iface('lan').l3_device}\nCOLLECTOR=10.9.0.6:2055\n"
+    assert {"argos-zabbix.service", "argos-softflowd.service"} <= set(sv.plan(cfg))
+    for bad in "10.9.0.6", "10.9.0.6:0", "10.9.0.6:1-2", "x y:1", "10.9.0.6:1\nX=1":
+        with pytest.raises(ValueError):
+            config(("netflow",), dict(netflow_collector=bad))

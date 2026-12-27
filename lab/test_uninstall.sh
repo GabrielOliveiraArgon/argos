@@ -40,8 +40,14 @@ broken "the panel does not open" "--source /root/bad --answers /root/push/answer
 fw "systemd-run -q --unit=outro-dns python3 -c 'import socket,time; s=socket.socket(socket.AF_INET, socket.SOCK_DGRAM); s.bind((\"192.168.50.9\" if 0 else \"127.0.0.1\", 53)); time.sleep(9999)'"
 broken "another program has port 53" "--source /root/push/argos.tar.gz --answers /root/push/answers.json" "porta 53"
 fw "systemctl stop outro-dns"
-fw "cd /; systemd-run -q --unit=meio bash /root/push/install.sh --source /root/push/argos.tar.gz --answers /root/push/answers.json; for i in \$(seq 200); do test -e /opt/argos/current && break; sleep 0.1; done; systemctl kill -s TERM meio; sleep 12"
+fw "cd /; systemd-run -q --unit=meio bash /root/push/install.sh --source /root/push/argos.tar.gz --answers /root/push/answers.json; for i in \$(seq 200); do test -e /opt/argos/current && break; sleep 0.1; done; systemctl kill -s TERM meio; for i in \$(seq 90); do systemctl is-active -q meio || break; sleep 1; done; sleep 5; journalctl -u meio -o cat -n 8"
 fw "$STATE" >"$T/after"; diff "$T/before" "$T/after" && ok "P64: installation interrupted half way: as it was" || bad "P64: installation interrupted half way"
+
+setsid "${PYTHON:-python3}" "$ROOT/lab/lab.py" ssh "$L" fw1 "cd /; bash /root/push/install.sh --source /root/push/argos.tar.gz --answers /root/push/answers.json" >/dev/null 2>&1 &
+for _ in $(seq 60); do fw "test -e /opt/argos/current" && break; sleep 0.3; done; kill -KILL -- -$! 2>/dev/null
+for _ in $(seq 90); do fw "pgrep -f push/install.sh" >/dev/null || break; sleep 1; done; sleep 5
+if fw "test -e /opt/argos/current"; then ok "P64: the terminal was closed: the installation went on to the end"; fw "bash /root/push/install.sh --uninstall --purge" >/dev/null; else
+fw "$STATE" >"$T/after"; diff "$T/before" "$T/after" && ok "P64: the terminal was closed half way: as it was" || bad "P64: the terminal was closed half way"; fi
 
 echo "--- P63"
 inst() { fw "rm -f /root/i.rc; systemd-run -q sh -c 'cd /; bash /root/push/install.sh $1 >/root/i.log 2>&1; echo \$? >/root/i.rc'"
@@ -54,9 +60,10 @@ systemd-run -q --unit=abre bash /root/abre.sh"
 inst "--source /root/push/argos.tar.gz --answers /root/push/answers.json" && ok "after five failures, it installs" || bad "after five failures, it installs"
 is "and the panel answers" "$(fw "curl -ksf -o /dev/null -w '%{http_code}' https://127.0.0.1:8443/api/session")" 200
 inst "--uninstall" && ok "P63: it is removed" || bad "P63: it is removed"
-fw "$PKG" >"$T/pkg2"; is "P63: no package of the owner left" "$(comm -23 <(sort "$T/pkg") <(sort "$T/pkg2") | xargs)" ""
+fw "$PKG" >"$T/pkg2"; is "P63: no package of the owner left, only the clock was traded" "$(comm -23 <(sort "$T/pkg") <(sort "$T/pkg2") | xargs)" "systemd-timesyncd"      # chrony took its place: Debian keeps only one of the two
 is "P63: the names go back to the resolver of before, at once" "$(fw "readlink /etc/resolv.conf; systemctl is-active systemd-resolved" | xargs)" "*stub-resolv.conf active"
 fw "systemd-run -q --on-active=1 systemctl reboot"; sleep 20; for _ in $(seq 60); do fw true >/dev/null 2>&1 && break; sleep 2; done; sleep 5
+is "P63: something still sets the clock" "$(fw "systemctl is-active chrony")" active
 fw "ip route replace default via 10.0.2.2 dev mgmt0"; fw "$STATE" >"$T/after"
 diff "$T/before" "$T/after" && ok "P63: after a restart, network, DNS and firewall as before ARGOS" || bad "P63: after a restart"
 fw "ip route replace default via 10.0.2.2 dev mgmt0; systemd-run -q --unit=abre bash /root/abre.sh"

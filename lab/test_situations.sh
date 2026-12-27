@@ -202,12 +202,21 @@ lab ssh "$N" isp "tc qdisc del dev wan0 root"
 wait_for 's["dns"]["domains_blocked"]>200000 and not s["dns"]["updating"]' >/dev/null && ok "P06: the list ends up loaded" || bad "P06: the list ends up loaded"
 
 echo "--- load"
-P0=$(pid); q 60 5000 A 'a{n}.robo.example' 192.168.50.66 > /tmp/argos-f-$$ & W=$!; sleep 3
+base | with "$MINE; $WAN" | put; echo "$(apply)" | grep -v applied; sleep 2
+q 60 5000 A 'a{n}.robo.example' 192.168.50.66 > /tmp/argos-f-$$ & W=$!; sleep 3
 R=$(q 40 20 A 'pessoa{n}.example' $D); wait $W
 good "P11: one computer asking 5000 times a second does not stop the others" "$R" 'r["lost"] == 0 and r["p50_ms"] < 200'
-good "P41: 300 thousand questions from one computer" "$(cat /tmp/argos-f-$$)" 'r["sent"] > 290000'
+good "P41: 300 thousand questions from one computer: only its share is answered" "$(cat /tmp/argos-f-$$)" 'r["sent"] > 290000 and sum(r["answers"].values()) < 20000'
+is "P41: the administrator is told who it is, once" "$(lab ssh "$N" fw1 "journalctl -u drv -o cat --no-pager | grep -c '192.168.50.66 passou de 100'")" 1
+R=$(q 30 90 A 'casa{n}.example' 192.168.50.61); good "limit of 100: 90 a second, all the time, from one address: nothing is lost" "$R" 'r["lost"] == 0'
+R=$(q 2 200 A 'manha{n}.example' 192.168.50.62); good "limit of 100: 400 questions in 2 seconds, as when a computer starts: nothing is lost" "$R" 'r["lost"] == 0 and r["max_ms"] < 1500'
+R=$(q 20 300 A 'rot{n}.example' 192.168.50.63); good "limit of 100: a router asking for many people, 300 a second: the excess waits or is lost" "$R" 'r["lost"] > 0 or r["max_ms"] > 1500'
+base | with "$MINE; $WAN; d['rate_limit_exempt'] = ['192.168.50.63']" | put; echo "$(apply)" | grep -v applied; sleep 1
+R=$(q 20 300 A 'rot2{n}.example' 192.168.50.63); good "limit of 100: the same router, in the exceptions: nothing is lost" "$R" 'r["lost"] == 0 and r["max_ms"] < 1500'
+lab ssh "$N" fw1 "nft delete table inet argos"
+base | with "$MINE" | put; echo "$(apply)" | grep -v applied; sleep 2
 sleep 5; lab ssh "$N" fw1 "grep -c robo.example /tmp/rows; ls -la /tmp/rows; du -sh /run/log/journal 2>/dev/null; free -m | sed -n 2p"
-is "P11: same DNS process, no restart" "$([ "$P0" = "$(pid)" ] && echo same)" "same"
+is "P11: the DNS was not restarted for being busy" "$(lab ssh "$N" fw1 "journalctl -u drv -o cat --no-pager | grep -c 'parou de responder'")" 0
 RSS='awk "/VmRSS/{print int(\$2/1024)}" /proc/$(systemctl show -p MainPID --value argos-unbound)/status'
 SRC=$D,192.168.50.5,192.168.50.9,192.168.50.60,192.168.50.61,192.168.50.62,192.168.50.63,192.168.50.64
 q 20 2000 A 'm{n}.um.example' $SRC >/dev/null; M1=$(lab ssh "$N" fw1 "$RSS"); q 20 2000 A 'm{n}.dois.example' $SRC >/dev/null; M2=$(lab ssh "$N" fw1 "$RSS")

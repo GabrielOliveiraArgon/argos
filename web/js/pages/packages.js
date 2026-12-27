@@ -3,8 +3,8 @@ import { h, mount, head, tag, btn, empty, panel, load, note, ask, toast, busy } 
 import { api } from "../api.js";
 import { S, changes, loadConfig } from "../state.js";
 
-const GROUPS = [["VPN", ["wireguard", "openvpn", "ipsec"]], ["Rede", ["qos", "portal", "haproxy", "mdns", "upnp", "igmp", "frr", "radius"]], ["Monitoramento e proteção", ["nrpe", "node_exporter", "snmp", "lldp", "ups", "acme", "ids"]]];
-const PLACE = { qos: "banda", portal: "portal", wireguard: "vpn", openvpn: "vpn", ipsec: "vpn", haproxy: "servicos/balanceador", mdns: "servicos/rede", upnp: "servicos/rede", igmp: "servicos/rede", lldp: "servicos/rede", frr: "servicos/rotas", radius: "servicos/radius", nrpe: "servicos/monitoramento", node_exporter: "servicos/monitoramento", snmp: "servicos/monitoramento", ups: "servicos/nobreak", acme: "servicos/certificado", ids: "ids" };
+const GROUPS = [["VPN", ["wireguard", "openvpn", "ipsec"]], ["Rede", ["qos", "portal", "haproxy", "mdns", "upnp", "igmp", "frr", "radius"]], ["Monitoramento e proteção", ["nrpe", "zabbix", "node_exporter", "netflow", "snmp", "lldp", "ups", "acme", "ids"]]];
+const PLACE = { qos: "banda", portal: "portal", wireguard: "vpn", openvpn: "vpn", ipsec: "vpn", haproxy: "servicos/balanceador", mdns: "servicos/rede", upnp: "servicos/rede", igmp: "servicos/rede", lldp: "servicos/rede", frr: "servicos/rotas", radius: "servicos/radius", nrpe: "servicos/monitoramento", node_exporter: "servicos/monitoramento", zabbix: "servicos/monitoramento", netflow: "servicos/monitoramento", snmp: "servicos/monitoramento", ups: "servicos/nobreak", acme: "servicos/certificado", ids: "ids" };
 
 export default function (root, ctx) {
   let list = null, jobs = {}; const box = h("div.stack"), admin = S.session.role === "admin";

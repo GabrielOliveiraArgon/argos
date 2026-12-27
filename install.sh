@@ -18,9 +18,9 @@ JOURNAL=/etc/systemd/journald@argos-dns.conf
 TMPFILES=/etc/tmpfiles.d/argos.conf
 RESOLV_OLD=/etc/resolv.conf.before-argos
 APPARMOR=/etc/apparmor.d/local
-PACKAGES="nftables unbound dns-root-data keepalived conntrackd conntrack dnsmasq-base ulogd2 chrony
+PACKAGES="nftables unbound python3-unbound python3-re2 dns-root-data keepalived conntrackd conntrack dnsmasq-base ulogd2 chrony
 python3-fastapi python3-uvicorn python3-pydantic python3-httpx python3-cryptography python3-ldap3 iproute2 iputils-ping iputils-arping
-traceroute bind9-dnsutils tcpdump ethtool ppp curl ca-certificates openssl openssh-client"
+traceroute iperf3 bind9-dnsutils tcpdump ethtool ppp curl ca-certificates openssl openssh-client"
 # ARGOS runs these programs with its own units. Debian's nftables.service flushes every rule when it stops.
 DISTRO_UNITS="nftables unbound unbound-resolvconf keepalived conntrackd ulogd2 chrony chronyd-restricted"
 NM_UNITS="NetworkManager NetworkManager-wait-online"
@@ -186,10 +186,16 @@ stop_network_manager() {
 }
 
 at_exit() {
+    set +e                                     # a closed terminal, or an impatient Ctrl+C, must not stop this half way
+    trap '' HUP INT TERM PIPE
     rm -rf "$WORK"
     if [ -n "$FRESH" ]; then                   # a first installation that did not finish leaves nothing running
         say "A instalação não terminou. Desfazendo, para a rede voltar ao que era"
-        uninstall "" >/dev/null 2>&1 || true
+        uninstall "$FRESH_CONFIG" >/dev/null 2>&1 || true
+        sysctl -qw net.ipv4.ip_forward="$FORWARDED" || true
+        # Whoever kept the network before takes the cards back now, not at the next boot.
+        networkctl reload >/dev/null 2>&1 || true
+        if command -v ifup >/dev/null; then ifup -a >/dev/null 2>&1; ifup -a --allow=hotplug >/dev/null 2>&1; fi
         systemctl unmask --runtime $NM_UNITS >/dev/null 2>&1 || true
         local u
         for u in $WERE_ON; do systemctl enable --now "$u" >/dev/null 2>&1 || true; done
@@ -258,9 +264,12 @@ main() {
 
     WORK=$(mktemp -d)
     NM_STOPPED=""
-    FRESH="" WERE_ON=""
+    FRESH="" WERE_ON="" FRESH_CONFIG="" FORWARDED=0
     if [ ! -e "$DEST/current" ]; then
         FRESH=1
+        # The answers of an attempt that failed go with it, or the next one would not listen to new ones.
+        [ -e /etc/argos/config.json ] || FRESH_CONFIG=1
+        FORWARDED=$(cat /proc/sys/net/ipv4/ip_forward)
         local u
         for u in $DISTRO_UNITS systemd-resolved NetworkManager; do
             if systemctl is-active -q "$u"; then WERE_ON="$WERE_ON $u"; fi
