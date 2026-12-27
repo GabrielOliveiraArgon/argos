@@ -136,13 +136,14 @@ check "regras corrompidas: bloqueio total" fw "cd /etc/argos/rendered; cp -p arg
 check "um serviço acerta a hora" fw "systemctl is-active argos-chrony chrony; systemctl is-active -q argos-chrony || systemctl is-active -q chrony"
 echo "     ativo: $(fw 'for u in argos-chrony chrony systemd-timesyncd; do systemctl is-active -q $u && echo $u; done' | tr '\n' ' ')"
 check "aparelhos bloqueados e portal entram no boot, e com defeito não derrubam o resto" fw "cd /etc/argos/rendered; load=/opt/argos/current/packaging/argos-firewall-load; bad=0
+    systemctl stop argos     # it was just started, and writes these files itself
     up() { test \$(cat /proc/sys/net/ipv4/ip_forward) = 1 && $rules | grep -q 'hook forward'; }
     for p in devices portal; do
         rm -f /root/part; test ! -e \$p.nft || cp -p \$p.nft /root/part
         echo 'table inet argos_boot { }' >\$p.nft; \$load && up && nft delete table inet argos_boot || bad=1
         echo lixo >\$p.nft; \$load && up || bad=1
         if test -e /root/part; then cat /root/part >\$p.nft; else rm \$p.nft; fi
-    done; \$load; exit \$bad"
+    done; \$load; systemctl start argos; exit \$bad"
 
 fw "mkdir /root/bad && tar -xzf /root/push/argos.tar.gz -C /root/bad --strip-components=1 && echo 'broken = True' >/root/bad/argos/api.py"
 state='cd / && sha256sum etc/argos/config.json etc/argos/node.json etc/argos/tls.key var/lib/argos/revisions/*'
