@@ -204,14 +204,19 @@ def _():
         socks = [socket.socket(socket.AF_INET, socket.SOCK_DGRAM) for _ in range(1000)]
     bad = 0
     for n, s in enumerate(socks):
-        s.settimeout(1)
+        s.settimeout(0.3)
         s.connect((X, 5590)), s.send(str(n).encode())
     seen = set()
     for s in socks:
-        try:
-            seen.add(json.loads(s.recv(4096))[4])
-        except (TimeoutError, OSError):
+        for _ in range(4):                           # UDP: the far side may lose some of a thousand at once, so ask again
+            try:
+                seen.add(json.loads(s.recv(4096))[4])
+                break
+            except (TimeoutError, OSError):
+                s.send(b"x")
+        else:
             bad += 1
+    for s in socks:                                  # only now: a port given back could serve another one
         s.close()
     return [] if not bad and len(seen) == 1000 else [f"{bad} sem resposta, {len(seen)} portas diferentes"]
 
