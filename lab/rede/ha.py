@@ -272,10 +272,11 @@ def _():
 
 @H("Programa do IP virtual do principal é encerrado à força", "o serviço volta sozinho e a rede não fica sem dono")
 def _():
-    a.sh("pkill -9 keepalived", check=False)
+    antes = a.estado()["starts"]["argos-keepalived"]
+    a.sh("p=$(pgrep -P $PPID keepalived); pkill -9 -P $p; kill -9 $p")     # by name it would stop the other firewall too
     time.sleep(6)
     ate(30, lambda: tem(a) != tem(b), "um só dono do IP virtual")
-    return confere_todas({f"tcp pc>{X}:80": "abre net"})
+    return e(a.estado()["starts"]["argos-keepalived"] > antes, "o programa não chegou a cair") + confere_todas({f"tcp pc>{X}:80": "abre net"})
 
 
 # ---------- coming back ----------
