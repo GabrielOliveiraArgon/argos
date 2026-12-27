@@ -196,6 +196,12 @@ at_exit() {
         # Whoever kept the network before takes the cards back now, not at the next boot.
         networkctl reload >/dev/null 2>&1 || true
         if command -v ifup >/dev/null; then ifup -a >/dev/null 2>&1; ifup -a --allow=hotplug >/dev/null 2>&1; fi
+        # What somebody had typed in by hand is in no file. What is already there is left alone.
+        sleep 3
+        ip addr restore <"$ROUTES/addr" 2>/dev/null
+        ip route restore <"$ROUTES/route4" 2>/dev/null
+        ip -6 route restore <"$ROUTES/route6" 2>/dev/null
+        rm -rf "$ROUTES"
         systemctl unmask --runtime $NM_UNITS >/dev/null 2>&1 || true
         local u
         for u in $WERE_ON; do systemctl enable --now "$u" >/dev/null 2>&1 || true; done
@@ -264,12 +270,16 @@ main() {
 
     WORK=$(mktemp -d)
     NM_STOPPED=""
-    FRESH="" WERE_ON="" FRESH_CONFIG="" FORWARDED=0
+    FRESH="" WERE_ON="" FRESH_CONFIG="" FORWARDED=0 ROUTES=""
     if [ ! -e "$DEST/current" ]; then
         FRESH=1
         # The answers of an attempt that failed go with it, or the next one would not listen to new ones.
         [ -e /etc/argos/config.json ] || FRESH_CONFIG=1
         FORWARDED=$(cat /proc/sys/net/ipv4/ip_forward)
+        ROUTES=$(mktemp -d)
+        ip addr save >"$ROUTES/addr" 2>/dev/null || true
+        ip -4 route save table main >"$ROUTES/route4" 2>/dev/null || true
+        ip -6 route save table main >"$ROUTES/route6" 2>/dev/null || true
         local u
         for u in $DISTRO_UNITS systemd-resolved NetworkManager; do
             if systemctl is-active -q "$u"; then WERE_ON="$WERE_ON $u"; fi
@@ -308,6 +318,7 @@ main() {
             case $(basename "$old") in "$VERSION" | "$PREVIOUS") ;; *) rm -rf "$old" ;; esac
         done
         FRESH=""
+        rm -rf "$ROUTES"
         say "ARGOS atualizado para a versão $VERSION."
         return
     fi
@@ -325,6 +336,7 @@ main() {
     systemctl restart argos
     panel_answers || die "O painel não respondeu. Veja: journalctl -u argos"
     FRESH=""
+    rm -rf "$ROUTES"
     if [ -e /etc/argos/setup.token ]; then
         say "Abra https://$(hostname -I | cut -d' ' -f1):8443 e use este código: $(cat /etc/argos/setup.token)"
     else
