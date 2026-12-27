@@ -33,7 +33,7 @@ if [ "$PART" = energia ] || [ "$PART" = publicada ]; then     # signed releases 
         echo "argos namespaces=\"argos-release\" $(cat "$T/key.pub")" >"$1/packaging/update/allowed_signers"
         sed -i 's#^API = .*#API = "http://127.0.0.1:9900/latest.json"#; s#^DOWNLOAD = .*#DOWNLOAD = "http://127.0.0.1:9900"#' "$1/argos/updater.py"; }
     mkdir "$T/repo"; tar -xzf "$T/push/argos.tar.gz" -C "$T/repo" --strip-components 1; ours "$T/repo"; first=$T/repo
-    if [ "$PART" = publicada ]; then first=$T/old; mkdir "$first"; git -C "$ROOT" archive "${OLD:-v0.2.1}" | tar -x -C "$first" && ours "$first" || exit 2; fi
+    if [ "$PART" = publicada ]; then first=$T/old; mkdir "$first"; git -C "$ROOT" archive "${OLD:-v0.2.2}" | tar -x -C "$first" && ours "$first" || exit 2; fi
     tar -czf "$T/push/argos.tar.gz" -C "$first" --transform 's,^\.,argos-main,' .
     git -C "$T/repo" init -qb main
     for v in $(seq 1 7); do
@@ -45,7 +45,7 @@ fi
 if [ "$PART" = mixed ]; then                         # the pair starts in the published version; the tree is the next one
     mv "$T/push/argos.tar.gz" "$T/push/new.tar.gz"; mkdir "$T/new"; tar -xzf "$T/push/new.tar.gz" -C "$T/new"
     sed -i 's/^__version__ = .*/__version__ = "9.9.9"/' "$T"/new/argos-main/argos/__init__.py; tar -czf "$T/push/new.tar.gz" -C "$T/new" argos-main
-    git -C "$ROOT" archive --prefix=argos-main/ -o "$T/push/argos.tar.gz" "${OLD:-v0.2.1}" || exit 2
+    git -C "$ROOT" archive --prefix=argos-main/ -o "$T/push/argos.tar.gz" "${OLD:-v0.2.2}" || exit 2
 fi
 sed -n '/^cat >"\$TMP\/push\/drive.py"/,/^PY$/p' "$ROOT/lab/test_install.sh" | sed '1d;$d' >"$T/push/drive.py"
 cat >"$T/push/answers.json" <<'J'
@@ -238,7 +238,7 @@ if [ "$PART" = energia ] || [ "$PART" = publicada ]; then     # the power cut in
             [ -n "$a" ] && [ "$a" = "$b" ] && quiet 1 && quiet 2 && [ "$(current 1) $(current 2)" = "$a $a" ] && return; done; return 1; }
     if [ "$PART" = publicada ]; then     # the published updater takes the pair to this code, by the button
         site() { fw 1 "grep -o '\"site_name\": *\"[^\"]*\"' /etc/argos/config.json"; }
-        was=$(current 1); name=$(site); offer 90.0.1; phase update 90.0.1; settled 900; [ "$was $a $b" = "0.2.1 90.0.1 90.0.1" ]; ok $? "a versão publicada atualiza os dois ($was, agora $a e $b)"
+        was=$(current 1); name=$(site); offer 90.0.1; phase update 90.0.1; settled 900; [ "$was $a $b" = "$(o=${OLD:-v0.2.2}; echo "${o#v}") 90.0.1 90.0.1" ]; ok $? "a versão publicada atualiza os dois ($was, agora $a e $b)"
         [ "$name" ] && [ "$(site)" = "$name" ]; ok $? "a configuração continua ($name)"
         phase role 1 master; phase role 2 backup; phase sane "depois de atualizar" 0; phase state; [ "$FAILS" = 0 ] || { look 1; look 2; }
         echo "== $FAILS falha(s)"; [ "$FAILS" = 0 ]; exit

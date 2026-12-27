@@ -86,6 +86,7 @@ Linha vazia: não foi testada aqui.
 - Uma exceção escrita dentro de uma lista já baixada só passa a valer quando a lista for baixada de novo com alguma mudança.
 - Acima de 1000 consultas de DNS por segundo de um só endereço, o excesso é ignorado e o administrador é avisado. Servidor que passe disso vai em "Aparelhos sem limite".
 - Uma instalação que falha devolve endereços, rotas, DNS e serviços. Regras de firewall digitadas à mão, sem arquivo, não voltam.
+- Em um link de 1 mega cheio por outros programas, nomes de sites podem demorar segundos ou falhar. O download das listas do próprio ARGOS deixa espaço.
 
 ## Listas de bloqueio
 

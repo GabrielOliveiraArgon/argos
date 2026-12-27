@@ -98,6 +98,6 @@ Se a energia cair durante a atualização e a versão antiga voltar, aperte Atua
 - Safari e Edge.
 - Painel aberto por 48 horas seguidas. A conexão que morre em silêncio foi simulada.
 - Suspensão de um computador de verdade.
-- Energia cortada enquanto o Debian baixa ou instala pacotes.
+- Energia cortada de verdade enquanto o Debian instala pacotes. O estado que o corte deixa foi simulado, e o instalador termina o serviço.
 - Atualização cortada saindo da 0.2.1 publicada: o programa antigo ainda tem uma janela curta sem a proteção.
 - Uma pessoa leiga de verdade usando o painel. Os cliques foram contados pelo teste.
