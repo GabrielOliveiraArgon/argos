@@ -116,6 +116,7 @@ fetch() { # source ref -> $RELEASES/.new, and VERSION
         die "Esta versão do ARGOS não abre neste Debian. Nada foi trocado."
     [[ $VERSION =~ ^[0-9]+\.[0-9]+\.[0-9]+[a-z0-9.-]*$ ]] || die "Número de versão inesperado: $VERSION"
     python3 -m compileall -q "$new/argos"
+    sync                                       # a power cut after the switch must not find empty files
 }
 
 point_to() { # release name; the link changes in one step
@@ -159,6 +160,7 @@ place_files() {
         { echo "# BEGIN ARGOS"; cat "$add"; echo "# END ARGOS"; } >>"$APPARMOR/$profile"
         if command -v apparmor_parser >/dev/null; then apparmor_parser -r "/etc/apparmor.d/$profile" || true; fi
     done
+    sync                                       # an empty unit file reads as masked, and ARGOS would not start again
 }
 
 # argos-dnsmasq and argos-ulogd stay out: ARGOS starts them, DHCP only on the active firewall.

@@ -282,6 +282,34 @@ def test_power_cut(box, phase, sound, link, result):
     assert up.rejected() == ([NEW] if phase == "trial" and not sound else [])
 
 
+def test_way_back_is_on_the_disk_before_the_switch(box, monkeypatch):
+    """The power went 4 s after the start: the copy of argos.service was still in memory, came back empty and undo
+    put it over the good one. systemd calls an empty unit masked, and ARGOS did not start again."""
+    box.put(NEW)
+    synced, fsync, run = set(), os.fsync, up.subprocess.run
+    monkeypatch.setattr(up.os, "fsync", lambda fd: (synced.add(os.fstat(fd).st_ino), fsync(fd))[1])
+
+    def cut(cmd, *a, **k):
+        if cmd[0] != "bash":
+            return run(cmd, *a, **k)
+        for path in (up.DIR / "before").rglob("*"):
+            if path.is_file() and path.stat().st_ino not in synced:
+                path.write_bytes(b"")                    # what ext4 leaves behind
+        raise KeyboardInterrupt
+    monkeypatch.setattr(up.subprocess, "run", cut)
+    with pytest.raises(KeyboardInterrupt):
+        up.install(NEW)
+    monkeypatch.setattr(up.subprocess, "run", run)
+    up.work("install", NEW)
+    assert (box.fs / "argos-x.service").read_text() == "old\n" and box.link() == "releases/0.1.0"
+
+
+@pytest.mark.parametrize("name", ["fetch", "place_files"])
+def test_installer_leaves_nothing_in_memory(name):
+    body = (Path(__file__).parents[1] / "install.sh").read_text().partition(f"\n{name}() {{")[2].partition("\n}\n")[0]
+    assert body.splitlines()[-1].split()[0] == "sync"
+
+
 def test_sound(box, monkeypatch):
     monkeypatch.undo()
     monkeypatch.setattr(up, "ALIVE", box.fs / "alive")
