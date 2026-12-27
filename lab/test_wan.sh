@@ -176,7 +176,8 @@ fw 'for i in $(seq 100); do ip a show ppp_wan1 2>/dev/null | grep -q "10.20.0.1/
 fw 'for i in $(seq 100); do ip route show table 102 | grep -q "dev ppp_wan1" && ip rule | grep -q "^1102:" && exit 0; sleep .3; done; exit 1'; check "PPPoE link up and routed" $?
 fw "nft add rule inet argos nat iifname br0 masquerade; nft add rule inet argos post ct state new oifname ppp_wan1 ct mark set 0x102"
 fw 'for i in $(seq 100); do grep -q 3 /sys/class/net/lan0/brport/state && exit 0; sleep .1; done; exit 1'; check "bridge forwards within 10 s" $?
-w=$(client 'python3 /root/c.py spread'); [ "$w" = 10.10.1.2 ]; check "clients reach the internet through the bridge ($w)" $?
+# The cable of link 1 was out a moment ago: it takes the traffic back after its 20 s of clean probes.
+for _ in $(seq 40); do w=$(client 'python3 /root/c.py spread'); [ "$w" = 10.10.1.2 ] && break; sleep 1; done; [ "$w" = 10.10.1.2 ]; check "clients reach the internet through the bridge ($w)" $?
 T0=$(now); lab link "$LAB" fw1 wan0 off; r=$(wait_event 'Link 1 caiu' 20); sleep 1
 w=$(client 'python3 /root/c.py spread'); [[ "$w" == 10.20.0.1* ]]; check "failover from cable to PPPoE ($w)" $?
 lab link "$LAB" fw1 wan0 on
