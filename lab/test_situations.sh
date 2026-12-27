@@ -185,6 +185,7 @@ span() { printf '%02d:00-%02d:59' $(((NOW + $1 + 24) % 24)) $(((NOW + $1 + 24) %
 base | with "$WAN; P['balcao']['schedule'] = {'start': '$(span 3 | cut -d- -f1)', 'end': '$(span 3 | cut -d- -f2)', 'also': ['$(span 0)']}" | put; echo "$(apply)" | grep -v applied
 is "P29: the second period of the day filters now" "$(ask 192.168.50.5 www.youtube.com)" "NXDOMAIN"
 base | with "$WAN; P['balcao']['schedule'] = {'start': '$(span 3 | cut -d- -f1)', 'end': '$(span 3 | cut -d- -f2)', 'also': ['$(span 5)']}" | put; echo "$(apply)" | grep -v applied
+daemon; ready; sleep 2                       # in the product the same process does both; here the daemon still had the old schedule
 is "P29: outside both, it does not" "$(ask 192.168.50.5 www.youtube.com)" "NOERROR 203.0.113.80"
 lab ssh "$N" fw1 "nft delete table inet argos; systemctl stop drv"
 
@@ -258,7 +259,7 @@ R=$(lab ssh "$N" client "python3 /root/leases.py 500") && ok "P10: $R" || bad "P
 good "P10: the names answer meanwhile" "$(cat /tmp/argos-q-$$)" 'r["lost"] == 0'; is "P10: the DNS did not restart" "$([ "$P0" = "$(pid)" ] && echo same)" "same"
 GET='dhclient -1 -v -sf /bin/true -lf /var/lib/dhcp/dhclient.lab.leases -pf /run/dhclient.lab.pid lan0 >/tmp/o 2>&1; pkill dhclient; awk "/fixed-address/{gsub(/;/,\"\"); a=\$2}END{print a}" /var/lib/dhcp/dhclient.lab.leases'
 A=$(lab ssh "$N" client "rm -f /var/lib/dhcp/dhclient.lab.leases; $GET")
-lab ssh "$N" client "ip link add link lan0 name lan0.20 address 52:54:00:20:20:20 type vlan id 20; ip link set lan0.20 up"; lab ssh "$N" fw1 "ip link add link lan0 name lan0.20 type vlan id 20; ip addr add 192.168.70.1/24 dev lan0.20; ip link set lan0.20 up"
+lab ssh "$N" client "ip link add link lan0 name lan0.20 address 52:54:00:20:20:20 type vlan id 20; ip link set lan0.20 up; ip link set lan0 promisc on"; lab ssh "$N" fw1 "ip link add link lan0 name lan0.20 type vlan id 20; ip addr add 192.168.70.1/24 dev lan0.20; ip link set lan0.20 up"
 TWO="c['interfaces'].append({'id': 'opt1', 'device': 'lan0.20', 'role': 'opt', 'mode': 'static', 'addresses': {'a': ['192.168.70.1/24']}}); c['dhcp'].append({'id': 'adm', 'interface': 'opt1', 'range_start': '192.168.70.10', 'range_end': '192.168.70.20'})"
 base | with "$(scope 230 "; $TWO")" | put; apply; sleep 2
 is "P34: another range added: the address stays" "$(lab ssh "$N" client "$GET")" "$A"
