@@ -570,3 +570,25 @@ def test_who_may_do_what(ready, monkeypatch, tmp_path):
     assert 1 <= len(looks) <= 3                      # twelve people pressing at once do not make a queue of twelve rounds
     ready.admin.post("/api/diagnosis/auto", json={"on": False})
     assert ready.viewer.get("/api/diagnosis").json()["auto"] is False and ready.admin.get("/api/diagnosis/report").status_code == 200
+
+
+def test_the_round_after_a_repair_looks_at_everything(monkeypatch):
+    """Files are looked at every ten minutes: without this, what was repaired would stay on the screen and be repaired again."""
+    import asyncio
+    seen, waits = [], []
+    fake = SimpleNamespace(soon=False, full_at=time.monotonic())
+
+    def looked(full):
+        seen.append(full)
+        fake.soon = len(seen) == 2
+    fake.look = looked
+
+    async def sleep(s):
+        waits.append(s)
+        if len(waits) == 5:
+            raise asyncio.CancelledError
+    monkeypatch.setattr(D, "service", fake)
+    monkeypatch.setattr(D.asyncio, "sleep", sleep)
+    with pytest.raises(asyncio.CancelledError):
+        asyncio.run(D.run(None))
+    assert seen == [False, False, True, False] and waits == [20, 60, 10, 60, 60]

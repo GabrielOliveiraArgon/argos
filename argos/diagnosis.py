@@ -679,13 +679,12 @@ def router(engine: Any, ctx: Context) -> APIRouter:
 
 async def run(ctx: Context) -> None:
     await asyncio.sleep(20)                          # the links take a few seconds to prove themselves
+    soon = False                                     # something was just repaired: see whether it worked, files included
     while True:
         if service:
             try:
-                await asyncio.to_thread(service.look, time.monotonic() - service.full_at >= FULL_S)
+                await asyncio.to_thread(service.look, soon or time.monotonic() - service.full_at >= FULL_S)
             except Exception:
                 log.exception("diagnosis")
-        soon = bool(service and service.soon)        # something was just repaired: see whether it worked
-        if service:
-            service.soon = False
+            soon, service.soon = service.soon, False
         await asyncio.sleep(10 if soon else QUICK_S)

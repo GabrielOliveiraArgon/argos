@@ -186,8 +186,10 @@ def heals(n="1"):
     until(150, lambda: float(fw("ps -o etimes= -p $(systemctl show -P MainPID argos)", n).split()[0]) > 125)      # it waits two minutes after starting
     rev = a.call("GET", "/api/config")[1]["revision"]
 
-    def alone(text, break_, good, seconds=170, broken=None):
+    def alone(text, break_, good, seconds=170, broken=None, said=""):
         out = fw(break_, n)
+        if said:
+            check(f"{text}: quebrou de verdade", said in out, out)
         if broken:
             check(f"{text}: quebrou de verdade", until(15, broken), out)
         t = time.time(); r = until(seconds, good); check(f"{text}: voltou sozinho", r, out)
@@ -195,7 +197,7 @@ def heals(n="1"):
     active = lambda unit: fw(f"systemctl is-active argos-{unit}", n).strip() == "active"
     if n == 1:
         alone("DNS parado", "systemctl stop argos-unbound", lambda: active("unbound") and ask("loja.example.com"), broken=lambda: not ask("loja.example.com"))
-        alone("DHCP parado", "systemctl stop argos-dnsmasq", lambda: active("dnsmasq"), broken=lambda: not active("dnsmasq"))
+        alone("DHCP parado", "systemctl stop argos-dnsmasq; systemctl is-active argos-dnsmasq", lambda: active("dnsmasq"), said="inactive")
         alone("repasse do Linux desligado", "sysctl -w net.ipv4.ip_forward=0", lambda: opens(OTHER), broken=lambda: not opens(OTHER))
         alone("regras apagadas direto no Linux", "nft flush chain inet argos forward", lambda: opens(OTHER), broken=lambda: not opens(OTHER))
     alone("registro dos bloqueios parado", "systemctl stop argos-ulogd", lambda: active("ulogd"))
@@ -212,7 +214,7 @@ def heals(n="1"):
     def told():
         nonlocal auto
         auto = [x["text"] for x in b.call("GET", "/api/diagnosis/history")[1] if x["how"] == "auto"]
-        return len(auto) >= (6 if n == 1 else 4)
+        return len(auto) >= (4 if ALONE or n == 2 else 5)         # DNS and DHCP come back even sooner, by the watch of their own modules
     check("cada correção está no histórico", until(90, told), auto); print("INFO histórico:", auto)
 
 
