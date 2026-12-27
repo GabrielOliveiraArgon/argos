@@ -180,12 +180,14 @@ is "P42: the firewall chooses by MAC too" "$(lab ssh "$N" fw1 "nft list table in
 lab ssh "$N" client "ip route replace 8.8.8.8 via 192.168.50.2; ip route replace 1.0.0.1 via 192.168.50.2"
 is "P25: a question to 8.8.8.8 is answered by ARGOS" "$(ask $D servidor.lan A 8.8.8.8) $(ask $D so-mac.example A 1.0.0.1)" "NOERROR 192.168.50.7 NXDOMAIN"
 is "P25: over TCP too" "$(lab ssh "$N" client "dig +tcp +short -b $D @8.8.8.8 servidor.lan")" "192.168.50.7"
-NOW=$(lab ssh "$N" fw1 "TZ=America/Sao_Paulo date +%H")
+NOW=$(lab ssh "$N" fw1 "TZ=America/Sao_Paulo date +%-H")
 span() { printf '%02d:00-%02d:59' $(((NOW + $1 + 24) % 24)) $(((NOW + $1 + 24) % 24)); }
+lab ssh "$N" fw1 "systemctl stop drv"         # in the product one process does both; here the daemon would put the old schedule back
 base | with "$WAN; P['balcao']['schedule'] = {'start': '$(span 3 | cut -d- -f1)', 'end': '$(span 3 | cut -d- -f2)', 'also': ['$(span 0)']}" | put; echo "$(apply)" | grep -v applied
-is "P29: the second period of the day filters now" "$(ask 192.168.50.5 www.youtube.com)" "NXDOMAIN"
+daemon; ready; sleep 2
+is "P29: the second period of the day filters now" "$(ask 192.168.50.5 www.youtube.com)" "NXDOMAIN"; lab ssh "$N" fw1 "systemctl stop drv"
 base | with "$WAN; P['balcao']['schedule'] = {'start': '$(span 3 | cut -d- -f1)', 'end': '$(span 3 | cut -d- -f2)', 'also': ['$(span 5)']}" | put; echo "$(apply)" | grep -v applied
-daemon; ready; sleep 2                       # in the product the same process does both; here the daemon still had the old schedule
+daemon; ready; sleep 2
 is "P29: outside both, it does not" "$(ask 192.168.50.5 www.youtube.com)" "NOERROR 203.0.113.80"
 lab ssh "$N" fw1 "nft delete table inet argos; systemctl stop drv"
 

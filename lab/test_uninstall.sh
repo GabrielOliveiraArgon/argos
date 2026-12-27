@@ -45,7 +45,7 @@ fw "$STATE" >"$T/after"; diff "$T/before" "$T/after" && ok "P64: installation in
 
 setsid "${PYTHON:-python3}" "$ROOT/lab/lab.py" ssh "$L" fw1 "cd /; bash /root/push/install.sh --source /root/push/argos.tar.gz --answers /root/push/answers.json" >/dev/null 2>&1 &
 for _ in $(seq 60); do fw "test -e /opt/argos/current" && break; sleep 0.3; done; kill -KILL -- -$! 2>/dev/null
-for _ in $(seq 90); do fw "pgrep -f push/install.sh" >/dev/null || break; sleep 1; done; sleep 5
+for _ in $(seq 90); do fw "! pgrep -f push/install.sh" >/dev/null 2>&1 && break; sleep 1; done; sleep 2      # no answer from the machine is not an end
 if fw "test -e /opt/argos/current"; then ok "P64: the terminal was closed: the installation went on to the end"; fw "bash /root/push/install.sh --uninstall --purge" >/dev/null; else
 fw "$STATE" >"$T/after"; diff "$T/before" "$T/after" && ok "P64: the terminal was closed half way: as it was" || bad "P64: the terminal was closed half way"; fi
 
