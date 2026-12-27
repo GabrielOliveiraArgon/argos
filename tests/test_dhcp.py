@@ -1,3 +1,4 @@
+import json
 import shutil
 import time
 
@@ -59,8 +60,10 @@ def test_leases(tmp_path, monkeypatch):
     assert [(x["address"], x["static"]) for x in got] == [("192.168.50.20", True), ("192.168.50.101", False)]
 
 
-def test_only_the_active_node_serves(monkeypatch):
+def test_only_the_active_node_serves(tmp_path, monkeypatch):
     calls = []
+    monkeypatch.setattr(H, "LEASES", tmp_path / "dhcp.leases")
+    monkeypatch.setattr(H, "GIVEN", tmp_path / "dhcp.json")
 
     class R:
         returncode, stderr = 0, ""
@@ -76,3 +79,36 @@ def test_only_the_active_node_serves(monkeypatch):
     assert calls[-1] == "restart" and m.serving
     m.apply(config(), "a", [])
     assert calls[-1] == "is-active"                  # nothing changed, nothing restarted
+
+
+def test_the_other_firewall_knows_what_was_given(tmp_path, monkeypatch):
+    """Without it the reserve gives the same address to a second computer, and the first firewall does it when it returns."""
+    monkeypatch.setattr(H, "LEASES", tmp_path / "dhcp.leases")
+    monkeypatch.setattr(H, "GIVEN", tmp_path / "shared/dhcp.json")
+    active = []
+    monkeypatch.setattr(H, "run", lambda *a, **k: type("R", (), {"returncode": 0 if a[1] == "restart" or active else 3, "stderr": ""}))
+    pc = "2000000000 52:54:00:00:00:0{} 192.168.50.{} pc 01:52".format
+    H.LEASES.write_text(pc(1, 101) + "\n" + pc(2, 102) + "\n" + pc(3, 103) + "\nduid 00:01\n")
+    H.GIVEN.parent.mkdir()
+    H.GIVEN.write_text(json.dumps({"leases": [pc(1, 105), pc(4, 102), "evil\ndhcp-script=/x", 7]}))     # 1 moved, 102 has another owner
+    m = H.DhcpModule()
+    m.state = {"ha_role": "backup"}
+    m.apply(config(), "a", [])
+    assert pc(2, 102) in H.LEASES.read_text()        # the reserve only waits
+    m.state["ha_role"] = "master"
+    m.apply(config(), "a", [])
+    now = [pc(1, 105), pc(4, 102), pc(3, 103)]
+    assert H.LEASES.read_text().splitlines() == now and json.loads(H.GIVEN.read_text())["leases"] == now
+    active.append(1)
+    H.LEASES.write_text(pc(5, 106) + "\n")           # dnsmasq goes on: its file is never touched while it runs
+    m.apply(config(), "a", ["x"])
+    assert H.LEASES.read_text() == pc(5, 106) + "\n" and json.loads(H.GIVEN.read_text())["leases"] == [pc(5, 106)]
+    active.clear()
+    for damaged in ("{", "[]", '{"leases": 7}'):
+        H.GIVEN.write_text(damaged)
+        m.apply(config(), "a", [])
+        assert H.LEASES.read_text() == pc(5, 106) + "\n" and m.serving
+    H.LEASES.unlink()
+    H.GIVEN.unlink()
+    m.apply(config(vip=False), "a", ["x"])
+    assert not H.GIVEN.exists() and not H.LEASES.exists()                                          # alone: nothing to copy
