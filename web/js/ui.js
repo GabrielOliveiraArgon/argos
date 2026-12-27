@@ -78,6 +78,9 @@ export function failed(err, retry) {
   return el;
 }
 
+/** Is somebody marking text in here to copy it? A live screen waits with its redraw. */
+export const selecting = (el) => { const s = getSelection(); return !s.isCollapsed && el.contains(s.anchorNode); };
+
 /** Skeleton while loading, then content, empty state or an error with a retry. */
 export async function load(el, get, draw, signal) {
   mount(el, skeleton());

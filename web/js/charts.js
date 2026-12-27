@@ -1,7 +1,7 @@
 import { h, mount, btn, load } from "./ui.js";
 import { api, qs } from "./api.js";
 import { now } from "./state.js";
-import { time, stamp } from "./format.js";
+import { time, stamp, tick } from "./format.js";
 
 function ticks(max, binary) {
   const raw = (max || 1) / 4, p = 10 ** Math.floor(Math.log10(raw)), step = [1, 2, 2.5, 5, 10].find((s) => s * p >= raw) * p;
@@ -26,7 +26,7 @@ export function lineChart(series, { fmt, height = 190, max: cap, label, area = s
     const path = (pts) => { let d = "", pen = false; for (const [t, v] of pts) { if (v == null) { pen = false; continue; } d += `${pen ? "L" : "M"}${X(t).toFixed(1)} ${Y(v).toFixed(1)}`; pen = true; } return d; };
     const nx = Math.max(2, Math.min(6, Math.floor((W - L) / 110))), cross = h("g", { visibility: "hidden" }), step = (t1 - t0) / (nx - 1);
     const long = t1 - t0 > 86400 * 1.5;
-    const xl = (t) => new Date(t * 1000).toLocaleString("pt-BR", long ? { day: "2-digit", month: "2-digit" } : { hour: "2-digit", minute: "2-digit" });
+    const xl = (t) => tick(t, long);
     const svg = h("svg", { viewBox: `0 0 ${W} ${height}`, height, tabindex: 0, role: "img", "aria-label": `${label}. Use as setas para ler os valores.` },
       ys.map((v) => [h("line.g", { x1: L, x2: W - R, y1: Y(v), y2: Y(v) }), h("text", { x: L - 8, y: Y(v) + 4, "text-anchor": "end" }, fmt(v))]),
       Array.from({ length: nx }, (_, i) => h("text", { x: X(t0 + i * step), y: height - 4, "text-anchor": i === 0 ? "start" : i === nx - 1 ? "end" : "middle" }, xl(t0 + i * step))),

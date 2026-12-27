@@ -1,7 +1,7 @@
 #!/bin/bash
 # The whole system: installs the pair as a person would and uses it through the panel's API and from a computer behind it.
 #   ARGOS_LAB_DIR=... ARGOS_LAB_LIMIT=3600 lab/lab.py turn int lab/test_all.sh int      PYTHON: interpreter with pycdlib. KEEP=1 leaves it up.
-# PART: 1 (default) installs, uses and cuts cables; 2 is attack, bad luck and load; import brings an invented pfSense backup to a single firewall, pair to two, ui opens the panel, crowd slows both links, solo starts with one firewall.
+# PART: 1 (default) installs, uses and cuts cables; humano and humano2 are a person who does it wrong; 2 is attack, bad luck and load; import brings an invented pfSense backup to a single firewall, pair to two, ui opens the panel, crowd slows both links, solo starts with one firewall.
 set -u
 L=${1:?lab name}; ROOT=$(cd "$(dirname "$0")/.." && pwd); T=$(mktemp -d); FAILS=0; PART=${PART:-1}
 [ "$PART" = 2 ] && export ARGOS_LAB_MEM=${ARGOS_LAB_MEM:-1024}
@@ -26,6 +26,17 @@ lab up "$L" fw1 fw2 client isp || exit 2
 mkdir "$T/push"
 tar -czf "$T/push/argos.tar.gz" -C "$ROOT" --exclude .git --exclude __pycache__ --exclude .pytest_cache --transform 's,^\.,argos-main,' .
 cp "$ROOT/install.sh" "$T/push/"
+if [ "$PART" = humano2 ]; then                       # signed releases of this same code, to cut the power in the middle of them
+    mkdir "$T/repo"; tar -xzf "$T/push/argos.tar.gz" -C "$T/repo" --strip-components 1; ssh-keygen -q -t ed25519 -N '' -f "$T/key"
+    echo "argos namespaces=\"argos-release\" $(cat "$T/key.pub")" >"$T/repo/packaging/update/allowed_signers"
+    tar -czf "$T/push/argos.tar.gz" -C "$T/repo" --transform 's,^\.,argos-main,' .
+    git -C "$T/repo" init -qb main
+    for v in $(seq 1 6); do
+        sed -i "s/^__version__ = .*/__version__ = \"90.0.$v\"/" "$T/repo/argos/__init__.py"
+        git -C "$T/repo" add -A && git -C "$T/repo" -c user.name=lab -c user.email=lab@example.com commit -qm "$v" &&
+            ARGOS_RELEASE_KEY=$T/key bash "$T/repo/packaging/release.sh" build "90.0.$v" "$T/push" || exit 2
+    done
+fi
 sed -n '/^cat >"\$TMP\/push\/drive.py"/,/^PY$/p' "$ROOT/lab/test_install.sh" | sed '1d;$d' >"$T/push/drive.py"
 cat >"$T/push/answers.json" <<'J'
 {"site_name": "Cartorio de Teste", "state": "SP", "class": 3,
@@ -132,6 +143,43 @@ if [ "$PART" = ui ]; then                            # the panel in a browser of
     screen tests/ui/screens.mjs real; screen CUT="ssh $(to_client) root@127.0.0.1 'ip link set lan0 down; sleep 12; ip link set lan0 up; ip route replace default via 192.168.50.1'" tests/ui/real.mjs
     phase protocols
     fw 1 'grep -h "^dhcp-option=tag:lan,160," -r /etc/argos/rendered; journalctl -u argos -p warning -o cat | tail -20'
+    echo "== $FAILS falha(s)"; [ "$FAILS" = 0 ]; exit
+fi
+if [ "$PART" = humano ]; then                        # a person who presses the wrong thing at the worst moment
+    phase role 1 master; phase filter; phase wrong_files; phase lockout; phase both; phase state
+    cut() { # what, seconds after the click, firewalls that lose power
+        local x; echo "== $1: energia cai $2 s depois do clique ($3)"
+        lab ssh "$L" client "systemctl stop cut 2>/dev/null; rm -f /root/antes.json; systemd-run -q --collect --unit=cut python3 /root/all_client.py cut $1; for i in \$(seq 100); do test -s /root/antes.json && exit; sleep 0.1; done"
+        sleep "$2"; for x in $3; do lab kill "$L" "$x" & done; wait; for x in $3; do lab up "$L" "$x" >/dev/null 2>&1; done; phase sane "$1, corte em $2 s ($3)"
+    }
+    for d in 0 0.4 1 2 4; do cut aplicar $d "fw1 fw2"; done
+    for d in 0.2 1.5 3; do cut confirmar $d "fw1 fw2"; done
+    for d in 0 0.7 2 5; do cut restaurar $d "fw1 fw2"; done
+    for d in 0.5 2; do cut importar $d "fw1 fw2"; done
+    cut aplicar 1 fw1; phase role 1 master; phase state
+    echo "== $FAILS falha(s)"; [ "$FAILS" = 0 ]; exit
+fi
+if [ "$PART" = humano2 ]; then                       # cables in the wrong card, and the power cut in the middle of an update
+    phase role 1 master; phase filter
+    swap() { lab cable "$L" fw1 "$1" "$2"; lab cable "$L" fw1 "$2" "$1"; }      # and the same call puts them back
+    for pair in "lan0 wan0" "wan0 wan1" "lan0 sync0"; do
+        set -- $pair; echo "== cabos trocados no firewall 1: $1 e $2"; swap $1 $2; sleep 25
+        phase broken "cabos $1 e $2 trocados"; lab cable "$L" fw1 $1 $1; lab cable "$L" fw1 $2 $2
+        phase role 1 master; phase sane "cabos $1 e $2 de volta" 0
+    done; phase state
+
+    current() { fw 1 'basename $(readlink /opt/argos/current)'; }
+    n=0; for d in 1 4 8 14 25; do                    # the updater itself, power cut at five moments
+        n=$((n + 1)); v=90.0.$n; old=$(current); echo "== atualização para a $v: energia cai em $d s"
+        lab push "$L" client "$T/push/argos-$v.tar.gz" /root/n.tar.gz; lab push "$L" client "$T/push/argos-$v.tar.gz.sig" /root/n.sig
+        lab ssh "$L" client "scp -q $(echo "$KEY" | sed 's/^ssh -n //') /root/n.tar.gz root@192.168.50.2:/var/lib/argos/update/argos-$v.tar.gz; scp -q $(echo "$KEY" | sed 's/^ssh -n //') /root/n.sig root@192.168.50.2:/var/lib/argos/update/argos-$v.tar.gz.sig"
+        fw 1 "cd /; PYTHONPATH=/opt/argos/current python3 -P -c 'from argos import updater; updater.launch(\"install\", \"$v\")'"; ok $? "a atualização começa"
+        sleep $d; lab kill "$L" fw1; lab up "$L" fw1 >/dev/null 2>&1
+        fw 1 'for i in $(seq 150); do test -e /etc/systemd/system/argos-update.service || exit 0; sleep 2; done; exit 1'; ok $? "corte em $d s: a atualização termina ou desfaz sozinha"
+        now=$(current); [ "$now" = "$v" ] || [ "$now" = "$old" ]; ok $? "corte em $d s: fica uma versão inteira (era $old, ficou $now)"
+        fw 1 "test \"\$(cd /; PYTHONPATH=/opt/argos/current python3 -P -c 'import argos; print(argos.__version__)')\" != '' && systemctl is-active -q argos argos-firewall argos-keepalived"; ok $? "corte em $d s: serviços no ar"
+        phase role 1 master; phase sane "atualização cortada em $d s" 0
+    done
     echo "== $FAILS falha(s)"; [ "$FAILS" = 0 ]; exit
 fi
 if [ "$PART" = 2 ]; then

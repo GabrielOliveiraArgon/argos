@@ -625,5 +625,106 @@ def phase_flood(n):
     phase_memory()
 
 
+# ---------- a person who does it wrong ----------
+MARK = "/root/antes.json"
+
+
+def settled():
+    """Signed in, with the document of now; None while the panel does not answer or a change waits."""
+    a = Api()
+    if a.call("POST", "/api/login", {"username": "admin", "password": PASSWORD})[0] != 200:
+        return None
+    code, d = a.call("GET", "/api/config")
+    return (a, d) if code == 200 and not d.get("pending") else None
+
+
+def phase_cut(kind):
+    """Starts something that must not be interrupted, and leaves. The power goes right after."""
+    a = Api().signed(); d = a.call("GET", "/api/config")[1]
+    before = d["config"]
+    after = json.loads(json.dumps(before)); after["system"]["site_name"] = f"Corte {int(time.time())}"
+    if kind == "restaurar":
+        file = json.dumps(a.call("POST", "/api/backup", {"passphrase": "frase-de-teste-longa"})[1])
+        a.change(lambda c: c["system"].update(site_name="Depois do backup"))
+        after, before = before, a.call("GET", "/api/config")[1]["config"]
+    json.dump([before, after], open(MARK, "w"))
+    print(f"     {kind}: começa", flush=True)
+    if kind == "importar":
+        r = a.call("POST", "/api/import/pfsense", {"file": PAIR, "devices": {"em0": "wan0", "em1": "lan0", "em2": "sync0"},
+                   "peer": {"lan": "192.168.50.3/24", "wan": "10.10.1.3/24"}, "check": False}, timeout=90)
+    elif kind == "restaurar":
+        r = a.call("POST", "/api/backup/restore", {"file": file, "passphrase": "frase-de-teste-longa"}, timeout=90)
+    else:
+        r = a.call("POST", "/api/config/apply", {"config": after, "base_revision": d["revision"], "comment": "corte"}, timeout=90)
+    if kind == "confirmar" and r[0] == 200:
+        a.call("POST", "/api/config/confirm", {})
+
+
+def phase_sane(what, exact="1"):
+    """After the accident nobody typed anything: whole configuration, old or new, the internet and the names work."""
+    t = time.time(); got = until(200, settled)
+    if not check(f"{what}: o painel volta e não há nada pela metade", got):
+        return
+    print(f"MEASURED {what}: painel de volta em {time.time() - t:.0f} s")
+    now = got[1]["config"]
+    if exact == "1":
+        before, after = json.load(open(MARK))
+        check(f"{what}: a configuração é a de antes ou a nova, inteira", now in (before, after), now["system"]["site_name"])
+        print("     ficou a", "nova" if now == after else "de antes")
+    check(f"{what}: a internet sai", until(60, lambda: opens(WEB)))
+    check(f"{what}: os nomes resolvem", until(60, lambda: ask("www.gov.br") == [WEB]), ask("www.gov.br"))
+    check(f"{what}: a pessoa consegue salvar de novo", until(60, lambda: got[0].change(lambda c: c["system"].update(site_name="Teste"))[0] == 200))
+
+
+def phase_lockout():
+    """Rules and choices that would close the door of the panel."""
+    a = Api().signed(); d = a.call("GET", "/api/config")[1]; json.dump([d["config"], d["config"]], open(MARK, "w"))
+    code, x = a.change(lambda c: (c["firewall"].update(rules=[]), rule(c, id="tudo", action="drop"), rule(c, id="entra", action="drop", direction="input")))
+    check("apagar todas as regras e bloquear tudo da rede: aplica", code == 200, (code, x))
+    check("  e o painel continua abrindo", until(10, settled) and not opens(OTHER))
+    a = Api().signed(); a.change(lambda c: c.update(firewall=d["config"]["firewall"])); check("  e dá para desfazer pelo painel", until(20, lambda: opens(OTHER) or opens(WEB)))
+    for text, edit in (("painel só pela internet", lambda c: c["system"].update(web_interfaces=["wan1"])),
+                       ("placa da rede desligada", lambda c: next(i for i in c["interfaces"] if i["role"] == "lan").update(enabled=False)),
+                       ("IP da rede trocado por outro", lambda c: [i.update(addresses={"a": ["10.77.0.2/24"], "b": ["10.77.0.3/24"]}) for i in c["interfaces"] if i["role"] == "lan"]),
+                       ("porta do painel trocada", lambda c: c["system"].update(web_port=9443))):
+        a = Api().signed(); code, x = a.change(edit, confirm=False)
+        if code == 200:
+            t = time.time(); back = until(330, settled)
+            check(f"{text}: sem confirmação, volta sozinho", back and back[1]["config"] == d["config"], (code, x))
+            print(f"MEASURED {text}: painel de volta em {time.time() - t:.0f} s")
+        else:
+            check(f"{text}: é recusado com explicação", code == 422 and "Traceback" not in str(x), (code, x))
+            print("     ", str(x)[:260])
+    check("depois de tudo, a rede sai", until(60, lambda: opens(WEB)))
+
+
+def phase_both():
+    """Two people, one on each firewall, at the same moment, ten times."""
+    fine = 0
+    for n in range(10):
+        two = [Api(f"https://192.168.50.{k}:8443").signed() for k in (2, 3)]
+        got = [None, None]
+
+        def press(k):
+            got[k] = two[k].change(lambda c: c["system"].update(site_name=f"Pessoa {k + 1} vez {n}"))
+        ts = [threading.Thread(target=press, args=(k,)) for k in (0, 1)]
+        [t.start() for t in ts]; [t.join() for t in ts]
+        fine += any(r[0] == 200 for r in got) and all(r[0] in (200, 403, 409, 421, 422, 503) for r in got)
+        if n == 0:
+            print("     respostas:", [(r[0], str(r[1])[:160]) for r in got])
+    check("os dois firewalls mexidos ao mesmo tempo, 10 vezes: um vale e o outro é avisado", fine == 10, fine)
+
+
+def phase_wrong_files():
+    """What people pick by mistake in the import and restore screens."""
+    a = Api().signed(); before = a.call("GET", "/api/config")[1]
+    for text, f in (("vazio", ""), ("foto", "\x89PNG\r\n" + "\0" * 3000), ("planilha", "nome;ip\na;1.1.1.1"), ("XML cortado", PF[:700]), ("outro XML", "<html><body/></html>"), ("JSON de outra coisa", '{"a": [1, 2]}')):
+        for path, body in (("import/pfsense", {"file": f, "devices": {}, "check": True}), ("backup/restore", {"file": f, "passphrase": "frase-de-teste-longa"})):
+            code, x = a.call("POST", "/api/" + path, body)
+            errors = x.get("errors") if isinstance(x, dict) else None
+            check(f"arquivo errado ({text}) em {path}: recusado com explicação", (code in (400, 409, 422) or code == 200 and errors) and "Traceback" not in str(x), (code, x))
+    check("e nada mudou", a.call("GET", "/api/config")[1] == before)
+
+
 globals()["phase_" + sys.argv[1]](*sys.argv[2:])
 sys.exit(bool(failed))

@@ -15,4 +15,5 @@ node screens.mjs empty $((F+2)) & a=$!
 node screens.mjs fail $((F+3)) & b=$!
 node screens.mjs viewer $((F+4)) & c=$!
 wait $a || r=1; wait $b || r=1; wait $c || r=1
+node humano.mjs $((F+10)) || r=1      # a clumsy person, on the real API; alone, because it measures time
 exit $r

@@ -362,7 +362,7 @@ def create_app(engine: Engine, ctx: Context, *, metrics, wizard, setup_cli, sync
 
     @app.exception_handler(Exception)
     async def _crash(_, e: Exception):               # starlette logs the traceback
-        return failure(500, "erro interno, veja os registros do sistema", "internal")
+        return failure(500, "Algo deu errado no ARGOS. Confira como ficou antes de repetir. Se continuar, reinicie este firewall ou peça ajuda.", "internal")
 
     def who(request: Request) -> str:
         return request.scope["argos_user"][0]
@@ -587,7 +587,7 @@ def create_app(engine: Engine, ctx: Context, *, metrics, wizard, setup_cli, sync
         """Shared by every open page, so its cost does not grow with them."""
         with cache_lock:
             if time.monotonic() - cache["at"] < STATUS_S * 0.9:
-                return cache["value"]
+                return {**cache["value"], "dns_paused_until": ctx.state.get("dns_paused_until")}      # the button that ends it must see it end
             cfg, state, units = engine.running_config(), ctx.state, services()
             peer = state.get("peer")
             warnings = [f"O serviço {u} falhou" for u, s in units.items() if s == "failed"]

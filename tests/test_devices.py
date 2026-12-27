@@ -561,3 +561,8 @@ def packets():
 
 if __name__ == "__main__":
     packets()
+
+
+def test_addresses_are_in_number_order():
+    got = sorted(["fd00::10", "10.0.0.10", "10.0.0.6", "9.9.9.9", "fd00::9", "10.0.0.100"], key=devices.in_order)
+    assert got == ["9.9.9.9", "10.0.0.6", "10.0.0.10", "10.0.0.100", "fd00::9", "fd00::10"]

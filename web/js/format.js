@@ -13,10 +13,18 @@ const scaled = (n, base, units) => {
 export const bps = (n) => scaled(n, 1000, ["bit/s", "kbit/s", "Mbit/s", "Gbit/s"]);
 export const bytes = (n) => scaled(n, 1024, ["B", "KiB", "MiB", "GiB", "TiB"]);
 export const data = (n) => scaled(n, 1000, ["B", "kB", "MB", "GB", "TB"]);
-const date = (ts, opt) => (ts ? new Date(ts * 1000).toLocaleString("pt-BR", opt) : "–");
+/** Every time on the screen is the office's, wherever the computer that shows it thinks it is. */
+let zone;
+export const setZone = (z) => { try { new Date().toLocaleString("pt-BR", { timeZone: z }); zone = z; } catch { zone = undefined; } };
+const date = (ts, opt) => (ts ? new Date(ts * 1000).toLocaleString("pt-BR", { timeZone: zone, ...opt }) : "–");
+const wall = (ts) => new Date(ts * 1000).toLocaleString("sv", { timeZone: zone }).replace(" ", "T");   // sv writes AAAA-MM-DD HH:MM:SS
+export const day = (ts) => wall(ts).slice(0, 10);
+/** The instant of an office date and time, "2026-12-26T08:00". */
+export const instant = (v) => { const t = Date.parse(v + "Z") / 1000; return t - (Date.parse(wall(t) + "Z") / 1000 - t); };
+export const tick = (ts, long) => date(ts, long ? { day: "2-digit", month: "2-digit" } : { hour: "2-digit", minute: "2-digit" });
 export const time = (ts) => date(ts, { hour: "2-digit", minute: "2-digit", second: "2-digit" });
 export const dateTime = (ts) => date(ts, { day: "2-digit", month: "2-digit", year: "numeric", hour: "2-digit", minute: "2-digit" });
-export const stamp = (ts) => (new Date(ts * 1000).toDateString() === new Date().toDateString() ? time(ts) : date(ts, { day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit" }));
+export const stamp = (ts) => (day(ts) === day(Date.now() / 1000) ? time(ts) : date(ts, { day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit" }));
 export function duration(s) {
   if (s == null) return "–";
   const d = Math.floor(s / 86400), h = Math.floor((s % 86400) / 3600), m = Math.floor((s % 3600) / 60);

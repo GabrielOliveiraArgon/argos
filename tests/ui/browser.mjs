@@ -23,6 +23,7 @@ async function attach(address) {
   ws.addEventListener("message", (e) => {
     const m = JSON.parse(e.data);
     if (m.id) { const c = calls.get(m.id); calls.delete(m.id); m.error ? c.no(new Error(m.error.message)) : c.ok(m.result); return; }
+    if (m.method === "Fetch.requestPaused") send(...(page.block.on ? ["Fetch.fulfillRequest", { requestId: m.params.requestId, responseCode: 500 }] : ["Fetch.continueRequest", { requestId: m.params.requestId }])).catch(() => {});
     if (m.method === "Runtime.exceptionThrown") errors.push(m.params.exceptionDetails.exception?.description || m.params.exceptionDetails.text);
     if (m.method === "Runtime.consoleAPICalled" && m.params.type === "error") errors.push(m.params.args.map((a) => a.description || a.value).join(" "));
     if (m.method === "Log.entryAdded" && m.params.entry.source === "security") errors.push(m.params.entry.text);
@@ -31,7 +32,7 @@ async function attach(address) {
   const send = (method, params = {}) => new Promise((ok, no) => { calls.set(++n, { ok, no }); ws.send(JSON.stringify({ id: n, method, params })); });
   for (const d of ["Page", "Runtime", "Log"]) await send(d + ".enable");
   const page = {
-    errors, send, leave: true,
+    errors, send, leave: true, block: {},
     async eval(fn, ...args) {
       const r = await send("Runtime.evaluate", { expression: `(${fn})(...${JSON.stringify(args)})`, awaitPromise: true, returnByValue: true, userGesture: true });
       if (r.exceptionDetails) throw new Error(r.exceptionDetails.exception?.description || r.exceptionDetails.text);

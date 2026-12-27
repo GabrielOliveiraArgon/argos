@@ -3,7 +3,7 @@ import { h, mount, head, table, tag, tabs, sheet, empty, panel, load, btn, iconB
 import { api, download } from "../api.js";
 import { S, on, edit, send, canEdit, changes, waiting, HOLD, loadConfig, ifOpts } from "../state.js";
 import { addBtn, tryEdit } from "../crud.js";
-import { V, dateTime } from "../format.js";
+import { V, dateTime, day } from "../format.js";
 import { settings } from "./dns.js";
 import { pfsense } from "./pfsense.js";
 
@@ -95,7 +95,7 @@ function backup(body) {
   const out = form([phrase("passphrase", { auto: "new-password", help: "Sem ela, ninguém abre o arquivo, nem o suporte." }), phrase("again", { label: "Repita a senha", auto: "new-password", check: (v, o) => (v === o.passphrase ? null : "As senhas são diferentes.") })], {}), save = h("button.btn.primary", { type: "submit" }, icon("save"), "Baixar backup");
   out.el.style.display = ""; out.el.classList.add("stack"); out.el.append(h("div", save));
   out.el.addEventListener("submit", async (e) => { e.preventDefault(); const v = out.read(); if (v) await busy(save, async () => {
-    await download("backup", { passphrase: v.passphrase }, `argos-${new Date().toISOString().slice(0, 10)}.backup`); out.el.reset(); toast("Backup baixado. Guarde a senha em lugar seguro.");
+    await download("backup", { passphrase: v.passphrase }, `argos-${day(Date.now() / 1000)}.backup`); out.el.reset(); toast("Backup baixado. Guarde a senha em lugar seguro.");
   }); });
   const file = h("input.input", { type: "file", id: "bkfile", accept: ".backup,.argos" }), back = form([phrase("passphrase")], {}), go = h("button.btn", { type: "submit" }, icon("undo"), "Restaurar");
   back.el.style.display = ""; back.el.classList.add("stack"); back.el.prepend(h("div.field", h("label", { for: "bkfile" }, "Arquivo de backup"), file)); back.el.append(h("div", go));

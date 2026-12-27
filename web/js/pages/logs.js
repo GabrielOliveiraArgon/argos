@@ -1,9 +1,9 @@
 // S10
-import { h, mount, head, table, tag, tabs, sheet, empty, search, seg, btn, dialog, kv, load, busy, icon, toast, note } from "../ui.js";
+import { h, mount, head, table, tag, tabs, sheet, empty, search, seg, btn, dialog, kv, load, busy, icon, toast, note, selecting } from "../ui.js";
 import { api, qs, download } from "../api.js";
-import { S, on, canEdit, seesClients, ifName, newId } from "../state.js";
+import { S, on, canEdit, seesClients, ifName, newId, now } from "../state.js";
 import { tryEdit } from "../crud.js";
-import { dateTime, stamp, time, isIp } from "../format.js";
+import { dateTime, stamp, isIp, day, instant } from "../format.js";
 import { PROTO } from "../ports.js";
 import { dnsReason } from "./dns.js";
 import { ACTION, ruleName } from "./rules.js";
@@ -52,15 +52,14 @@ const allowFw = (r) => { const tcp = ["tcp", "udp"].includes(r.proto) && r.dport
   { label: "Criar regra", intro: wan ? note("warn", "Esta conexão veio da internet. Permita somente se você conhece a origem.") : note("", `Vale só de ${r.src} para ${r.dst}${tcp ? `, porta ${r.dport}` : ""}.`) }); };
 
 export default function (root, ctx) {
-  const kind = { dns: "dns", eventos: "events" }[ctx.params[0]] || "fw", K = KINDS[kind], f = { q: ctx.params[1] || "", status: "" };
+  const kind = { dns: "dns", eventos: "events" }[ctx.params[0]] || "fw", K = KINDS[kind], f = { q: ctx.params[1] || "", status: K.states.some(([s]) => s === ctx.params[2]) ? ctx.params[2] : "" };
   let refused = "", rows = [], live = true, held = 0, more = true, gen = 0, ready = false, buffer = [], wait;
   const box = h("div"), foot = h("div.row", { style: { justifyContent: "center", padding: "12px" } }), liveBox = h("div.row");
   const people = kind !== "dns" || seesClients();
   const filter = () => { const ip = kind === "dns" && people && isIp(f.q); return { q: ip ? "" : f.q, client: ip ? f.q : "", status: f.status }; };
   const query = (before) => api(`logs/${kind}${qs({ ...filter(), before, limit: PAGE })}`);
-  const day = (ago) => { const d = new Date(); d.setDate(d.getDate() - ago); return d.toLocaleDateString("sv"); };   // sv writes AAAA-MM-DD, in local time
-  const exportCsv = () => sheet("Exportar em CSV", [{ k: "from", label: "De", type: "date", req: true }, { k: "to", label: "Até", type: "date", req: true, check: (v, o) => (o.from && v < o.from ? "O fim vem antes do início." : null), help: "O dia inteiro entra no arquivo." }], { from: day(6), to: day(0) },
-    (v) => download(`logs/${kind}/export${qs({ ...filter(), since: Date.parse(v.from + "T00:00:00") / 1000, until: Date.parse(v.to + "T23:59:59") / 1000 })}`, null, `argos-${{ fw: "firewall", dns: "sites", events: "acontecimentos" }[kind]}-${v.from}-a-${v.to}.csv`),
+  const exportCsv = () => sheet("Exportar em CSV", [{ k: "from", label: "De", type: "date", req: true }, { k: "to", label: "Até", type: "date", req: true, check: (v, o) => (o.from && v < o.from ? "O fim vem antes do início." : null), help: "O dia inteiro entra no arquivo." }], { from: day(now() - 6 * 86400), to: day(now()) },
+    (v) => download(`logs/${kind}/export${qs({ ...filter(), since: instant(v.from + "T00:00:00"), until: instant(v.to + "T23:59:59") })}`, null, `argos-${{ fw: "firewall", dns: "sites", events: "acontecimentos" }[kind]}-${v.from}-a-${v.to}.csv`),
     { label: "Exportar", waiting: "Gerando o arquivo. Pode levar alguns segundos.", intro: note("", h("p", f.q || f.status ? "Só entram os registros que combinam com a busca e o filtro desta tela." : "Entram todos os registros do período."), h("p", `São até 200 mil linhas, das mais novas para as mais antigas. A exportação fica registrada na auditoria.${people ? "" : " O arquivo não diz qual computador acessou cada site."}`)) });
   const cols = [...K.cols.filter((c) => people || !c.person), { label: "", cls: "act", cell: (r) => btn("Detalhes", () => detail(kind, r), { kind: "ghost sm", k: "d" + r.id }) }];
   const paint = () => {
@@ -70,9 +69,9 @@ export default function (root, ctx) {
   };
   async function reload() { const g = ++gen; held = 0; ready = false; foot.replaceChildren(); refused = ""; await load(box, () => query().catch((e) => { if (e.status !== 422) throw e; if (g === gen) { refused = e.message; buffer = []; } return []; }), (r) => { if (g !== gen) return ""; rows = r; ready = true; more = r.length === PAGE; queueMicrotask(paint); return ""; }, ctx.signal); }
   mount(root, head("Registros", "O que o firewall e o filtro de sites fizeram, e por quê.", btn("Exportar CSV", exportCsv, { ic: "save", k: "csv" }), liveBox), tabs([["#/registros", "Firewall"], ["#/registros/dns", "Sites consultados"], ["#/registros/eventos", "Acontecimentos"]], { fw: "#/registros", dns: "#/registros/dns", events: "#/registros/eventos" }[kind], "Tipo de registro"),
-    h("div.stack", h("div.row", search(f.q, (v) => { f.q = v.trim(); clearTimeout(wait); wait = setTimeout(reload, 300); }, people ? K.ph : "Buscar site"), seg(K.states, "", (v) => { f.status = v; reload(); }, "Resultado")), h("section.panel", box, foot)));
+    h("div.stack", h("div.row", search(f.q, (v) => { f.q = v.trim(); clearTimeout(wait); wait = setTimeout(reload, 300); }, people ? K.ph : "Buscar site"), seg(K.states, f.status, (v) => { f.status = v; reload(); }, "Resultado")), h("section.panel", box, foot)));
   reload(); on("live", () => { if (S.live && live) reload(); else if (rows.length) paint(); }, ctx.signal);   // back in contact: fetch what was missed
   // Batched: a busy firewall sends many lines a second.
   on("log:" + K.stream, (r) => { if (refused || !K.match(r, f)) return; if (live) buffer.push(r); else held++; }, ctx.signal);
-  ctx.every(1000, () => { if (!buffer.length || !live || !ready) { if (!live && held) paint(); return; } const seen = new Set(rows.map((r) => r.id)); rows = [...buffer.reverse().filter((r) => r.id == null || !seen.has(r.id)), ...rows].slice(0, MAX); buffer = []; paint(); });
+  ctx.every(1000, () => { if (selecting(box)) return; if (!buffer.length || !live || !ready) { if (!live && held) paint(); return; } const seen = new Set(rows.map((r) => r.id)); rows = [...buffer.reverse().filter((r) => r.id == null || !seen.has(r.id)), ...rows].slice(0, MAX); buffer = []; paint(); });
 }

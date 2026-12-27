@@ -821,3 +821,7 @@ def test_real_programs_accept_the_files(box, tmp_path):
             ran += 1
     if not ran:
         pytest.skip("haproxy and chronyd are not installed here")
+
+
+def test_status_before_the_start_has_everything_the_screens_read():
+    assert set(type(sv.module)().status()) == {"units", "clock", "ddns", "balancers", "ups", "warnings"}

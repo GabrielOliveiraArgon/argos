@@ -36,7 +36,7 @@ from argos.model import Config
 from argos.store import Store
 
 PASSWORD, TOKEN = "argos-demo-1", "ARGOS-DEMO-TOKEN"
-MODE = {"confirm_s": 4, "apply_s": 0.05, "fail": "", "role": "master", "peer": True}
+MODE = {"confirm_s": 4, "apply_s": 0.05, "fail": "", "role": "master", "peer": True, "mute": 0}
 HTTP = {"applies": 0, "errors": [], "power": []}
 now = {}                                             # the running engine and its application
 
@@ -57,13 +57,18 @@ class Simulated:
         if self.name == "dns":
             real._load = real._run_locked = real._open_locked = lambda *_: None      # unbound is not here to be told
 
+        if self.name == "devices":
+            real._settle = lambda *_: None           # nor nftables
+
     def __getattr__(self, name):
         if name == "unload":                         # the engine asks with hasattr
             raise AttributeError(name)
         return getattr(self.real, name)
 
     def check(self, staged):
-        return []
+        if self.name != "dhcp":
+            return []
+        return [e for e in self.real.check(staged) if "simulado" not in e]      # its own checks; dnsmasq is not here
 
     def apply(self, cfg, node, changed):
         time.sleep(MODE["apply_s"] / 14)
@@ -84,6 +89,13 @@ def start_config(kind):
                              "sync": None, "dhcp": {"enabled": True, "start": "192.168.0.100", "end": "192.168.0.200"}, "ha": None})
     doc = json.loads(mock.demo().json())
     doc["vpn"]["wireguard"][0]["peers"][1]["public_key"] = base64.b64encode(b"bruno" * 6 + b"!!").decode()
+    if kind == "grande":                             # years of use by a big office
+        net = lambda n: f"10.{n >> 8}.{n & 255}.10"
+        doc["firewall"]["aliases"] += [{"id": f"g{n}", "kind": "address", "description": f"Grupo {n}", "values": [net(n * 9 + k) for k in range(9)]} for n in range(200)]
+        doc["firewall"]["rules"] += [{"id": f"r{n}", "description": f"Regra antiga {n}", "action": "drop", "interfaces": ["lan"], "protocol": "tcp",
+                                      "source": {"address_aliases": [f"g{n % 200}"]}, "destination": {"ports": [str(2000 + n)]}} for n in range(500)]
+        doc["dns"]["policies"] += [{"id": f"p{n}", "name": f"Setor {n}", "clients": [net(5000 + n)], "blocked_domains": [f"site{k}.setor{n}.example" for k in range(500)]} for n in range(20)]
+        doc["devices"]["known"] += [{"id": f"dv{n}", "name": f"Computador {n}", "macs": [f"02:00:00:00:{n >> 8:02x}:{n & 255:02x}"]} for n in range(400)]
     if kind == "sozinho":
         doc["ha"].update(enabled=False, virtual_ips=[])
     return Config.parse_obj(doc)
@@ -109,6 +121,8 @@ def boot(after_cut=False):
 
 
 def live():
+    if "app" not in now:                             # between two visits
+        return
     e, ctx = now["engine"], now["ctx"]
     cfg = e.running_config()
     ctx.state["ha_role"] = MODE["role"] if cfg.ha.enabled else "standalone"
@@ -152,13 +166,33 @@ def state():
             "config": json.loads(cfg.json()), "revisions": len(e.revisions()), "whole": whole, **HTTP}
 
 
+def fill(rows, days):
+    """Old log lines, straight into the file: the store's own path would take an hour."""
+    store = now["store"]
+    store.flush()
+    span, since = days * 86400, time.time() - days * 86400
+    with store._wlock:
+        db = store._db
+        db.execute("BEGIN")
+        seq = f"WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < {int(rows)}) "
+        db.execute(f"INSERT INTO dns {seq} SELECT i, {since} + i * {span / rows}, '192.168.0.' || (i % 200 + 20), 'site' || (i % 5000) || '.example', 'A', CASE i % 7 WHEN 0 THEN 'blocked' ELSE 'allowed' END, '', 'default', 4 FROM n")
+        db.execute(f"INSERT INTO fw {seq} SELECT i, {since} + i * {span / rows}, 'default', 'drop', 'w0', NULL, 'tcp', '203.0.113.' || (i % 250), 40000, '198.51.100.2', i % 9000, 60 FROM n")
+        db.execute(f"INSERT INTO events {seq.replace(str(int(rows)), str(min(int(rows), 100000)))} SELECT i, {since} + i * {span / min(rows, 100000)}, 'info', 'wan', 'Acontecimento ' || i, NULL FROM n")
+        db.execute("COMMIT")
+        store._ids.update(dns=rows, fw=rows, events=min(rows, 100000))
+
+
 async def asgi(scope, receive, send):
     path = scope.get("path", "")
     if not path.startswith("/robo/"):
         if scope["type"] == "http" and path == "/api/config/apply":
             HTTP["applies"] += 1
 
+        began = time.monotonic()
+
         async def watch(message):
+            if path == "/api/stream" and began < MODE["mute"]:
+                return                               # the cable is up and nobody answers, as after a restart
             if message["type"] == "http.response.start" and message["status"] >= 500:
                 HTTP["errors"].append(f"{scope['method']} {path}: {message['status']}")
             await send(message)
@@ -176,14 +210,26 @@ async def asgi(scope, receive, send):
     data, loop, out = json.loads(body or b"{}"), asyncio.get_running_loop(), {}
     try:
         if path == "/robo/reset":
-            MODE.update(confirm_s=4, apply_s=0.05, fail="", role="master", peer=True)
+            MODE.update(confirm_s=4, apply_s=0.05, fail="", role="master", peer=True, mute=0)
             MODE.update({k: v for k, v in data.items() if k in MODE})
             eng.CONFIRM_S = eng.MOVED_S = MODE["confirm_s"]
             await loop.run_in_executor(None, reset, data.get("start", "par"))
         elif path == "/robo/mode":
             MODE.update(data)
+            if data.get("mute"):
+                MODE["mute"] = time.monotonic()
             eng.CONFIRM_S = eng.MOVED_S = MODE["confirm_s"]
             live()
+        elif path == "/robo/fill":
+            await loop.run_in_executor(None, fill, data["rows"], data["days"])
+            return await answer(send, 200, {})
+        elif path == "/robo/log":                    # what the network does while somebody looks: {"dns": [...], "fw": [...], "seen": [...]}
+            for kind, add in (("dns", now["store"].add_dns), ("fw", now["store"].add_fw), ("seen", now["store"].saw)):
+                if data.get(kind):
+                    add(data[kind])
+            for e in data.get("events", []):
+                now["store"].event(*e)
+            await loop.run_in_executor(None, now["store"].flush)
         elif path == "/robo/logout":                 # the session ends by itself: twelve hours later, or another boot
             now["app"].state.auth._sessions.clear()
         elif path == "/robo/keys":                   # which of these passwords still opens the door, and no more waiting after wrong ones
@@ -194,6 +240,10 @@ async def asgi(scope, receive, send):
     except Exception as e:
         logging.exception("robo")
         out, code = {"error": repr(e)}, 500
+    await answer(send, code, out)
+
+
+async def answer(send, code, out):
     data = json.dumps(out).encode()
     await send({"type": "http.response.start", "status": code, "headers": [(b"content-type", b"application/json"), (b"content-length", str(len(data)).encode())]})
     await send({"type": "http.response.body", "body": data})

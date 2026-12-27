@@ -1,6 +1,6 @@
 import { h, mount, icon, iconBtn, btn, helm, dialog, note, toast, tag, table, skeleton, failed, busy, ask, form } from "./ui.js";
 import { api } from "./api.js";
-import { S, on, emit, now, loadConfig, setStatus, discard, apply, confirm, rollback, changes, settled, typed, rejoin } from "./state.js";
+import { S, on, emit, now, loadConfig, setStatus, discard, apply, confirm, rollback, changes, settled, typed, rejoin, movesTo } from "./state.js";
 import { plural } from "./format.js";
 import { pauseBand } from "./pause.js";
 import { loginPage, signIn } from "./pages/login.js";
@@ -65,7 +65,11 @@ async function review() {
         e.code === "stale" || e.status === 409 ? h("p", "Carregue a versão atual e refaça a sua alteração. ", btn("Carregar versão atual", async () => { await loadConfig(); d.close(); }, { kind: "sm" })) : null));
     } finally { ok.disabled = false; ok.removeAttribute("aria-busy"); }
   }, { kind: "primary" });
-  const d = dialog("sheet", "Revisar alterações", [err, table([{ label: "Ação", cell: (c) => tag(c.verb, { Remover: "bad", Criar: "good" }[c.verb] || "info", { Remover: "trash", Criar: "plus", Reordenar: "swap", Ligar: "play", Desligar: "pause" }[c.verb] || "edit") }, { label: "Item", full: true, cell: (c) => [h("strong", c.what), c.name && h("span.sub.break", c.name)] }], list), f.el,
+  const to = movesTo(), port = S.draft.system.web_port, url = to && `${location.protocol}//${to.includes(":") ? `[${to}]` : to}${port === 443 ? "" : ":" + port}/`;
+  const moved = to != null && note("warn", h("strong", to ? "O endereço deste painel vai mudar" : "Este endereço do painel vai deixar de existir"), to
+    ? h("ol", h("li", "Anote o endereço novo: ", h("strong.break", url)), h("li", "Aplique. Esta página vai parar de responder."), h("li", "Tire e ponha o cabo de rede deste computador, ou desligue e ligue o Wi-Fi, para ele receber um IP novo. Se o IP dele for fixo, troque à mão."), h("li", "Abra o endereço novo, entre e confirme em até 5 minutos."))
+    : h("p", "Só aplique se você souber por qual outro endereço vai entrar."), h("p", "Se você não confirmar, tudo volta sozinho ao endereço de hoje."));
+  const d = dialog("sheet", "Revisar alterações", [moved, err, table([{ label: "Ação", cell: (c) => tag(c.verb, { Remover: "bad", Criar: "good" }[c.verb] || "info", { Remover: "trash", Criar: "plus", Reordenar: "swap", Ligar: "play", Desligar: "pause" }[c.verb] || "edit") }, { label: "Item", full: true, cell: (c) => [h("strong", c.what), c.name && h("span.sub.break", c.name)] }], list), f.el,
     note("", "Depois de aplicar, você tem 60 segundos para confirmar, ou 5 minutos se o IP do painel mudar. Se a rede parar e você perder o acesso, o ARGOS volta sozinho à configuração anterior.")], [btn("Voltar", () => d.close()), ok]);
   f.el.addEventListener("submit", (e) => { e.preventDefault(); ok.click(); });
 }
@@ -125,15 +129,19 @@ function openDrawer() {
 
 // ---------- live data ----------
 function live(signal) {
-  let es, retry, rest;
+  let es, retry, rest, heard;
   const open = () => {
-    es = new EventSource("/api/stream");
+    es = new EventSource("/api/stream"); heard = Date.now();
     es.addEventListener("open", () => { S.live = true; emit("live"); });
-    es.addEventListener("status", (e) => setStatus(JSON.parse(e.data)));
+    es.addEventListener("status", (e) => { heard = Date.now(); setStatus(JSON.parse(e.data)); });
     for (const k of ["event", "dns", "fw"]) es.addEventListener(k, (e) => emit("log:" + k, JSON.parse(e.data)));
     es.addEventListener("error", () => { S.live = false; emit("live"); if (es.readyState === 2) { clearTimeout(retry); retry = setTimeout(open, 5000); } });
   };
-  const poll = async () => { if (S.live || document.hidden) return; try { setStatus(await api("status")); } catch (e) { S.statusError = e; emit("status", null); } };
+  const poll = async () => {
+    // The firewall speaks every 2 s. After a sleep, or its own restart, the old connection can stay open with nobody at the other end.
+    if (S.live && !document.hidden && Date.now() - heard > 15000) { stop(); emit("live"); open(); }
+    if (S.live || document.hidden) return; try { setStatus(await api("status")); } catch (e) { S.statusError = e; emit("status", null); }
+  };
   open(); poll(); const t = setInterval(poll, 5000);
   // The browser allows six connections to one address, and each open tab holds one: a forgotten tab gives its own back.
   const stop = () => { es.close(); clearTimeout(retry); S.live = false; };

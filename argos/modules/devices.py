@@ -85,6 +85,12 @@ def _suffix(key: str) -> str:
     return str(ipaddress.ip_address(key).version)
 
 
+def in_order(address: str) -> Tuple[bool, int]:
+    """10.0.0.6 before 10.0.0.10, and IPv4 before IPv6."""
+    ip = ipaddress.ip_address(address.split("%")[0])
+    return ip.version == 6, int(ip)
+
+
 def _set(items: Iterable[Any]) -> str:
     return "{ " + ", ".join(map(str, items)) + " }"
 
@@ -452,7 +458,7 @@ class DevicesModule:
         """Known addresses, the ones that decide the group first."""
         out = list(d.addresses)
         out += [r.address for s in cfg.dhcp for r in s.reservations if r.enabled and r.mac.lower() in d.macs]
-        out += sorted((a for a, b in list(self.bound.items()) if b[0] in d.macs), key=lambda a: (":" in a, a))
+        out += sorted((a for a, b in list(self.bound.items()) if b[0] in d.macs), key=in_order)
         return list(dict.fromkeys(out))
 
     def group(self, cfg: Config, d: Device) -> str:
@@ -542,7 +548,7 @@ class DevicesModule:
         for mac, times in self.doubles.items():
             if times >= 3:
                 self._tell(mac, "warn", "device.mac_conflict", f"O MAC {mac} está em uso com mais de um IP ao mesmo tempo",
-                           mac=mac, addresses=sorted(talking[mac]), device=index[mac].id if mac in index else None)
+                           mac=mac, addresses=sorted(talking[mac], key=in_order), device=index[mac].id if mac in index else None)
 
     def _used(self, d: Device, period: str, peer: Dict[str, Any]) -> int:
         """Both ways, on both nodes."""
@@ -719,6 +725,7 @@ class DevicesModule:
             strangers += [{"mac": None, "address": k, "interface": None, "first_seen": None, "last_seen": t, "waiting": False,
                            "private_mac": False, "behind_router": False, **self._figures([k])}
                           for k, t in self.seen.items() if k not in index and _suffix(k) != "mac"]
+            strangers.sort(key=lambda s: in_order(s["address"]))
             for s in strangers:
                 s["online"] = now - s["last_seen"] < ONLINE_S
             return {"devices": known, "strangers": strangers, "starts": self.starts, "node": self.node}

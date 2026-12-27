@@ -352,6 +352,7 @@ details.more > div { display: grid; gap: 17px; padding-top: 12px; }
   .top .btn { color: #fff; width: 44px; min-height: 44px; }
   .top .btn:hover { background: #ffffff18; }
   main { padding: 18px 16px 150px; }
+  body:has(.changebar[role=alertdialog]) main { padding-bottom: 260px; }      /* its two buttons do not fit side by side */
   .changebar { left: 12px; right: 12px; bottom: 12px; }
   .gate { grid-template-columns: minmax(0, 1fr); grid-template-rows: auto 1fr; }
   .gate-art { position: static; height: auto; padding: 16px 20px; display: block; }

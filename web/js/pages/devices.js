@@ -1,9 +1,9 @@
 // Devices on the network: who they are, what they use, and what each may do.
-import { h, mount, head, tabs, table, tag, sheet, dialog, empty, panel, search, seg, note, kv, btn, iconBtn, busy, load, toast, ask } from "../ui.js";
+import { h, mount, head, tabs, table, tag, sheet, dialog, empty, panel, search, seg, note, kv, btn, iconBtn, busy, load, toast, ask, selecting } from "../ui.js";
 import { api, qs } from "../api.js";
 import { S, on, edit, canEdit, seesClients, ifName, ifOpts, newId, saveItem, now } from "../state.js";
 import { actions, addBtn, tryEdit } from "../crud.js";
-import { V, bps, data, dateTime, stamp, plural, num } from "../format.js";
+import { V, bps, data, dateTime, stamp, instant, plural, num } from "../format.js";
 import { lineChart } from "../charts.js";
 import { settings } from "./dns.js";
 
@@ -49,8 +49,8 @@ function deviceForm(x, preset) {
 }
 const block = (d, blocked) => tryEdit((c) => { find(c, d.id).blocked = blocked; }).then(() => toast(blocked ? "O bloqueio vale depois de aplicar e derruba as conexões abertas." : "O desbloqueio vale depois de aplicar."), () => {});
 function pause(d, name, done) {
-  sheet(`Pausar ${name}`, [{ k: "minutes", label: "Por quanto tempo", type: "seg", opts: [[15, "15 min"], [60, "1 hora"], [240, "4 horas"], [0, "Até um horário"]] }, { k: "until", label: "Até", type: "datetime-local", req: true, if: (v) => v.minutes === 0, check: (v) => { const t = new Date(v) / 1000; return t > now() && t < now() + 30 * 86400 ? null : "Escolha um horário futuro, em até 30 dias."; } }], { minutes: 60 },
-    async (v) => { await api(path(d.id) + "/pause", v.minutes ? { minutes: v.minutes } : { until: new Date(v.until) / 1000 }); toast(`${name} está sem internet.`); done(); }, { label: "Pausar agora", intro: note("", "A pausa corta a internet na hora e termina sozinha. Não precisa aplicar alterações.") });
+  sheet(`Pausar ${name}`, [{ k: "minutes", label: "Por quanto tempo", type: "seg", opts: [[15, "15 min"], [60, "1 hora"], [240, "4 horas"], [0, "Até um horário"]] }, { k: "until", label: "Até", type: "datetime-local", req: true, if: (v) => v.minutes === 0, check: (v) => { const t = instant(v); return t > now() && t < now() + 30 * 86400 ? null : "Escolha um horário futuro, em até 30 dias."; } }], { minutes: 60 },
+    async (v) => { await api(path(d.id) + "/pause", v.minutes ? { minutes: v.minutes } : { until: instant(v.until) }); toast(`${name} está sem internet.`); done(); }, { label: "Pausar agora", intro: note("", "A pausa corta a internet na hora e termina sozinha. Não precisa aplicar alterações.") });
 }
 const resume = (d, done) => (e) => busy(e.currentTarget, async () => { await api(path(d.id) + "/pause", undefined, { method: "DELETE", headers: { "X-Argos": "1" } }); toast("A internet voltou."); done(); });
 
@@ -90,7 +90,7 @@ function network(body, ctx, acts) {
         { label: "Rede", cell: (s) => (s.interface ? ifName(s.interface) : "–") }, { label: "Visto", cell: (s) => (s.online ? "agora" : stamp(s.last_seen)) }, { label: "Agora", cell: (s) => (s.online ? rate(s) : "–") }, { label: "", cls: "act", cell: (s) => canEdit() && btn("Cadastrar", () => suggest(s), { kind: "sm", k: "c" + (s.mac || s.address), "aria-label": `Cadastrar ${s.address}` }) }], news), { flush: true, sub: "Apareceram na rede e ainda não têm nome." }));
   };
   mount(body, bar, h("div", { style: { height: "20px" } }), box); load(box, () => api("devices"), (r) => { all = r; queueMicrotask(draw); return ""; }, ctx.signal);
-  mount(acts, addBtn("Cadastrar aparelho", () => deviceForm())); on("draft", draw, ctx.signal); ctx.every(5000, () => all && !box.contains(document.activeElement) && again());
+  mount(acts, addBtn("Cadastrar aparelho", () => deviceForm())); on("draft", draw, ctx.signal); ctx.every(5000, () => all && !box.contains(document.activeElement) && !selecting(box) && again());
   on("log:event", (e) => { if (e.data?.notice === "device.new") again(); }, ctx.signal);
 }
 

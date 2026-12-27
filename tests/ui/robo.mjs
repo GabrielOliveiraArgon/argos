@@ -62,13 +62,14 @@ const BAD = /\bundefined\b|\[object |\bNaN\b|\bInfinity\b|value_error|type_error
 async function sequence(seed, p) {
   const r = rng(seed), pick = (l) => l[Math.floor(r() * l.length)], chance = (x) => r() < x, trace = [], found = [], tabs = [p];
   const start = pick(["par", "par", "par", "sozinho", "sozinho", "novo", "novo", "primeiro"]), role = start === "par" && chance(0.08) ? "backup" : "master", viewer = start !== "primeiro" && chance(0.06), hurry = pick([0.1, 0.3, 0.6]), phone = chance(0.12);
-  let page = p, view, known, applied = 0, typed = "", authorised = true, last = "";
+  let page = p, view, known, applied = 0, typed = "", cut = false, authorised = true, last = "";
   const note = (kind, what) => { if (!found.some((f) => f.kind === kind && f.what === what)) { found.push({ kind, what, step: trace.length, after: last, hash: view?.hash }); say("   !!", kind, what); } };
   const did = (x) => { trace.push(x); last = x; say(`  ${((Date.now() - t0) / 1000).toFixed(1)}`, x); };
   const calm = async (limit = 5000) => { for (const end = Date.now() + limit; Date.now() < end; await sleep(25)) { try { if (await page.eval(() => window.__net === 0 && !document.querySelector("[aria-busy=true]"))) { await sleep(25); return true; } } catch { /* navigating */ } } return false; };
   const see = async () => { for (let i = 0; i < 100; i++) { try { return (view = await page.eval(look)); } catch (e) { if (i === 99) throw e; await sleep(40); } } };
   const click = async (c, times = 1) => {
-    const a = await page.eval(aim, c.i); if (!a) return false;
+    let a = await page.eval(aim, c.i); if (a && !a.ok) { await sleep(300); a = await page.eval(aim, c.i); }      // something was still moving
+    if (!a) return false;
     if (!a.ok && /^DIALOG/.test(a.by) && view.where === "tela") return false;      // a window opened since the last look: a person sees it and stops
     if (!a.ok) { note("coberto", `${c.kind} "${c.name}" fica atrás de ${a.by} em ${view.hash}${phone ? " (celular)" : ""}`); return false; }
     for (let n = 1; n <= times; n++) for (const type of ["mousePressed", "mouseReleased"]) page.send("Input.dispatchMouseEvent", { type, x: a.x, y: a.y, button: "left", clickCount: n }).catch(() => {});
@@ -78,7 +79,7 @@ async function sequence(seed, p) {
   const go = async (u) => { await page.send("Page.navigate", { url: u }); await sleep(60); };
 
   const check = async (before, act) => {
-    if (page.errors.length) { for (const e of page.errors.splice(0)) note("erro de tela", String(e).split("\n").slice(0, 2).join(" ").slice(0, 240)); }
+    if (page.errors.length) { for (const e of page.errors.splice(0)) if (!(cut && /Failed to fetch dynamically/.test(e))) note("erro de tela", String(e).split("\n").slice(0, 2).join(" ").slice(0, 240)); }
     const clean = view.text.split("\n").find((l) => BAD.test(l) && !WRONG.some((w) => w.length > 3 && l.includes(w) && BAD.test(w))); if (clean) note("texto", clean.slice(0, 160));
     if (view.text.includes("Esta tela não abriu")) note("tela não abriu", view.hash);
     // Changes that wait for "apply" may go only when the person said so.
@@ -110,7 +111,7 @@ async function sequence(seed, p) {
   const press = async (x) => {
     const times = chance(0.2) ? pick([2, 2, 3]) : 1, applies = /^(Aplicar agora|Importar e aplicar)$/.test(x.name) && (await robo("state")), before = view;
     if (decides(x)) applied++;
-    await step({ what: `${times > 1 ? `clica ${times} vezes` : "clica"} em "${x.name}"${view.title ? ` (${view.title})` : ""}`, times, run: () => click(x, times), may: decides(x) || view.pending || view.title === "Sair do ARGOS", settle: !!applies });
+    await step({ what: `${times > 1 ? `clica ${times} vezes` : "clica"} em "${x.name}"${view.title ? ` (${view.title})` : ""}`, times, run: () => click(x, times), may: decides(x) || x.kind === "marca" || /^(Descer|Subir) /.test(x.name) || view.pending || view.title === "Sair do ARGOS", settle: !!applies });
     if (applies && times > 1) { const n = (await robo("state")).applies - applies.applies; if (n > 1) note("aplicou mais de uma vez", x.name); }
     if (times > 1 && before.where === "janela" && /^(Salvar|Guardar|Criar|Bloquear|Adicionar)/.test(x.name) && view.draft - before.draft > 1) note("criou em dobro", `${before.title}: ${x.name}`);
   };
@@ -143,7 +144,7 @@ async function sequence(seed, p) {
     [3, () => step({ what: "volta no navegador", run: async () => { await page.eval(() => history.back()); await sleep(80); }, settle: true })],
     [1, () => step({ what: "avança no navegador", run: async () => { await page.eval(() => history.forward()); await sleep(80); }, settle: true })],
     [3, async () => { if (tabs.length < 2) { const t = await p.tab(); await prepare(t); tabs.push(t); page = t; await step({ what: "abre outra aba", may: true, run: () => go(base + "/#/" + pick(ROUTES)), settle: true }); } else { page = tabs[1 - tabs.indexOf(page)]; await step({ what: "troca de aba", may: true, run: () => page.send("Page.bringToFront") }); } }],
-    [1, async () => { await step({ what: "desliga da tomada e liga de novo", run: cord, may: view.pending, settle: true }); await step({ what: "atualiza a página", run: async () => { await go("about:blank"); await go(base + "/"); }, settle: true }); }],
+    [1, async () => { await step({ what: "desliga da tomada e liga de novo", run: () => { cut = true; return cord(); }, may: view.pending, settle: true }); await step({ what: "atualiza a página", run: async () => { await go("about:blank"); await go(base + "/"); }, settle: true }); }],
     [1, () => step({ what: "a sessão vence", run: async () => { await robo("logout", {}); }, settle: false })],
     [2, async () => { const s = pick([0.5, 1.5, 5]); await step({ what: `para ${s} s para atender alguém`, run: () => sleep(s * 1000), may: view.pending }); }],
     [1, async () => { const m = pick(["firewall", "dns", "network", "ha"]); await robo("mode", { fail: m }); did(`(o módulo ${m} vai falhar na próxima aplicação)`); }],

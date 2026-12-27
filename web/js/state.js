@@ -1,6 +1,7 @@
 // The configuration as a draft: every edit is validated by the server, then waits in the change bar.
 import { api, ApiError } from "./api.js";
 import { h, btn, dialog } from "./ui.js";
+import { setZone } from "./format.js";
 
 export const S = { session: null, base: null, draft: null, revision: 0, pending: null, writable: false, reason: "", status: null, statusError: null, skew: 0, live: false };
 const bus = new EventTarget();
@@ -13,7 +14,7 @@ export const canEdit = () => S.writable && S.session?.role === "admin" && !S.pen
 export const seesClients = () => S.session?.role === "admin" || !!S.base?.system.users.find((u) => u.username === S.session?.user)?.site_reports;
 
 export async function loadConfig() {
-  const r = await api("config");
+  const r = await api("config"); setZone(r.config.system.timezone);
   Object.assign(S, { base: r.config, draft: structuredClone(r.config), revision: r.revision, pending: r.pending, writable: r.writable, reason: r.writable_reason });
   emit("draft");
 }
@@ -36,10 +37,12 @@ let queue = Promise.resolve();
 export function edit(change) {
   const run = queue.then(async () => {
     if (!canEdit()) throw new ApiError(S.pending ? "Confirme ou desfaça a alteração em teste antes de editar." : S.reason || "Seu usuário só pode consultar.");
-    const next = structuredClone(S.draft);
+    const next = structuredClone(S.draft), base = S.base;
     change(next); next.firewall.rules.forEach(complete); for (const p of next.dns.policies) for (const k of ["clients", "blocklists", "blocked_domains", "allowed_domains", "blocked_services", "allowed_addresses"]) p[k] ??= [];
     const r = await api("config/validate", { config: next }, { again: true });
     if (!r.ok) throw new ApiError("Esta alteração não é válida.", { errors: r.errors });
+    if (!S.base) return;                             // signed out meanwhile
+    if (S.base !== base) throw new ApiError("A configuração mudou enquanto você editava. Confira e faça de novo.");
     S.draft = next; emit("draft");
   });
   queue = run.catch(() => {});
@@ -47,6 +50,13 @@ export function edit(change) {
 }
 /** Resolves when every edit already started is in the draft (or refused). */
 export const settled = () => queue;
+/** Where this very panel will answer after the draft is applied: null while the address stays, "" when it leaves with no other in its place. */
+export function movesTo(a = S.base, b = S.draft) {
+  const node = S.status?.node, ip = (x) => (x || "").split("/")[0], here = location.hostname.replace(/^\[|\]$/g, "");
+  const all = (c) => [...(c.ha.enabled ? c.ha.virtual_ips : []).map((v) => ({ id: "vip " + v.id, ips: [ip(v.address)] })), ...c.interfaces.filter((i) => i.enabled).map((i) => ({ id: i.id, ips: (i.addresses?.[node] || []).map(ip) }))];
+  const old = all(a).find((x) => x.ips.includes(here)); if (!old || all(b).some((x) => x.ips.includes(here))) return null;
+  return all(b).find((x) => x.id === old.id)?.ips[0] || "";
+}
 export function discard() { S.draft = structuredClone(S.base); emit("draft"); }
 /** Send a change of the whole configuration. When it would cut off this very computer the person decides; null means they went back. */
 export async function send(path, body, back = "Voltar sem aplicar") {
