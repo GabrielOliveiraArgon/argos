@@ -304,6 +304,7 @@ main() {
     make_tls
     stop_network_manager
     take_dns
+    sync                                      # certificate and resolv.conf: a power cut soon after would empty them
 
     if [ -e /etc/argos/config.json ]; then
         say "Atualizando"

@@ -561,3 +561,21 @@ def test_stop_signal_reaches_the_daemon_and_not_the_web_server(tmp_path):
         assert task.done()
         loop.remove_signal_handler(signal.SIGTERM)
     asyncio.run(go())
+
+
+@pytest.mark.parametrize("left", ["empty", "no key", "of another key", "whole"])
+def test_certificate_after_a_power_cut(tmp_path, left):
+    """Both files came back empty after a cut 40 s after the installation: no panel, and the pair did not talk."""
+    from argos.__main__ import ensure_tls, opens
+    crt, key = map(Path, ensure_tls(tmp_path))
+    before = crt.read_bytes(), key.read_bytes()
+    if left == "empty":
+        crt.write_bytes(b""), key.write_bytes(b"")
+    elif left == "no key":
+        key.unlink()
+    elif left == "of another key":                   # cut between the two files of a new certificate
+        (tmp_path / "other").mkdir()
+        key.write_bytes(Path(ensure_tls(tmp_path / "other")[1]).read_bytes())
+    ensure_tls(tmp_path)
+    assert opens(crt, key) and {f.stat().st_mode & 0o777 for f in (crt, key)} == {0o600}
+    assert (left == "whole") == ((crt.read_bytes(), key.read_bytes()) == before)

@@ -8,8 +8,10 @@ import logging
 import os
 import signal
 import socket
+import ssl
 import subprocess
 import sys
+import tempfile
 from pathlib import Path
 
 from .auth import hash_password, keep_identity
@@ -21,17 +23,27 @@ log = logging.getLogger("argos")
 
 
 # ---------- daemon ----------
+def opens(crt: Path, key: Path) -> bool:
+    try:
+        ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER).load_cert_chain(crt, key, lambda: "")      # never asks at the terminal
+        return True
+    except (OSError, ValueError):                    # ssl.SSLError is an OSError
+        return False
+
+
 def ensure_tls(etc: Path) -> tuple:
+    """A pair that does not open, as a power cut leaves, is made again: without it there is no panel and no pair."""
     crt, key = etc / "tls.crt", etc / "tls.key"
-    if not (crt.exists() and key.exists()):
+    if not opens(crt, key):
+        if crt.exists() or key.exists():
+            log.warning("o certificado do painel não abre, vou fazer outro")
         name = socket.gethostname()
-        old = os.umask(0o077)
-        try:
+        with tempfile.TemporaryDirectory() as d:     # 0700
             subprocess.run(["openssl", "req", "-x509", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:prime256v1", "-nodes",
                             "-days", "3650", "-subj", f"/CN={name[:64]}", "-addext", f"subjectAltName=DNS:{name}",
-                            "-keyout", str(key), "-out", str(crt)], check=True, capture_output=True, timeout=60)
-        finally:
-            os.umask(old)
+                            "-keyout", f"{d}/key", "-out", f"{d}/crt"], check=True, capture_output=True, timeout=60)
+            write_atomic(key, Path(d, "key").read_bytes(), 0o600)
+            write_atomic(crt, Path(d, "crt").read_bytes(), 0o600)
     return str(crt), str(key)
 
 

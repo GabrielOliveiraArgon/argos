@@ -3,6 +3,7 @@ import base64
 import datetime
 import json
 import os
+import re
 import shutil
 import subprocess
 from pathlib import Path
@@ -308,6 +309,12 @@ def test_way_back_is_on_the_disk_before_the_switch(box, monkeypatch):
 def test_installer_leaves_nothing_in_memory(name):
     body = (Path(__file__).parents[1] / "install.sh").read_text().partition(f"\n{name}() {{")[2].partition("\n}\n")[0]
     assert body.splitlines()[-1].split()[0] == "sync"
+
+
+def test_first_installation_leaves_nothing_in_memory():
+    """The certificate and resolv.conf are made after the files are placed."""
+    body = (Path(__file__).parents[1] / "install.sh").read_text().partition("\nmain() {")[2]
+    assert re.search(r"make_tls\n.*\n    take_dns\n    sync ", body, re.S)
 
 
 def test_sound(box, monkeypatch):

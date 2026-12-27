@@ -212,6 +212,9 @@ fi
 if [ "$PART" = energia ]; then                       # the power cut in the middle of an import and of an update
     phase role 1 master; phase filter; phase role 2 backup
     for d in ${CUTS:-0.5 0.3 0.5 0.8 0.5 1.2 0.4 0.6}; do cut importar $d "fw1 fw2"; done
+    echo "== o certificado do firewall 2 volta vazio, como um corte deixa"
+    fw 2 'truncate -s 0 /etc/argos/tls.crt /etc/argos/tls.key; sync'; off fw2; up fw2; phase role 2 backup; phase sane "certificado vazio" 0
+    fw 2 'openssl x509 -in /etc/argos/tls.crt -noout -subject; journalctl -b -u argos -o cat --no-pager | grep -i certificado'
     current() { fw $1 'basename $(readlink /opt/argos/current)'; }
     quiet() { fw $1 'for i in $(seq 200); do test -e /etc/systemd/system/argos-update.service || exit 0; sleep 2; done; exit 1'; }
     look() { fw $1 'cut -c1-900 /var/lib/argos/update/job.json; echo; find /etc/systemd/system /etc/apparmor.d /opt/argos/current/argos -name "*argos*" -type f -size 0
