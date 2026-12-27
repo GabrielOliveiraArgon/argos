@@ -85,6 +85,7 @@ install_packages() {
     [ -n "$missing" ] || return 0
     say "Instalando os pacotes do Debian:$missing"
     export DEBIAN_FRONTEND=noninteractive
+    dpkg --configure -a </dev/null || true          # finishes what a power cut interrupted; apt-get refuses to work before it
     apt-get update -q
     # Another program that keeps the clock would leave to make room for chrony. Only Debian's default may go.
     # shellcheck disable=SC2086

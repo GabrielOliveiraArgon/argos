@@ -7,7 +7,6 @@ The WAN's own address and router stay with networkd; the route goes to table RA_
 import hashlib
 import ipaddress
 import json
-import os
 import secrets
 import socket
 import struct
@@ -351,12 +350,8 @@ class Auto:
             return {}
 
     def _save(self):
-        STATE.parent.mkdir(parents=True, exist_ok=True)
-        tmp = STATE.with_suffix(".tmp")
-        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-        with os.fdopen(fd, "w") as f:
-            json.dump(self.state, f)
-        os.replace(tmp, STATE)
+        from .engine import write_atomic             # engine imports the modules
+        write_atomic(STATE, json.dumps(self.state).encode(), 0o600)
 
     def close(self):
         for c in self.clients.values():

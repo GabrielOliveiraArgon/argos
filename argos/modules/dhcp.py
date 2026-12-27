@@ -55,6 +55,7 @@ def _read(path: Path) -> str:
 def _take_over() -> None:
     """Before serving: add what the other firewall gave, or two computers could get the same address. Its word wins over an
     older one of this node, whose own lines without a conflict stay."""
+    from ..engine import write_atomic                # engine imports the modules
     try:
         given = _lines(json.loads(_read(GIVEN) or "{}").get("leases", []))
     except (ValueError, AttributeError, TypeError):  # a damaged list must not leave the network without DHCP
@@ -62,7 +63,7 @@ def _take_over() -> None:
     taken = {x for line in given for x in line.split()[1:3]}
     own = _lines(_read(LEASES).splitlines())
     if given:
-        LEASES.write_text("".join(x + "\n" for x in given + [o for o in own if not taken & set(o.split()[1:3])]))
+        write_atomic(LEASES, "".join(x + "\n" for x in given + [o for o in own if not taken & set(o.split()[1:3])]).encode(), 0o644)
 
 
 class DhcpModule:
