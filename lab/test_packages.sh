@@ -103,7 +103,7 @@ install_argos() { # vm node answers
 }
 
 # ---------- one firewall ----------
-MEM=1536 start fw1 || exit 2
+MEM=2048 start fw1 || exit 2                          # the least the intrusion detection asks for
 check "instala a 0.1.0" install_argos fw1 1 /root/push/a.json
 [ "$FAILS" = 0 ] || { echo "sem instalação não há o que testar"; exit 1; }
 fw 1 "systemd-run -q --unit=lab-www -p WorkingDirectory=/root/www python3 -m http.server 9900 --bind 127.0.0.1; systemd-run -q --unit=lab-watch python3 /root/watch.py"
