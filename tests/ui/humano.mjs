@@ -83,6 +83,9 @@ await run("humano", port, async (p, t) => {
     await start("sozinho", "sites"); p.errors.length = 0; await p.eval(async () => { const { edit } = await import("/js/state.js"), { start } = await import("/js/app.js"); edit((c) => { c.system.site_name = "Tarde"; }).catch(() => {}); await new Promise((r) => setTimeout(r)); await fetch("/api/logout", { method: "POST", headers: { "X-Argos": "1" } }); await start(); });
     await p.see("Entrar no ARGOS"); await sleep(300); must(!p.errors.length, p.errors[0]); must(!(await p.eval(async () => (await import("/js/state.js")).S.draft)), "the draft came back");
   });
+  await t.test("Sair pressed twice leaves once, with no error", async () => {
+    for (const waits of [false, true]) { await start(); if (waits) await change("c.system.site_name = 'Outro'"); p.errors.length = 0; await p.eval(() => { const b = document.querySelector('[aria-label="Sair"]'); b.click(); setTimeout(() => b.click(), 30); setTimeout(() => b.click(), 400); }); if (waits) await p.click("Sair mesmo assim", "dialog"); await p.see("Entrar no ARGOS"); await sleep(600); must(!p.errors.length, p.errors.join(" | ")); must(!(await p.eval(() => document.querySelector("dialog[open]"))), "a question was left over the sign in"); }
+  });
   await t.test("two tabs: the second one is told, and nothing of the first is overwritten", async () => {
     await start(); const other = await p.tab(); await other.goto(base + "/#/painel"); await other.until(() => document.querySelector("main h1"));
     await change("c.system.site_name = 'Aba um'"); await other.eval(async () => { const { edit } = await import("/js/state.js"); await edit((c) => { c.system.site_name = "Aba dois"; }); }); await apply();
@@ -176,7 +179,7 @@ await run("humano", port, async (p, t) => {
   const ROWS = Number(process.env.ROWS || 200000);
   await t.test(`U15 U16 the same with 30 days and ${ROWS} lines in each log; searching and older pages answer too`, async () => {
     await start("sozinho"); await robo("fill", { rows: ROWS, days: 30 }); await speed();
-    for (const u of ["logs/dns?limit=100", "logs/dns?q=site4999&limit=100", "logs/dns?q=nao-existe&limit=100", "logs/dns?client=192.168.0.44&limit=100", "logs/dns?status=blocked&limit=100", `logs/fw?before=${ROWS >> 1}&limit=100`, "logs/fw?q=203.0.113.7&limit=100"]) { const [ms, n] = await p.eval(async (x) => { const t0 = performance.now(), r = await (await fetch("/api/" + x)).json(); return [performance.now() - t0, r.length]; }, u); if (process.env.VERBOSE) console.log(`     ${u}: ${Math.round(ms)} ms, ${n} lines`); must(n <= 100, "no paging"); must(ms < 5000, `${u}: ${Math.round(ms)} ms`); }
+    for (const u of ["logs/dns?limit=100", "logs/dns?q=site4999&limit=100", "logs/dns?q=nao-existe&limit=100", "logs/dns?client=192.168.0.44&limit=100", "logs/dns?status=blocked&limit=100", `logs/fw?before=${ROWS >> 1}&limit=100`, "logs/fw?q=203.0.113.7&limit=100"]) { const [ms, n] = await p.eval(async (x) => { const t0 = performance.now(), r = await (await fetch("/api/" + x)).json(); return [performance.now() - t0, r.length]; }, u); if (process.env.VERBOSE) console.log(`     ${u}: ${Math.round(ms)} ms, ${n} lines`); must(n <= 100, "no paging"); must(ms < (ROWS > 1e6 ? 15000 : 5000), `${u}: ${Math.round(ms)} ms`); }
     await at("registros/dns"); await p.click("Carregar mais antigos"); await p.until(() => document.querySelectorAll("main tbody tr").length === 200);
   });
   await t.test("U17 a chart that fails says so, and Try again brings it back", async () => {

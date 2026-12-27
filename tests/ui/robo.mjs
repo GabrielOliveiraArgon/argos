@@ -52,7 +52,7 @@ const look = async () => {
     names: S?.draft ? JSON.stringify([S.draft, S.base]) : "",
   };
 };
-const aim = (i) => { const e = window.__all?.[i]; if (!e?.isConnected) return null; e.scrollIntoView({ block: "center", inline: "center" }); const t = e.labels?.[0] && !e.checkVisibility({ opacityProperty: true }) ? e.labels[0] : e, r = t.getBoundingClientRect(), x = r.x + r.width / 2, y = r.y + r.height / 2, hit = document.elementFromPoint(x, y); return { x, y, ok: !!hit && (t.contains(hit) || hit.contains(t) && hit.closest("label,a,button") === hit || [...(e.labels || [])].some((l) => l.contains(hit))), by: hit ? `${hit.tagName}.${hit.className?.baseVal ?? hit.className}` : "", r: [r.width, r.height] }; };
+const aim = (i) => { const e = window.__all?.[i]; if (!e?.isConnected) return null; e.scrollIntoView({ block: "center", inline: "center" }); const t = e.labels?.[0] && !e.checkVisibility({ opacityProperty: true }) ? e.labels[0] : e, r = t.getBoundingClientRect(), x = r.x + r.width / 2, y = r.y + r.height / 2, hit = document.elementFromPoint(x, y); return { x, y, ok: !!hit && (t.contains(hit) || hit.contains(t) && hit.closest("label,a,button") === hit || [...(e.labels || [])].some((l) => l.contains(hit))), by: hit ? `${hit.tagName}.${hit.className?.baseVal ?? hit.className}` : "", r: [r.width, r.height], over: !!hit?.closest("dialog") && !t.closest("dialog") }; };
 
 const WRONG = ["", " ", "abc", "0", "-1", "99999", "999999999999", "1.5", "192.168.0", "192.168.0.999", "192.168.0.1", "192.168.0.1/24", "192.168.0.2/24", "10.0.0.0/8", "0.0.0.0/0", "192.168.0.10-192.168.0.5", "80", "80,443", "443-80", "70000", "22 80 443", "exemplo.com.br", "https://www.exemplo.com.br/pagina?x=1", "exemplo..com", "*.exemplo.com", "gov.br", "ação é ótima", "Impressora do balcão", "a\"b'c", "<b>x</b>", "${x}`;", "../../etc", "nome com espaço no fim ", "x".repeat(300), "😀", "3c:52:82:10:aa:01", "3C-52-82-10-AA-77", "fe80::1", "2001:db8::1/64", "08:00", "25:61", "admin", "Admin", "argos-demo-1", "senha nova", "123456", "1", "50", "100", "1000", "192.168.0.77", "192.168.0.100", "1.1.1.1", "8.8.8.8"];
 const WORDS = [...new Set([PASSWORD, ...WRONG, ...WRONG.map((w) => w.trim())])];
@@ -70,7 +70,7 @@ async function sequence(seed, p) {
   const click = async (c, times = 1) => {
     let a = await page.eval(aim, c.i); if (a && !a.ok) { await sleep(300); a = await page.eval(aim, c.i); }      // something was still moving
     if (!a) return false;
-    if (!a.ok && /^DIALOG/.test(a.by) && view.where === "tela") return false;      // a window opened since the last look: a person sees it and stops
+    if (!a.ok && a.over) return false;      // a window opened since the last look: a person sees it and stops
     if (!a.ok) { note("coberto", `${c.kind} "${c.name}" fica atrás de ${a.by} em ${view.hash}${phone ? " (celular)" : ""}`); return false; }
     for (let n = 1; n <= times; n++) for (const type of ["mousePressed", "mouseReleased"]) page.send("Input.dispatchMouseEvent", { type, x: a.x, y: a.y, button: "left", clickCount: n }).catch(() => {});
     await page.send("Input.dispatchMouseEvent", { type: "mouseMoved", x: a.x, y: a.y }); return true;

@@ -133,7 +133,7 @@ const key = (x) => x.id ?? x.username;
 
 /** What differs between two configurations, for people: [{verb, what, name}] */
 export function changes(a = S.base, b = S.draft) {
-  const out = [];
+  const out = []; if (!a || !b) return out;            // signed out meanwhile
   for (const [path, what, name] of LISTS) {
     const A = dig(a, path), B = dig(b, path), old = new Map(A.map((x) => [key(x), x])), cur = new Set(B.map(key));
     for (const x of B) {
