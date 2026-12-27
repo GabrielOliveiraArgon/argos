@@ -15,7 +15,7 @@ is() { if [[ "$2" == $3 ]]; then ok "$1"; else bad "$1: got '$2', wanted '$3'"; 
 lab up "$N" fw1 client isp || exit 2
 lab ssh "$N" fw1 mkdir -p /opt/argos/argos
 lab push "$N" fw1 "$HERE/argos/" /opt/argos/argos/ || exit 2
-lab push "$N" fw1 "$HERE/packaging/units/argos-locked@.service" /etc/systemd/system/ || exit 2
+lab push "$N" fw1 "$HERE/packaging/units/argos-locked@.service" /etc/systemd/system/ && lab push "$N" fw1 "$HERE/packaging/units/argos-doh.service" /etc/systemd/system/ || exit 2
 
 # ---------- a fake internet: DNS over TLS with its own CA, plain DNS, and a list server ----------
 on isp <<'EOF' >/dev/null 2>&1
@@ -127,9 +127,10 @@ printf '[Journal]\nStorage=volatile\nRuntimeMaxUse=16M\nRateLimitIntervalSec=0\n
 mkdir -p /etc/systemd/resolved.conf.d; printf '[Resolve]\nDNSStubListener=no\n' > /etc/systemd/resolved.conf.d/argos.conf; systemctl restart systemd-resolved
 # Debian confines unbound with AppArmor to /etc/unbound; the installer ships this same file.
 printf '/etc/argos/rendered/unbound.conf r,\n/etc/argos/tls.* r,\n/var/lib/argos/lists/ r,\n/var/lib/argos/lists/* r,\n#include <abstractions/python>\n/usr/lib/python3/dist-packages/** mr,\n' > /etc/apparmor.d/local/usr.sbin.unbound
-dpkg -s python3-re2 python3-unbound >/dev/null 2>&1 || {
+dpkg -s python3-re2 python3-unbound dnscrypt-proxy >/dev/null 2>&1 || {
     ip route replace default via 10.0.2.2 dev mgmt0; cp -L /etc/resolv.conf /root/resolv.lab; rm -f /etc/resolv.conf; echo nameserver 10.0.2.3 > /etc/resolv.conf
-    apt-get update -q; DEBIAN_FRONTEND=noninteractive apt-get install -yq --no-install-recommends python3-re2 python3-unbound
+    systemctl mask dnscrypt-proxy.service dnscrypt-proxy.socket dnscrypt-proxy-resolvconf.service
+    apt-get update -q; DEBIAN_FRONTEND=noninteractive apt-get install -yq --no-install-recommends python3-re2 python3-unbound dnscrypt-proxy
     ip route del default via 10.0.2.2 dev mgmt0; rm -f /etc/resolv.conf; cp /root/resolv.lab /etc/resolv.conf; }
 apparmor_parser -r /etc/apparmor.d/usr.sbin.unbound
 systemctl daemon-reload; systemctl stop argos-unbound argos-dnsmasq drv 2>/dev/null; systemctl reset-failed; rm -rf /var/lib/argos/lists
@@ -466,6 +467,9 @@ if lab ssh "$N" fw1 "ip route replace default via 10.0.2.2 dev mgmt0; timeout 5 
     is "$1: broken signature is refused" "$(ask $D dnssec-failed.org)" "SERVFAIL"
   }
   echo "{$IFACES}" | put; apply; check "public DoT"
+  echo "{$IFACES,\"packages\":[\"doh\"],\"dns\":{\"upstream_mode\":\"forward_https\"}}" | put; apply; sleep 3; check "public DoH"
+  is "DoH: the questions leave through port 443 only" "$(lab ssh "$N" fw1 "timeout 6 tcpdump -nni mgmt0 -c1 'port 53 or port 853' >/tmp/leak 2>/dev/null & sleep 1; dig +time=4 @192.168.50.2 debian.org | grep -o 'status: [A-Z]*'; wait; wc -l </tmp/leak; systemctl is-active argos-doh" | tr '\n' ' ')" "status: NOERROR 0 active "
+  lab ssh "$N" fw1 "journalctl -u argos-doh -o cat --no-pager | tail -8; systemctl show -p MemoryCurrent argos-doh"
   echo "{$IFACES,\"dns\":{\"upstream_mode\":\"recursive\",\"dnssec\":false}}" | put; apply
   is "recursion without DNSSEC" "$(lab ssh "$N" client "dig +time=15 -b $D @192.168.50.2 cloudflare.com" | grep -o 'status: [A-Z]*')" "status: NOERROR"
   # The root keys do not fit in one UDP answer. Some providers block TCP to port 53, and there nothing can validate.

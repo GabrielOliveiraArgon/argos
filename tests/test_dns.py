@@ -1,5 +1,7 @@
 """The compiled filters are checked against View.verdict through a small model of unbound's tag matching.
 lab/test_dns.sh proves the same against the real unbound."""
+import base64
+import tomllib
 import asyncio
 import re
 import time
@@ -197,6 +199,19 @@ def test_render_upstreams_and_records():
     assert "forward-addr: 1.1.1.1@53\n" in text(upstream_mode="forward")
     assert "forward-zone" not in text(upstream_mode="recursive")
     assert "trust-anchor" not in text(dnssec=False)
+
+
+def test_upstream_over_https():
+    """The stamp follows dnscrypt.info/stamps-specifications; the lab asks real servers with it."""
+    assert D.doh_stamp("1.1.1.1@853#cloudflare-dns.com") == "sdns://AgAAAAAAAAAABzEuMS4xLjEAEmNsb3VkZmxhcmUtZG5zLmNvbQovZG5zLXF1ZXJ5"
+    assert base64.urlsafe_b64decode(D.doh_stamp("fd00::5@8443#dns.lan/outro")[7:] + "==").endswith(b"\x0e[fd00::5]:8443\0\x07dns.lan\x06/outro")
+    files = {f.path: f.content for f in D.module.render(Config.parse_obj({"packages": ["doh"], "dns": {"upstream_mode": "forward_https"}}), "a")}
+    assert "forward-addr: 127.0.0.1@5053\n" in files[D.CONF] and "do-not-query-localhost: no" in files[D.CONF] and "forward-tls" not in files[D.CONF]
+    assert tomllib.loads(files[D.DOH])["static"]["s1"]["stamp"] == D.doh_stamp("9.9.9.9#dns.quad9.net")
+    with pytest.raises(ValueError, match="needs the package"):
+        Config.parse_obj({"dns": {"upstream_mode": "forward_https"}})
+    with pytest.raises(ValueError, match="precisa do nome"):
+        D.doh_stamp("1.1.1.1")
 
 
 def test_check_needs_tls_name(tmp_path, monkeypatch):
