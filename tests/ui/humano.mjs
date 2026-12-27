@@ -104,6 +104,9 @@ await run("humano", port, async (p, t) => {
   await t.test("U01 in a pair, a virtual IP left behind by the new network is said before applying", async () => {
     await start("par"); await change("const v = c.ha.virtual_ips.find((x) => c.interfaces.find((i) => i.id === x.interface).role === 'lan'), l = c.interfaces.find((i) => i.id === v.interface); l.addresses = { a: ['10.77.0.2/24'], b: ['10.77.0.3/24'] }; c.dhcp.length = 0"); await review(); await p.see("O IP virtual ficou fora da rede nova"); await p.click("Voltar", "dialog"); await shut();
     await change("const v = c.ha.virtual_ips.find((x) => c.interfaces.find((i) => i.id === x.interface).role === 'lan'); v.address = '10.77.0.1/24'"); await review(); must(!(await text()).includes("ficou fora da rede nova"), "said for no reason");
+    await p.see("Os computadores vão ficar sem internet"); const all = await text(); must(/192\.168\.0\.0\/24.*10\.77\.0\.0\/24/s.test(all) && all.includes("O endereço deste painel vai mudar") === !!(await p.eval(async () => (await import("/js/state.js")).movesTo())), "the old and the new network are not said");
+    await p.click("Voltar", "dialog"); await shut(); await p.click("Descartar"); await p.click("Descartar", "dialog"); await p.until(() => !document.querySelector(".changebar"));
+    await change("const v = c.ha.virtual_ips.find((x) => c.interfaces.find((i) => i.id === x.interface).role === 'lan'), l = c.interfaces.find((i) => i.id === v.interface); l.addresses = { a: ['192.168.0.12/24'], b: ['192.168.0.13/24'] }"); await review(); await p.see("Depois de aplicar"); must(!/ficar sem internet|fora da rede nova/.test(await text()), "said with the same gateway");
   });
   await t.test("the session ends with the stale warning open: loading the current version fails in words", async () => {
     await start(); await change("c.system.site_name = 'Outro'"); await review();

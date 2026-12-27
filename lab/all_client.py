@@ -644,9 +644,9 @@ def phase_flood(n):
 
 # ---------- a person who does it wrong ----------
 MARK = "/root/antes.json"
-WHY = """cat /run/argos/ha.state; ip -br addr; ip route; systemctl --no-pager --failed; systemctl --no-pager status unbound argos | head -40
-journalctl -b --no-pager -u unbound -o short-precise | tail -40; journalctl -b --no-pager -u argos -o short-precise | tail -60
-unbound-checkconf; unbound-control forward 2>&1 | head; find /etc/argos /var/lib/argos /var/lib/unbound /etc/unbound -size 0 -type f | head -30; dig +time=2 +tries=1 @127.0.0.1 www.gov.br | head -20; date"""
+WHY = """cat /run/argos/ha.state; ip -br addr; ip route; systemctl --no-pager --failed; systemctl --no-pager status argos-unbound argos | head -40
+journalctl --namespace="*" -b --no-pager -u argos-unbound -o short-precise | tail -40; journalctl --namespace="*" -b --no-pager -u argos -o short-precise | tail -60
+unbound-checkconf /etc/argos/rendered/unbound.conf; find /etc/argos /var/lib/argos /var/lib/unbound /etc/unbound -size 0 -type f | head -30; dig +time=2 +tries=1 @127.0.0.1 www.gov.br | head -20; date"""
 
 
 def settled():
