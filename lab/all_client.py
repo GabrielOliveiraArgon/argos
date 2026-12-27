@@ -644,6 +644,9 @@ def phase_flood(n):
 
 # ---------- a person who does it wrong ----------
 MARK = "/root/antes.json"
+WHY = """cat /run/argos/ha.state; ip -br addr; ip route; systemctl --no-pager --failed; systemctl --no-pager status unbound argos | head -40
+journalctl -b --no-pager -u unbound -o short-precise | tail -40; journalctl -b --no-pager -u argos -o short-precise | tail -60
+unbound-checkconf; unbound-control forward 2>&1 | head; find /etc/argos /var/lib/argos /var/lib/unbound /etc/unbound -size 0 -type f | head -30; dig +time=2 +tries=1 @127.0.0.1 www.gov.br | head -20; date"""
 
 
 def settled():
@@ -689,7 +692,10 @@ def phase_sane(what, exact="1"):
         check(f"{what}: a configuração é a de antes ou a nova, inteira", now in (before, after), now["system"]["site_name"])
         print("     ficou a", "nova" if now == after else "de antes")
     check(f"{what}: a internet sai", until(60, lambda: opens(WEB)))
-    check(f"{what}: os nomes resolvem", until(60, lambda: ask("www.gov.br") == [WEB]), ask("www.gov.br"))
+    if not check(f"{what}: os nomes resolvem", until(60, lambda: ask("www.gov.br") == [WEB]), ask("www.gov.br")):
+        for k in (2, 3):                             # what each one looks like before anybody repairs it
+            print(f"  --- firewall {k - 1}\n" + subprocess.run([*SSH, f"root@192.168.50.{k}", WHY], capture_output=True, text=True).stdout, flush=True)
+        t = time.time(); print("     os nomes voltam sozinhos:", until(240, lambda: ask("www.gov.br") == [WEB]), f"{time.time() - t:.0f} s")
     check(f"{what}: a pessoa consegue salvar de novo", until(60, lambda: got[0].change(lambda c: c["system"].update(site_name="Teste"))[0] == 200))
 
 

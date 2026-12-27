@@ -180,15 +180,15 @@ if [ "$PART" = ui ]; then                            # the panel in a browser of
     fw 1 'grep -h "^dhcp-option=tag:lan,160," -r /etc/argos/rendered; journalctl -u argos -p warning -o cat | tail -20'
     echo "== $FAILS falha(s)"; [ "$FAILS" = 0 ]; exit
 fi
+up() { timeout 15 "${PYTHON:-python3}" "$ROOT/lab/lab.py" up "$L" "$1" >/dev/null 2>&1; }      # the installed firewall closes the port that `up` waits for
+cut() { # what, seconds after the click, firewalls that lose power
+    local x; echo "== $1: energia cai $2 s depois do clique ($3)"
+    lab ssh "$L" client "systemctl stop cut 2>/dev/null; rm -f /root/antes.json; systemd-run -q --collect --unit=cut python3 /root/all_client.py cut $1; for i in \$(seq 100); do test -s /root/antes.json && exit; sleep 0.1; done"
+    sleep "$2"; for x in $3; do lab kill "$L" "$x" & done; wait; for x in $3; do up "$x"; done; phase sane "$1, corte em $2 s ($3)"
+}
 if [ "$PART" = humano ]; then                        # a person who presses the wrong thing at the worst moment
     phase role 1 master; phase filter; phase wrong_files
-    up() { timeout 15 "${PYTHON:-python3}" "$ROOT/lab/lab.py" up "$L" "$1" >/dev/null 2>&1; }      # the installed firewall closes the port that `up` waits for
     lab kill "$L" fw2; sleep 5; phase lockout; up fw2; phase role 2 backup; phase both; phase state
-    cut() { # what, seconds after the click, firewalls that lose power
-        local x; echo "== $1: energia cai $2 s depois do clique ($3)"
-        lab ssh "$L" client "systemctl stop cut 2>/dev/null; rm -f /root/antes.json; systemd-run -q --collect --unit=cut python3 /root/all_client.py cut $1; for i in \$(seq 100); do test -s /root/antes.json && exit; sleep 0.1; done"
-        sleep "$2"; for x in $3; do lab kill "$L" "$x" & done; wait; for x in $3; do up "$x"; done; phase sane "$1, corte em $2 s ($3)"
-    }
     for d in 0 0.4 1 2 4; do cut aplicar $d "fw1 fw2"; done
     for d in 0.2 1.5 3; do cut confirmar $d "fw1 fw2"; done
     for d in 0 0.7 2 5; do cut restaurar $d "fw1 fw2"; done
@@ -207,6 +207,7 @@ if [ "$PART" = espera ]; then                        # the LAN address changed a
 fi
 if [ "$PART" = humano2 ]; then                       # cables in the wrong card, and the power cut in the middle of an update
     phase role 1 master; phase filter
+    phase role 2 backup; for d in 0.5 0.3 0.5 0.8 0.5 1.2 0.5 0.7; do cut importar $d "fw1 fw2"; done
     swap() { lab cable "$L" fw1 "$1" "$2"; lab cable "$L" fw1 "$2" "$1"; }      # and the same call puts them back
     for pair in "lan0 wan0" "wan0 wan1" "lan0 sync0"; do
         set -- $pair; echo "== cabos trocados no firewall 1: $1 e $2"; swap $1 $2; sleep 25
