@@ -737,12 +737,15 @@ def phase_waiting(kind, seconds="100"):
                          f"os dois no comando em {sum(r[2].upper() == r[3].upper() == 'MASTER' for r in rows)}, sem internet em {sum(not r[4] for r in rows)}, sem nomes em {sum(not r[5] for r in rows)}")
     print(f"MEASURED {kind}: transferência em andamento:", open("/tmp/gap").read())
     check(f"{kind}: um só firewall responde pelo gateway durante a espera", not any(len(r[1]) > 1 for r in rows[3:]))
-    check(f"{kind}: a internet dos computadores não para", sum(not r[4] for r in rows) <= 2)
-    for address in first:                            # the person gives up: the button of the panel
+    check(f"{kind}: um só firewall no comando durante a espera", not any(r[2].upper() == r[3].upper() == "MASTER" for r in rows[3:]))
+    alone = kind == "outra faixa com o IP virtual"
+    if not alone:                                    # with another virtual address the old gateway is gone: the computers need a new address, and the panel says so before
+        check(f"{kind}: a internet dos computadores não para", sum(not r[4] for r in rows) <= 2)
+    for address in [] if alone else first:           # the person gives up: the button of the panel; in the last case nobody does anything
         b = Api(f"https://{address}:8443")
         if b.call("GET", "/api/session", timeout=5)[0]:
             b.signed(); print("     desfazer:", b.call("POST", "/api/config/rollback", {}, timeout=60)[0]); break
-    check(f"{kind}: desfeito, a configuração é a de antes", until(330, lambda: Api("https://192.168.50.2:8443").signed().call("GET", "/api/config")[1] == before))
+    check(f"{kind}: {'sem confirmar, volta sozinha' if alone else 'desfeito'}, a configuração é a de antes", until(330, lambda: Api("https://192.168.50.2:8443").signed().call("GET", "/api/config")[1] == before))
     phase_role(1, "master"); phase_role(2, "backup"); check(f"{kind}: a internet sai", until(30, lambda: opens(WEB)))
 
 
