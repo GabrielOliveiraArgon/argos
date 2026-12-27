@@ -1,7 +1,7 @@
 // Bring the configuration of a pfSense: choose the file, match the cards, read the report, apply.
 import { h, mount, panel, table, tag, note, kv, btn, form, icon, ask, busy, toast, empty } from "../ui.js";
 import { api } from "../api.js";
-import { S, changes, loadConfig } from "../state.js";
+import { S, changes, loadConfig, gatewayNote } from "../state.js";
 import { V, isIp4, plural } from "../format.js";
 
 const v4 = (i) => Object.values(i.addresses || {})[0]?.find((a) => isIp4(a.split("/")[0]));
@@ -53,7 +53,7 @@ export function pfsense(body, ctx) {
       }); }, { kind: "primary", disabled: bad || !S.writable, k: "import" });
     mount(report, h("div.stack", bad && note("bad", h("strong", "Ainda não dá para importar"), h("ul", res.errors.map((x) => h("li", x.message)))), !S.writable && S.reason && note("warn", S.reason), all(),
       panel("3. Aplicar", h("div.stack.tight", kv([["Nome deste firewall", c?.ha?.nodes?.[res.node]?.name || "–"], ["Alta disponibilidade", c?.ha?.enabled ? tag("Vai ligar", "good") : tag("Desligada", "")], ["Gateway dos computadores", [...new Set((c?.dhcp || []).map((x) => x.router).filter(Boolean))].join(", ") || "–"], ["Rede interna", lan.join(", ") || "–"]]),
-        moves && note("warn", h("strong", `O painel muda de endereço para ${lan[0]}`), h("p", `Você está em ${here}. Depois de aplicar, abra https://${lan[0]}${location.port ? ":" + location.port : ""} para confirmar em até 5 minutos. O seu computador precisa receber um IP novo: desligue e ligue a rede dele. Na tela do próprio firewall, use https://127.0.0.1:8443, que não muda.`)), out, h("div", go)))));
+        c && gatewayNote(S.base, c), moves && note("warn", h("strong", `O painel muda de endereço para ${lan[0]}`), h("p", `Você está em ${here}. Depois de aplicar, abra https://${lan[0]}${location.port ? ":" + location.port : ""} para confirmar em até 5 minutos. O seu computador precisa receber um IP novo: desligue e ligue a rede dele. Na tela do próprio firewall, use https://127.0.0.1:8443, que não muda.`)), out, h("div", go)))));
   }
 
   mount(body, panel("1. Escolha o arquivo", h("div.stack.tight", h("p", "No pfSense, abra Diagnostics, Backup & Restore e baixe o arquivo completo, sem senha. Nada muda até você aplicar no fim."), h("div.field", h("label", { for: "pfxml" }, "Arquivo config.xml"), file), h("div", open)), { sub: "O arquivo tem senhas e chaves. O ARGOS lê e não guarda uma cópia." }), setup, report);

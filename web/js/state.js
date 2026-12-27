@@ -1,6 +1,7 @@
 // The configuration as a draft: every edit is validated by the server, then waits in the change bar.
 import { api, ApiError } from "./api.js";
-import { h, btn, dialog } from "./ui.js";
+import { h, btn, dialog, note } from "./ui.js";
+import { isIp4 } from "./format.js";
 
 export const S = { session: null, base: null, draft: null, revision: 0, pending: null, writable: false, reason: "", status: null, statusError: null, skew: 0, live: false };
 const bus = new EventTarget();
@@ -136,4 +137,16 @@ export function changes(a = S.base, b = S.draft) {
     if (!same(strip(a), strip(b))) out.push({ verb: "Alterar", what: label, name: "" });
   }
   return out;
+}
+
+/** The networks whose gateway changes address: every computer there loses the internet until it gets a new one. null: none does. */
+export function gatewayNote(before, after) {
+  const gate = (c, i) => { const v = c.ha.enabled ? c.ha.virtual_ips.filter((x) => x.interface === i.id).map((x) => x.address) : []; return (v.length ? v : i.addresses.a || []).filter((a) => isIp4(a.split("/")[0])); };
+  const range = (a) => { const [ip, bits] = a.split("/"), n = ip.split(".").reduce((x, p) => x * 256 + +p, 0), size = 2 ** (32 - bits), net = n - n % size; return `${[24, 16, 8, 0].map((s) => Math.floor(net / 2 ** s) % 256).join(".")}/${bits} (gateway ${ip})`; };
+  const list = before.interfaces.filter((i) => i.enabled && ["lan", "opt"].includes(i.role)).flatMap((i) => {
+    const j = after.interfaces.find((x) => x.id === i.id) || after.interfaces.find((x) => x.device === i.device), a = gate(before, i), b = j ? gate(after, j) : [];
+    return a.length && b.length && !a.some((x) => b.includes(x)) ? [`${ifName(i.id, before)}: da faixa ${a.map(range).join(", ")} para ${b.map(range).join(", ")}`] : [];
+  });
+  return list.length ? note("warn", h("strong", "Os computadores vão ficar sem internet até pegar um IP novo"), h("ul", list.map((x) => h("li", x))),
+    h("p", "Faça fora do expediente. Depois, desligue e ligue a rede de cada computador. Os que têm IP fixo precisam ser mudados à mão.")) : null;
 }

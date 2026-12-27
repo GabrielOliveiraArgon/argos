@@ -1,6 +1,6 @@
 import { h, mount, icon, iconBtn, btn, helm, dialog, note, toast, tag, table, skeleton, failed, busy, ask, form } from "./ui.js";
 import { api } from "./api.js";
-import { S, on, emit, now, loadConfig, setStatus, discard, apply, confirm, rollback, changes, settled } from "./state.js";
+import { S, on, emit, now, loadConfig, setStatus, discard, apply, confirm, rollback, changes, settled, gatewayNote } from "./state.js";
 import { plural } from "./format.js";
 import { pauseBand } from "./pause.js";
 import { loginPage } from "./pages/login.js";
@@ -65,7 +65,7 @@ async function review() {
         e.code === "stale" || e.status === 409 ? h("p", "Carregue a versão atual e refaça a sua alteração. ", btn("Carregar versão atual", async () => { await loadConfig(); d.close(); }, { kind: "sm" })) : null));
     } finally { ok.disabled = false; ok.removeAttribute("aria-busy"); }
   }, { kind: "primary" });
-  const d = dialog("sheet", "Revisar alterações", [err, table([{ label: "Ação", cell: (c) => tag(c.verb, { Remover: "bad", Criar: "good" }[c.verb] || "info", { Remover: "trash", Criar: "plus", Reordenar: "swap", Ligar: "play", Desligar: "pause" }[c.verb] || "edit") }, { label: "Item", full: true, cell: (c) => [h("strong", c.what), c.name && h("span.sub.break", c.name)] }], list), f.el,
+  const d = dialog("sheet", "Revisar alterações", [err, table([{ label: "Ação", cell: (c) => tag(c.verb, { Remover: "bad", Criar: "good" }[c.verb] || "info", { Remover: "trash", Criar: "plus", Reordenar: "swap", Ligar: "play", Desligar: "pause" }[c.verb] || "edit") }, { label: "Item", full: true, cell: (c) => [h("strong", c.what), c.name && h("span.sub.break", c.name)] }], list), gatewayNote(S.base, S.draft), f.el,
     note("", "Depois de aplicar, você tem 60 segundos para confirmar, ou 5 minutos se o IP do painel mudar. Se a rede parar e você perder o acesso, o ARGOS volta sozinho à configuração anterior.")], [btn("Voltar", () => d.close()), ok]);
   f.el.addEventListener("submit", (e) => { e.preventDefault(); ok.click(); });
 }
