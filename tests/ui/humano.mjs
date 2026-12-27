@@ -17,7 +17,7 @@ async function power() {
   proc = spawn(process.env.PYTHON || "python3", [fileURLToPath(new URL("panel.py", import.meta.url)), String(port), join(dir, "disk")], { stdio: ["ignore", "ignore", "inherit"], env: { ...process.env, PYTHONDONTWRITEBYTECODE: "1" } });
   gone = new Promise((r) => proc.on("exit", r));
   for (let i = 0; i < 1200 && proc.exitCode === null; i++) { if ((await fetch(base + "/robo/state").then((r) => r.ok, () => false)) && proc.exitCode === null) return; await sleep(50); }
-  throw new Error("the panel did not start");
+  proc.kill("SIGKILL"); throw new Error("the panel did not start");
 }
 const robo = async (what, body) => { const r = await fetch(`${base}/robo/${what}`, body && { method: "POST", body: JSON.stringify(body) }), d = await r.json(); if (!r.ok) throw new Error(d.error); return d; };
 for (const s of ["SIGTERM", "SIGINT", "SIGPIPE"]) process.on(s, () => { proc?.kill("SIGKILL"); process.exit(143); });
