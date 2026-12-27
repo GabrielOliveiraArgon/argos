@@ -207,6 +207,7 @@ lab ssh "$N" isp "tc qdisc add dev wan0 root tbf rate 1mbit burst 32kb latency 4
 BIG=',{"id":"big","name":"Big","url":"http://10.10.1.1/big.txt"}'; BIGID=',"big"'
 base | with "$MINE" | put; apply >/dev/null; daemon
 R=$(q 45 20 A 'lento{n}.example' $D); U=$(lab ssh "$N" fw1 cat /tmp/status); good "P06: outside names answer during the download" "$R" 'r["lost"] == 0 and list(r["answers"]) == ["NOERROR 203.0.113.80"]'
+is "P06: the download leaves room on the link" "$(lab ssh "$N" isp "tc -s qdisc show dev wan0")" "*dropped 0,*"
 is "P06: the list was still coming" "$U" '*"updating": true*'
 lab ssh "$N" isp "tc qdisc del dev wan0 root"
 wait_for 's["dns"]["domains_blocked"]>200000 and not s["dns"]["updating"]' >/dev/null && ok "P06: the list ends up loaded" || bad "P06: the list ends up loaded"

@@ -459,3 +459,12 @@ def test_lookup_reads_only_usable_addresses(monkeypatch):
         raise FileNotFoundError
     monkeypatch.setattr(feeds.subprocess, "run", missing)
     assert feeds.lookup("a.example.com", True) == []
+
+
+def test_download_keeps_a_small_window(web):
+    """A full link drops packets, and names stop resolving. Linux answers the double of what was asked."""
+    import socket
+    from argos import lists
+    with lists.fetch(web.url + "/any", {}) as r:
+        line = r.extensions["network_stream"].get_extra_info("socket")
+        assert line.getsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF) == 2 * lists.WINDOW

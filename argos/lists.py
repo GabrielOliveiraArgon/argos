@@ -3,11 +3,13 @@ import json
 import mmap
 import os
 import re
+import socket
 import tempfile
 import time
+from contextlib import contextmanager
 from functools import lru_cache
 from pathlib import Path
-from typing import Any, Dict, Iterable, List, Optional, Tuple
+from typing import Any, Dict, Iterable, Iterator, List, Optional, Tuple
 
 import httpx
 
@@ -16,6 +18,7 @@ from .model import Dns, norm_domain
 
 DIR = VAR / "lists"
 MAX_BYTES = 64 * 1024 * 1024
+WINDOW = 32 << 10               # bytes on their way in a download
 MAX_ENTRIES = 1_000_000
 MAX_ALLOWED = 50_000                                 # held in memory by the daemon
 RETRY_S = 900
@@ -110,11 +113,19 @@ def _above(name: str) -> Iterable[str]:
         yield name
 
 
+@contextmanager
+def fetch(url: str, headers: Dict[str, str]) -> Iterator[httpx.Response]:
+    """A download that leaves room on a slow link: a full one drops packets, and the names people ask for stop resolving."""
+    small = httpx.HTTPTransport(socket_options=[(socket.SOL_SOCKET, socket.SO_RCVBUF, WINDOW)])
+    with httpx.Client(transport=small, timeout=20, follow_redirects=True) as web, web.stream("GET", url, headers=headers) as r:
+        yield r
+
+
 def _download(url: str, etag: str, allows: bool = False) -> Tuple[Optional[List[str]], str, int]:
     """(domains, etag, unused lines), or (None, etag, 0) when the server says nothing changed."""
     end = time.monotonic() + 180
     headers = {"User-Agent": "argos", **({"If-None-Match": etag} if etag else {})}
-    with httpx.stream("GET", url, headers=headers, timeout=20, follow_redirects=True) as r:
+    with fetch(url, headers) as r:
         if r.status_code == 304:
             return None, etag, 0
         if r.status_code != 200:

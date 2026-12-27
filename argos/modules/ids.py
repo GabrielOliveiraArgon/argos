@@ -36,6 +36,7 @@ from typing import Any, Dict, Iterable, Iterator, List, Tuple
 import httpx
 
 from ..contracts import RENDERED, RUN, VAR, Context, File, memory_mb
+from ..lists import fetch
 from ..model import Config, ip
 
 log = logging.getLogger("argos.ids")
@@ -461,7 +462,7 @@ class IdsModule:
         end = time.monotonic() + 300
         headers = {"User-Agent": "argos", "Accept-Encoding": "identity"}
         with tempfile.TemporaryFile() as tmp:
-            with httpx.stream("GET", url, headers=headers, timeout=20, follow_redirects=True) as r:
+            with fetch(url, headers) as r:
                 if r.url.scheme != "https":
                     raise ValueError("o endereço levou a uma página sem https")
                 if r.status_code != 200:

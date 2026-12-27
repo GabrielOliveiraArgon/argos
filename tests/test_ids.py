@@ -84,7 +84,7 @@ def lab(tmp_path, monkeypatch):
         return subprocess.CompletedProcess(args, code, "", "")
 
     class Stream:
-        def __init__(self, method, url, **_):
+        def __init__(self, url, headers):
             s.fetched += 1
 
         def __enter__(self):
@@ -100,7 +100,7 @@ def lab(tmp_path, monkeypatch):
     monkeypatch.setattr(ids, "CLASSES", tmp_path / "none")
     monkeypatch.setattr(ids, "QUEUES", tmp_path / "queues")
     monkeypatch.setattr(ids, "SOCKET", tmp_path / "ids.sock")
-    monkeypatch.setattr(ids.httpx, "stream", Stream)
+    monkeypatch.setattr(ids, "fetch", Stream)
     s.module, s.ctx = ids.IdsModule(), SimpleNamespace(store=s.store)
     s.verbs = lambda: [c[1] for c in s.calls if c[0] == "systemctl" and c[1] != "is-active"]
     s.rules = lambda: (tmp_path / "ids" / ids.RULES).read_text().splitlines()

@@ -31,6 +31,7 @@ from typing import Any, Collection, Dict, Iterable, Iterator, List, Set, Tuple
 import httpx
 
 from ..contracts import RENDERED, VAR, Context, File
+from ..lists import fetch
 from ..model import Alias, Config
 from .firewall import again
 
@@ -374,7 +375,7 @@ class FeedsModule:
         max_mb, seconds = (200, 900) if countries else (32, 180)
         end = time.monotonic() + seconds
         headers = {"User-Agent": "argos", **({"If-None-Match": etag} if etag else {})}
-        with httpx.stream("GET", url, headers=headers, timeout=20, follow_redirects=True) as r:
+        with fetch(url, headers) as r:
             if r.status_code == 304 and etag:
                 return etag
             if r.status_code != 200:
