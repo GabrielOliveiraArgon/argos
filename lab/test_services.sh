@@ -139,13 +139,7 @@ check "SNMP lê o tráfego, mas não os programas" on isp "snmpwalk -v2c -c leit
 check "SNMP recusa outra origem" eval 'asks && no asks --clientaddr=1.1.1.1'
 check "vizinho de rede aparece" within 40 on fw1 "lldpcli -f json0 show neighbors | grep -q isp"
 check "e o firewall não se anuncia" on isp "sleep 5; ! lldpcli show neighbors | grep -q fw1"
-zabbix() { on isp "python3 -c '
-import socket, sys
-s = socket.create_connection((\"10.10.1.2\", 10050), 5, (sys.argv[2], 0)); s.settimeout(8); s.sendall(sys.argv[1].encode() + b\"\\n\"); d = b\"\"
-try:
-    while (x := s.recv(4096)): d += x
-except OSError: pass
-print(d[13:].decode())' '$1' ${2:-10.10.1.1}" | tee /dev/stderr; }
+zabbix() { on isp "python3 /root/peer.py zabbix 10.10.1.2 '$1' ${2:-10.10.1.1}" | tee /dev/stderr; }
 check "Zabbix lê a versão e os links" eval 'zabbix argos.version | grep -q ARGOS && zabbix argos.ha_role | grep -q "sem alta" && zabbix system.uptime | grep -qE "^[0-9]+$"'
 check "Zabbix: outra origem não recebe nada" eval '! zabbix argos.version 1.1.1.1 | grep ARGOS'
 check "Zabbix: comando de fora não é aceito" eval '! zabbix "system.run[id]" | grep uid='

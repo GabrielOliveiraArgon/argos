@@ -4,6 +4,7 @@
                               /root/reply, when it exists, is the provider's answer
   services_peer.py site       HTTPS on 443 and HTTP on 80 as the office's server behind the balancer
   services_peer.py ntp HOST   asks the time; fails if nobody answers or the server is not synchronized
+  services_peer.py zabbix HOST KEY SOURCE      asks the agent as a Zabbix server does, and prints the value
   services_peer.py mdns-ask DEVICE_ADDRESS     sends a question to the mDNS group
   services_peer.py mdns-hear DEVICE_ADDRESS    waits for that question for 20 s
 """
@@ -71,6 +72,18 @@ def ntp(host):
     sys.exit(leap == 3 or not 1 <= stratum < 16 or abs(off) > 2)
 
 
+def zabbix(host, key, source):
+    with socket.create_connection((host, 10050), 10, (source, 0)) as s:
+        s.sendall(b"ZBXD\1" + struct.pack("<II", len(key), 0) + key.encode())
+        reply = b""
+        try:
+            while part := s.recv(4096):
+                reply += part
+        except OSError:                              # an unwelcome source is cut
+            pass
+    print(reply[13:].decode())
+
+
 def mdns(verb, address):
     with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
         s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
@@ -94,5 +107,7 @@ if __name__ == "__main__":
         serve(verb == "site")
     elif verb == "ntp":
         ntp(*rest)
+    elif verb == "zabbix":
+        zabbix(*rest)
     else:
         mdns(verb, *rest)
