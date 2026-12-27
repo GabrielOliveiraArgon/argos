@@ -24,9 +24,6 @@ STATE = RUN / "ha.state"            # written by NOTIFY: MASTER, BACKUP or FAULT
 NET = Path("/sys/class/net")
 YIELD = RUN / "ha.yield"            # 1: keepalived gives the addresses up; watched by keepalived
 BOTH = "Os dois firewalls estão no comando ao mesmo tempo. Confira o switch e os cabos da rede local."
-# Where each node announces from. Not its address on the network: that one changes, and until the change is confirmed the
-# other node would not know the new one, refuse the announcements and take the addresses too.
-VOICE = {"a": "169.254.97.2", "b": "169.254.97.3"}
 PREEMPT_DELAY = 30                  # a returning node first copies connections and configuration
 
 # Runs without the daemon, so a takeover never depends on it.
@@ -72,10 +69,8 @@ def _keepalived(cfg: Config, node: str) -> str:
     out = [
         "global_defs {", f"    router_id {me.name}", "    enable_script_security", "    script_user root",
         "    vrrp_version 3", "    vrrp_garp_master_refresh 60", "}",
-        # The kernel drops a source it has no route to, and with every link down there is no default route.
-        "static_routes {", "    169.254.97.2/31 dev lo", "}",
         "track_file argos_yield {", f'    file "{YIELD}"', "    weight 0", "    init_file 0", "}",
-        "vrrp_instance argos {", "    state BACKUP", f"    interface {beats[0].device}", f"    mcast_src_ip {VOICE[node]}",
+        "vrrp_instance argos {", "    state BACKUP", f"    interface {beats[0].device}",
         f"    virtual_router_id {vrid}", f"    priority {me.priority}", f"    advert_int {ha.advert_int_s:g}",
         f"    preempt_delay {PREEMPT_DELAY}" if ha.preempt else "    nopreempt",
         # keepalived requires an address here and drops adverts whose list differs from its own.
