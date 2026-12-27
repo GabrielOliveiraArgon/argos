@@ -44,7 +44,8 @@ def files(cfg, node="a"):
 def test_keepalived_moves_everything_together():
     a, b = (files(config(), n)["keepalived.conf"].content for n in "ab")
     assert "priority 150" in a and "priority 100" in b
-    assert a.replace("priority 150", "").replace("argos-a", "") == b.replace("priority 100", "").replace("argos-b", "")
+    assert a.replace("priority 150", "").replace("argos-a", "").replace("97.2\n", "") == b.replace("priority 100", "").replace("argos-b", "").replace("97.3\n", "")
+    assert "mcast_src_ip 169.254.97.2\n" in a and "mcast_src_ip 169.254.97.3\n" in b
     # one instance, on the LAN: never towards the provider, and the sync cable has no say in the roles
     assert a.count("vrrp_instance") == 1 and "    interface lan0" in a and "sync0" not in a
     assert "10.10.1.4/24 dev wan0" in a and "192.168.50.1/24 dev lan0" in a

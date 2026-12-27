@@ -15,6 +15,7 @@ from pathlib import Path
 from typing import Any, Dict, List
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
+from . import ha
 from ..contracts import RENDERED, Context, File
 from ..model import PROTOCOLS, Alias, Config, Endpoint, OneToOneNat, PortForward, Rule, Schedule, locked_policies
 
@@ -309,15 +310,15 @@ class _Ruleset:
         sync, out = cfg.ha.sync_interface, []
         # keepalived announces on LAN and SYNC only, never on a WAN.
         for id_ in sorted({i.id for i in cfg.by_role("lan", "opt", "sync")} | ({sync} - {None})):
-            known = [a.split("/")[0] for a in cfg.iface(id_).addresses.get(peer, [])]
+            # Its address here too: a peer still in 0.2.1 or older announces from it.
+            known = [ha.VOICE[peer], *(a.split("/")[0] for a in cfg.iface(id_).addresses.get(peer, []))]
             if id_ == sync:
                 known.append(cfg.ha.nodes[peer].sync_address)
             # VRRP never crosses a router: TTL 255 proves the sender is on this segment.
             for version, near in ((4, "ip ttl 255"), (6, "ip6 hoplimit 255")):
                 nets = _nets(known, version)
-                if nets or not known:
-                    source = f"{FAMILIES[version][1]} saddr {_set(nets)} " if nets else ""
-                    out.append(f'iifname "{self.device[id_]}" {source}{near} meta l4proto 112 accept')
+                if nets:
+                    out.append(f'iifname "{self.device[id_]}" {FAMILIES[version][1]} saddr {_set(nets)} {near} meta l4proto 112 accept')
         address = _net(cfg.ha.nodes[peer].sync_address)
         where = f'iifname "{self.device[sync]}" ' if sync else ""
         source = f"{where}{FAMILIES[address.version][1]} saddr {address.network_address}"

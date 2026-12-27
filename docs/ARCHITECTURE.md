@@ -69,6 +69,8 @@ Each module file exposes `module = <instance>` implementing `contracts.Module`.
   the peer's sync_address on the sync interface. These anti-lockout rules cannot be removed.
 - unbound listens on 53 on all addresses with `ip-freebind`/`interface-automatic` so virtual IPs work.
   dnsmasq runs with `port=0`. DHCP serves only while ha_role is standalone or master.
+- keepalived announces from 169.254.97.2 (node a) or .3 (node b), never from the LAN address: a changed address waiting for
+  confirmation is unknown to the other node, which would refuse the announcements and serve too.
 - keepalived notifies the daemon through /run/argos/ha.state (one word: MASTER, BACKUP, FAULT).
 - Service units are ARGOS's own (packaging/): argos-unbound, argos-dnsmasq, argos-keepalived,
   argos-conntrackd, argos-ulogd. Distribution units of those packages are disabled by the installer.
