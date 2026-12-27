@@ -36,9 +36,9 @@ São três contagens separadas.
 
 | Contagem | Quantidade |
 | --- | --- |
-| Situações distintas escritas à mão | @SITUACOES@ |
-| Casos gerados por programa | @GERADOS@ |
-| Verificações em máquina virtual, com tráfego de verdade | @VM@ |
+| Situações distintas escritas à mão | 167: 57 defeitos de configuração, 101 casos de rede, correção, caminho e relatório, 9 da tela |
+| Casos gerados por programa | 45.262, nenhuma falha |
+| Verificações em máquina virtual, com tráfego de verdade | 111, todas passaram na última vez que cada uma rodou |
 
 ### Casos gerados
 
@@ -46,10 +46,10 @@ Um gerador monta escritórios inteiros ao acaso (1 a 3 links, várias redes, DHC
 
 | Família | O que faz | Resultado esperado | Casos | Falhas |
 | --- | --- | --- | --- | --- |
-| Sadios | escritório sem defeito, visto pelos dois firewalls | nenhum aviso | 2.866 | 0 |
-| Um defeito | cada um dos 57 defeitos, sozinho | o aviso certo, e nenhum outro | 14.279 | 0 |
-| Defeitos juntos | de 2 a 5 defeitos, 7.775 misturas diferentes | exatamente os avisos daqueles defeitos | 7.835 | 0 |
-| Regras | 2 a 9 regras que se escondem de todo jeito, comparadas com uma leitura simples escrita à parte | regra dita sem efeito não tem efeito, e a decisão de cada conexão é a mesma | 9.223 | 0 |
+| Sadios | escritório sem defeito, visto pelos dois firewalls | nenhum aviso | 5.542 | 0 |
+| Um defeito | cada um dos 57 defeitos, sozinho | o aviso certo, e nenhum outro | 16.402 | 0 |
+| Defeitos juntos | de 2 a 5 defeitos, quase todas misturas diferentes | exatamente os avisos daqueles defeitos | 8.962 | 0 |
+| Regras | 2 a 9 regras que se escondem de todo jeito, comparadas com uma leitura simples escrita à parte | regra dita sem efeito não tem efeito, e a decisão de cada conexão é a mesma | 10.559 | 0 |
 | Caminho | 1.500 misturas de aparelho bloqueado, site bloqueado, regra, link e destino | aponta o primeiro defeito do caminho | 1.500 | 0 |
 | Agrupamento | 2.000 misturas de avisos | nenhum aviso se perde ao juntar | 2.000 | 0 |
 | Botão no navegador | a correção feita pela tela e pelo programa de teste | resultados iguais, e apertar duas vezes não muda nada | 297 | 0 |
@@ -76,7 +76,29 @@ Para repetir ou rodar mais: `python tests/test_analysis.py INÍCIO QUANTIDADE`, 
 
 Debian 13 instalado do zero, firewall com 1 GB, dois provedores de teste, dois computadores na rede.
 
-@TABELAVM@
+| O que foi feito | Esperado | Resultado |
+| --- | --- | --- |
+| Instalação nova, um firewall e par | nenhum problema grave inventado | passou |
+| 16 conjuntos de regras ao acaso, 128 conexões reais (38 abriram, 90 não) | "por que não funciona?" responde o que o firewall fez, e regra dita sem efeito não conta pacote | passou, 128 de 128 |
+| Site bloqueado, aparelho bloqueado, IP direto em grupo restrito, porta fechada | aponta a causa, e a conexão falha de verdade | passou |
+| Outro DHCP ligado na rede e retirado | acha com o MAC, depois some | achou em 11 s |
+| Aparelho com o IP do firewall, e corrigido | acha com o MAC, depois some | achou em 3 s |
+| Dois aparelhos com o mesmo IP | acha | achou em 24 s |
+| Redirecionamento para aparelho desligado, depois ligado | acha, depois some | achou em 8 s |
+| Cabo do link solto; só o endereço de teste mudo; operadora fora; todos os links fora | a causa certa em cada um, e nada acusado depois | passou |
+| Regra repetida: aplicar o botão Corrigir | o que abria e o que não abria continua igual | passou |
+| Desfazer | configuração e tráfego de antes | passou |
+| Parar DNS e DHCP | voltam | 14 s e 2 a 3 s, pela vigilância que já existia |
+| Desligar o repasse do Linux; apagar as regras; parar o registro; mexer num arquivo | volta sozinho e entra no histórico | 70 a 92 s |
+| Par: parar conexões, keepalived e registro, no reserva e no principal | volta sozinho | 70 a 84 s |
+| Serviço que nunca sobe (esperas entre tentativas encurtadas no teste) | desiste em 3, avisa uma vez, internet não cai | passou |
+| Par: principal desligado da tomada com o DNS parado | outro assume, uma causa só na tela, e nada acusado depois que volta | passou |
+| Par: cabo do sincronismo solto | aponta o cabo | passou |
+| Ignorar no principal | vale no reserva, que não deixa mudar a escolha | passou |
+
+Uma conferência completa leva 5 s com um firewall e 7 s no par. O serviço inteiro do ARGOS usou de 127 a 142 MB no firewall de 1 GB, e de 1,5% a 3% de um processador.
+
+As rodadas foram repetidas depois das correções. As partes "Corrigir", "Desfazer" e "serviço que nunca sobe" rodaram uma vez, antes dos últimos ajustes, que não mexem nelas.
 
 Para repetir: `PART=diag1` (um firewall) e `PART=diag` (dois) com `ARGOS_LAB_LIMIT=3600 lab/lab.py turn NOME lab/test_all.sh NOME`.
 
@@ -88,7 +110,11 @@ Para repetir: `PART=diag1` (um firewall) e `PART=diag` (dois) com `ARGOS_LAB_LIM
 | Lista de bloqueio removida depois de falhar | o aviso de falha continuava | só fala das listas cadastradas |
 | Conferir logo após aplicar, com dois firewalls | dizia que as configurações estavam diferentes durante a cópia | espera a cópia terminar |
 | Regra "todos menos" com IPv4 e IPv6 | podia dizer que uma regra não escondia a outra | considera as duas famílias |
-@DEFEITOS@
+| Arquivo refeito sozinho | continuava na tela por até 10 minutos e podia ser refeito de novo | confere tudo logo após corrigir |
+| Bloqueio antigo nos registros | "por que não funciona?" citava bloqueio de antes da mudança, ou de outra porta | só usa registros da configuração em vigor e da porta perguntada |
+| IP repetido já resolvido | o aviso ficava 15 minutos | some ao conferir de novo |
+| Link que acabou de voltar | sugeria trocar o endereço de teste | espera o link terminar de voltar |
+| Várias pessoas apertando Verificar agora | uma fila de conferências | todas recebem a mesma |
 
 ## Limites
 
