@@ -463,7 +463,7 @@ NAO("Duas regras com o mesmo identificador", conf(rules=[{**tcp("80"), "id": "x"
 NAO("Máscara impossível (/33)", conf(rules=[de("192.168.50.0/33")]), "valor inválido")
 NAO("Hora impossível (25:00)", conf(rules=[{**tcp("80"), "schedule": {"start": "25:00"}}]), "formato inválido")
 NAO("Horário sem nenhum dia", conf(rules=[{**tcp("80"), "schedule": {"days": []}}]), "ao menos 1")
-NAO("Fuso horário inventado numa regra com horário", conf(rules=[{**tcp("80"), "schedule": {}}], system={"timezone": "Brasil/Peruibe"}), "fuso horário desconhecido")
+NAO("Fuso horário inventado numa regra com horário", conf(rules=[{**tcp("80"), "schedule": {}}], system={"timezone": "Brasil/Inventado"}), "fuso horário desconhecido")
 NAO("Protocolo 256", conf(rules=[{**LAN, "protocol": "256"}]), "protocolo inválido")
 NAO("Porta do painel igual à do SSH", conf(system={"ssh_port": 8443}), "já é usada por outro serviço")
 
