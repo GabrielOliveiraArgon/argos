@@ -27,7 +27,7 @@ export function edit(change) {
   const run = queue.then(async () => {
     if (!canEdit()) throw new ApiError(S.pending ? "Confirme ou desfaça a alteração em teste antes de editar." : S.reason || "Seu usuário só pode consultar.");
     const next = structuredClone(S.draft);
-    change(next); next.firewall.rules.forEach(complete); for (const p of next.dns.policies) for (const k of ["clients", "blocklists", "blocked_domains", "allowed_domains", "blocked_services", "allowed_addresses"]) p[k] ??= [];
+    change(next); next.firewall.rules.forEach(complete); for (const p of next.dns.policies) for (const k of ["clients", "blocklists", "blocked_domains", "allowed_domains", "blocked_patterns", "blocked_services", "allowed_addresses"]) p[k] ??= [];
     const r = await api("config/validate", { config: next }, { again: true });
     if (!r.ok) throw new ApiError("Esta alteração não é válida.", { errors: r.errors });
     S.draft = next; emit("draft");

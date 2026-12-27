@@ -16,6 +16,8 @@ from typing import Dict, List, Literal, NamedTuple, Optional
 # shortcut: pydantic 2 carries version 1 inside it, in Debian 13 too. Move to 2 when a base drops pydantic.v1.
 from pydantic.v1 import BaseModel, Extra, Field, root_validator, validator
 
+from .unbound_filter import expression
+
 NodeId = Literal["a", "b"]
 # Optional parts, installed from the panel (argos/data/packages.json). Everything else is always there.
 PackageId = Literal["wireguard", "openvpn", "ipsec", "ids", "qos", "portal", "haproxy", "mdns", "snmp", "acme",
@@ -382,11 +384,33 @@ class Firewall(M):
 
 
 # ---------- DNS ----------
+def name_pattern(v: str) -> str:
+    """An expression to look for in site names. One that every name has would close the whole internet."""
+    if not re.match(r"^[!-~]{1,200}\Z", v):
+        raise ValueError("invalid expression")
+    try:
+        found = expression([v])
+    except ImportError:                              # not installed yet: only the outline is checked
+        found = re.compile(v)
+    except Exception:
+        raise ValueError("invalid expression")
+    if any(found.search(x) for x in ("", "gov.br")):
+        raise ValueError("this expression matches every name")
+    return v
+
+
 class Blocklist(Item):
     url: str = Field(..., max_length=500, regex=URL)
     name: str = Field(..., max_length=80)           # free text: never emit
     beats_allowed: bool = False                      # scam and malware lists: block even what a group allows
+    allows: bool = False                             # a list of sites to let through, unless a group blocks one by hand
     _name = validator("name", allow_reuse=True)(one_line)
+
+    @root_validator(skip_on_failure=True)
+    def _k(cls, v):
+        if v["allows"] and v["beats_allowed"]:
+            raise ValueError("a list either allows or blocks")
+        return v
 
 
 class DnsRecord(Item):
@@ -426,6 +450,7 @@ class DnsPolicy(Item):
     blocklists: List[str] = []                       # Blocklist ids
     blocked_domains: List[str] = Field([], max_items=50000)   # a domain covers its subdomains
     allowed_domains: List[str] = Field([], max_items=50000)   # beats every block but the danger ones
+    blocked_patterns: List[str] = Field([], max_items=200)    # RE2 expressions, looked for in the whole name; allowed_domains beats them
     default_action: Literal["allow", "deny"] = "allow"        # deny: only allowed_domains open (restricted mode)
     only_resolved: bool = True                       # with deny: refuse internet addresses the DNS did not give out
     allowed_addresses: List[str] = Field([], max_items=5000)  # with only_resolved: services reached without a name
@@ -436,6 +461,8 @@ class DnsPolicy(Item):
     @validator("clients", "allowed_addresses", each_item=True)
     def _c(cls, v):
         return norm_net(v)
+
+    _p = validator("blocked_patterns", each_item=True, allow_reuse=True)(name_pattern)
 
     @validator("blocked_domains", "allowed_domains", each_item=True)
     def _d(cls, v):

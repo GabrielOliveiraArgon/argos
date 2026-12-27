@@ -17,6 +17,7 @@ from .model import Dns, norm_domain
 DIR = VAR / "lists"
 MAX_BYTES = 64 * 1024 * 1024
 MAX_ENTRIES = 1_000_000
+MAX_ALLOWED = 50_000                                 # held in memory by the daemon
 RETRY_S = 900
 JUMP = 1000                                          # smaller changes of a list are not worth a notice
 SINKHOLE = re.compile(r"(0|0\.0\.0\.0|127\.\d+\.\d+\.\d+|::1?)\Z")
@@ -70,8 +71,8 @@ def _names(line: str) -> Tuple[bool, List[str]]:
     return False, names
 
 
-def parse(lines: Iterable[str]) -> List[str]:
-    """Hosts files, plain or wildcard domains, the ||domain^ form, and dnsmasq, unbound and RPZ files. Anything else is skipped."""
+def parse(lines: Iterable[str], allows: bool = False) -> List[str]:
+    """allows: a list of sites to let through, where a plain name and an exception mean the same. Hosts files, plain or wildcard domains, the ||domain^ form, and dnsmasq, unbound and RPZ files. Anything else is skipped."""
     block, allow = set(), set()
     for line in lines:
         line = line.strip().lstrip("\ufeff")
@@ -89,11 +90,15 @@ def parse(lines: Iterable[str]) -> List[str]:
                 (allow if exception else block).add(n)
                 if len(block) > MAX_ENTRIES:
                     raise ValueError(f"a lista passa do limite de {MAX_ENTRIES} domínios")
+    if allows:
+        if len(block | allow) > MAX_ALLOWED:
+            raise ValueError(f"uma lista de liberados pode ter até {MAX_ALLOWED} domínios")
+        return sorted(block | allow)
     # shortcut: a list's own exception removes the exact name only, not a name under a blocked parent.
     return sorted(block - allow)
 
 
-def _download(url: str, etag: str) -> Tuple[Optional[List[str]], str]:
+def _download(url: str, etag: str, allows: bool = False) -> Tuple[Optional[List[str]], str]:
     """(domains, etag), or (None, etag) when the server says nothing changed."""
     end = time.monotonic() + 180
     headers = {"User-Agent": "argos", **({"If-None-Match": etag} if etag else {})}
@@ -112,7 +117,7 @@ def _download(url: str, etag: str) -> Tuple[Optional[List[str]], str]:
                     raise ValueError("a lista demorou demais para baixar")
                 tmp.write(chunk)
             tmp.seek(0)
-            domains = parse(b.decode("utf-8", "replace") for b in tmp)
+            domains = parse((b.decode("utf-8", "replace") for b in tmp), allows)
     if not domains:
         raise ValueError("nenhum domínio válido encontrado neste endereço")
     return domains, r.headers.get("etag", "")
@@ -136,8 +141,8 @@ def update(dns: Dns, force: bool = False) -> Tuple[bool, List[Tuple[str, str]]]:
     old, new, now, changed, errors = state(), {}, time.time(), False, []
     for bl in (b for b in dns.blocklists if b.enabled):
         s = dict(old.get(bl.id, {}))
-        if s.get("url") != bl.url:
-            s = {**BLANK, "url": bl.url}
+        if (s.get("url"), s.get("allows", False)) != (bl.url, bl.allows):
+            s = {**BLANK, "url": bl.url, "allows": bl.allows}
             (DIR / f"{bl.id}.txt").unlink(missing_ok=True)
         new[bl.id] = s
         have = (DIR / f"{bl.id}.txt").exists()
@@ -146,7 +151,7 @@ def update(dns: Dns, force: bool = False) -> Tuple[bool, List[Tuple[str, str]]]:
             continue
         s["tried"] = now
         try:
-            domains, s["etag"] = _download(bl.url, s["etag"] if have else "")
+            domains, s["etag"] = _download(bl.url, s["etag"] if have else "", bl.allows)
             if domains is not None:
                 write(DIR / f"{bl.id}.txt", (d + "\n" for d in domains))
                 was, n = s["entries"], len(domains)

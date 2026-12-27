@@ -1023,21 +1023,29 @@ class Import:
             self.note(SKIPPED, "Sites e DNS", f"{label}: não está no arquivo. Se era de uma lista pronta, escolha uma lista do ARGOS.")
             return self.categories.setdefault(name, ([], []))
         self.categories[name] = domains, ips = self.sites(text(c, "domains").split(), label)
-        urls, expression = len(text(c, "urls").split()), clean(text(c, "expressions"), 100)
-        if urls or expression:
-            what = [f"{urls} endereço(s) com caminho"] * bool(urls) + [f"a expressão {expression}"] * bool(expression)
-            self.note(SKIPPED, "Sites e DNS", f"{label}: {' e '.join(what)}. O filtro por DNS vê só o nome do site: libere ou bloqueie o domínio inteiro.")
+        urls = len(text(c, "urls").split())
+        self.expressions[name] = text(c, "expressions")
+        if urls:
+            self.note(SKIPPED, "Sites e DNS", f"{label}: {urls} endereço(s) com caminho. O filtro por DNS vê só o nome do site: libere ou bloqueie o domínio inteiro.")
         self.done.setdefault("Sites e DNS", []).append(f"categoria {clean(name, 60)} ({len(domains) + len(ips)})")
         return domains, ips
 
-    def access(self, dest: str) -> Tuple[List[str], List[str], List[str], bool]:
-        """(allowed domains, allowed addresses, blocked domains, is everything else open) of an access list."""
-        allowed, ips, blocked = [], [], []
+    def access(self, dest: str) -> Tuple[List[str], List[str], List[str], List[str], bool]:
+        """(allowed domains, allowed addresses, blocked domains, blocked expressions, is everything else open) of an access list."""
+        allowed, ips, blocked, patterns = [], [], [], []
         for w in dest.split():
             name = w.lstrip("!^")
             if name in ("all", "none", "in-addr"):
                 continue
             domains, addresses = self.category(name)
+            if said := self.expressions.get(name):
+                try:
+                    if not w.startswith("!") or "/" in said:       # squidGuard looks at the whole address, the DNS only at the name
+                        raise ValueError
+                    patterns.append(m.name_pattern(said))
+                except ValueError:
+                    self.note(SKIPPED, "Sites e DNS", f"Categoria {clean(name, 60)}: a expressão {clean(said, 100)}. O filtro por DNS vê só o nome "
+                                                      "do site, e uma expressão só bloqueia: libere ou bloqueie o domínio inteiro.")
             if not w.startswith("!"):
                 allowed += domains
                 ips += addresses
@@ -1046,10 +1054,11 @@ class Import:
             if addresses:
                 self.note(SKIPPED, "Sites e DNS", f"Categoria {clean(name, 60)}: {len(addresses)} endereço(s) IP bloqueado(s). "
                                                   "Bloqueie em Regras, se ainda precisar.")
-        return unique(allowed), unique(ips), unique(blocked), "all" in dest.split()
+        return unique(allowed), unique(ips), unique(blocked), unique(patterns), "all" in dest.split()
 
     def filter(self) -> None:
         self.categories: Dict[str, Tuple[List[str], List[str]]] = {}
+        self.expressions: Dict[str, str] = {}
         self.strict = False
         squid, extra, guard, default = (self.root.find(f"installedpackages/{x}/config")
                                         for x in ("squid", "squidnac", "squidguardgeneral", "squidguarddefault"))
@@ -1057,14 +1066,14 @@ class Import:
             return
         if text(squid, "enable_squid") != "on" or text(guard, "squidguard_enable") != "on":
             return self.note(SKIPPED, "Sites e DNS", "O filtro do Squid estava desligado.")
-        allowed, ips, danger, open_ = self.access(text(default, "dest"))
+        allowed, ips, danger, patterns, open_ = self.access(text(default, "dest"))
         self.strict = not open_
         white, white_ips = self.sites(decoded(text(extra, "whitelist")).split(), "Lista branca do Squid")
         black, _ = self.sites(decoded(text(extra, "blacklist")).split(), "Lista negra do Squid")
         passed, unread = self.addresses(words(text(squid, "defined_ip_proxy_off_dest")))
         named, _ = self.sites(unread, "Destinos fora do proxy")
         policies: List[dict] = []
-        if not self.add(policies, "Sites e DNS", "grupo Todos", m.DnsPolicy, id="default", name="Todos", default_action="allow" if open_ else "deny",
+        if not self.add(policies, "Sites e DNS", "grupo Todos", m.DnsPolicy, id="default", name="Todos", default_action="allow" if open_ else "deny", blocked_patterns=patterns,
                         allowed_domains=unique(allowed + white + named), allowed_addresses=unique(ips + white_ips + passed)):
             policies.append({"id": "default", "name": "Todos", "default_action": "deny"})      # refused by the model: closed, never open
         free, lost = self.addresses(words(text(squid, "defined_ip_proxy_off") + " " + decoded(text(extra, "unrestricted_hosts"))))
@@ -1085,9 +1094,9 @@ class Import:
                 clients = [c for c in clients if c not in before]
                 if not clients:
                     continue
-            ok, addresses, no, all_ = self.access(text(a, "dest"))
+            ok, addresses, no, patterns, all_ = self.access(text(a, "dest"))
             self.add(policies, "Sites e DNS", label, m.DnsPolicy, id=self.ident("policy", text(a, "name")), name=clean(text(a, "name"), 60) or "Grupo",
-                     clients=clients, default_action="allow" if all_ else "deny", allowed_domains=ok, allowed_addresses=addresses, blocked_domains=no,
+                     clients=clients, default_action="allow" if all_ else "deny", allowed_domains=ok, allowed_addresses=addresses, blocked_domains=no, blocked_patterns=patterns,
                      enabled=text(a, "disabled") != "on")
             if text(a, "time") not in ("", "none"):
                 self.note(ADAPTED, "Sites e DNS", f"{label}: vale o tempo todo, sem o horário do pfSense.")

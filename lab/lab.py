@@ -25,7 +25,7 @@ CLOUD = LAB / "debian-13-genericcloud-amd64.qcow2"
 BASE = LAB / "argos-base-v4.vdi"
 KEY = LAB / "id_lab"
 VM_MB = int(os.environ.get("ARGOS_LAB_MEM", 512))
-PACKAGES = ("linux-image-amd64 ppp pppoe nftables unbound dns-root-data keepalived conntrackd conntrack dnsmasq-base "
+PACKAGES = ("linux-image-amd64 ppp pppoe nftables unbound python3-unbound python3-re2 dns-root-data keepalived conntrackd conntrack dnsmasq-base "
             "python3-fastapi python3-uvicorn python3-pydantic python3-httpx python3-pytest "
             "iproute2 iputils-ping iputils-arping curl ca-certificates openssl git tcpdump "
             "bind9-dnsutils python3-cryptography python3-ldap3 netcat-openbsd iperf3 ulogd2 ulogd2-json rsync ethtool traceroute isc-dhcp-client openssh-server").split()

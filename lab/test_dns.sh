@@ -126,7 +126,8 @@ printf '[Journal]\nStorage=volatile\nRuntimeMaxUse=16M\nRateLimitIntervalSec=0\n
 # The cloud image runs systemd-resolved, which holds port 53 on loopback; the installer turns that off too.
 mkdir -p /etc/systemd/resolved.conf.d; printf '[Resolve]\nDNSStubListener=no\n' > /etc/systemd/resolved.conf.d/argos.conf; systemctl restart systemd-resolved
 # Debian confines unbound with AppArmor to /etc/unbound; the installer ships this same file.
-printf '/etc/argos/rendered/unbound.conf r,\n/etc/argos/tls.* r,\n/var/lib/argos/lists/ r,\n/var/lib/argos/lists/* r,\n' > /etc/apparmor.d/local/usr.sbin.unbound
+printf '/etc/argos/rendered/unbound.conf r,\n/etc/argos/tls.* r,\n/var/lib/argos/lists/ r,\n/var/lib/argos/lists/* r,\n#include <abstractions/python>\n/usr/lib/python3/dist-packages/** mr,\n' > /etc/apparmor.d/local/usr.sbin.unbound
+dpkg -s python3-re2 python3-unbound >/dev/null 2>&1 || { apt-get update -q; apt-get install -yq --no-install-recommends python3-re2 python3-unbound; }
 apparmor_parser -r /etc/apparmor.d/usr.sbin.unbound
 systemctl daemon-reload; systemctl stop argos-unbound argos-dnsmasq drv 2>/dev/null; systemctl reset-failed; rm -rf /var/lib/argos/lists
 for i in $(seq 20); do curl -sf http://10.10.1.1/ca.crt -o /usr/local/share/ca-certificates/lab.crt && break; sleep 1; done
@@ -254,6 +255,29 @@ is "log: service" "$(row www.tiktok.com $D)" "blocked/service:tiktok/default/A"
 is "log: allowed" "$(row ok.blocked.test $D)" "allowed/allowed/default/A"
 is "log: other group" "$(row casino.example.org 192.168.50.5)" "blocked/list:bad/balcao/A"
 is "log: safe search" "$(row forcesafesearch.google.com 192.168.50.5)" "*/safe_search/balcao/A"
+
+echo "--- blocking by expression, a list that lets through"
+on isp <<<'printf "cdn.ads.example.com\n" > /srv/www/ok.txt' >/dev/null
+base | sed 's/"blocklists":\[{"id":"ads"/"blocklists":[{"id":"ok","name":"Ok","url":"http:\/\/10.10.1.1\/ok.txt","allows":true},{"id":"ads"/; s/"blocklists":\["ads"/"blocklists":["ok","ads"/; s/"blocked_domains":\["blocked.test"\]/"blocked_patterns":["cassino","(^|[.-])bets?[0-9]*[.-]"],&/; s/"ok.blocked.test"/&,"cassino.gov.br"/' | put
+apply; daemon; wait_for 's["dns"]["domains_blocked"]==3 and not s["dns"]["updating"] and not s["dns"]["warnings"]' && ok "expressions loaded" || bad "expressions loaded"
+asks <<X
+an exempt computer asks first | 192.168.50.9 | www.cassino1.example.net | A | NOERROR 203.0.113.80
+the same name, now in the cache if it were stored, is blocked for the others | $D | www.cassino1.example.net | A | NXDOMAIN
+and again | $D | www.cassino1.example.net | A | NXDOMAIN
+for AAAA too | $D | www.cassino1.example.net | AAAA | NXDOMAIN
+another group is not under the expression | 192.168.50.5 | www.cassino1.example.net | A | NOERROR 203.0.113.80
+in capitals | $D | WWW.CASSINO2.example.net | A | NXDOMAIN
+a short word between dots | $D | bet365.example.net | A | NXDOMAIN
+but not inside another word | $D | alphabet.example.net | A | NOERROR 203.0.113.80
+an allowed site stays open | $D | www.cassino.gov.br | A | NOERROR 203.0.113.80
+the list lets through a part of a blocked site | $D | cdn.ads.example.com | A | NOERROR 203.0.113.80
+the rest of it stays blocked | $D | ads.example.com | A | NXDOMAIN
+other names go on | $D | www.example.net | A | NOERROR 203.0.113.80
+X
+sleep 1; ROWS=$(lab ssh "$N" fw1 cat /tmp/rows)
+is "log: blocked by expression" "$(row www.cassino1.example.net $D) $(row www.cassino1.example.net 192.168.50.9)" "blocked/pattern/default/A* allowed//ti/A"
+echo "MEASURED unbound with expressions: $(lab ssh "$N" fw1 'grep VmRSS /proc/$(pgrep -x unbound)/status; dig @127.0.0.1 a1.example.net >/dev/null; dig @127.0.0.1 a2.example.net | grep time:')"
+is "AppArmor refused nothing" "$(lab ssh "$N" fw1 "journalctl -k --no-pager | grep DENIED | grep -c unbound")" "0"
 
 echo "--- encrypted upstream"
 is "no plain DNS left the firewall" "$(lab ssh "$N" isp "(timeout 4 tcpdump -ni wan0 -c1 src 10.10.1.2 and dst port 53 2>/dev/null) & sleep 1; wait" & sleep 1.5; ask $D "n$RANDOM.example.net" >/dev/null; wait)" ""

@@ -400,8 +400,8 @@ def test_restricted_sites():
             f"<squidnac><config><whitelist>{b64('.extra.example.org')}</whitelist><unrestricted_hosts>{b64('192.0.2.12')}</unrestricted_hosts></config></squidnac>"
             "<squidguardgeneral><config><squidguard_enable>on</squidguard_enable></config></squidguardgeneral>"
             "<squidguarddest>" + cat("ruim", "golpe.example.net") + cat("bom", "example.org fab.de 198.51.100.5 a..b", "<expressions>.*/pasta/.*</expressions>")
-            + cat("so_eles", "example.com") + "</squidguarddest>"
-            "<squidguarddefault><config><dest>!ruim bom !all</dest></config></squidguarddefault>"
+            + cat("so_eles", "example.com") + cat("jogo", "", "<expressions>(cassino|bingo)</expressions>") + "</squidguarddest>"
+            "<squidguarddefault><config><dest>!ruim !jogo bom !all</dest></config></squidguarddefault>"
             "<squidguardacl><config><name>Caixa</name><source>192.0.2.32/28</source><dest>so_eles !all</dest></config>"
             "<config><name>Pessoas</name><source>'maria'</source><dest>all</dest></config></squidguardacl></installedpackages>"
             "<dhcpd><lan><enable/><range><from>192.0.2.100</from><to>192.0.2.200</to></range><gateway>192.0.2.254</gateway><dnsserver>192.0.2.10</dnsserver>"
@@ -410,6 +410,7 @@ def test_restricted_sites():
     cfg, notes = run(backup(body))
     p = {x.id: x for x in cfg.dns.policies}
     assert cfg.dns.danger_domains == ["golpe.example.net"] and cfg.dns.upstream_mode == "recursive"
+    assert p["default"].blocked_patterns == ["(cassino|bingo)"] and not said(notes, "cassino", "skipped")
     assert p["default"].default_action == "deny" and p["default"].allowed_addresses == ["198.51.100.5"]
     assert set(p["default"].allowed_domains) == {"example.org", "fab.de", "extra.example.org"}
     assert not p["isentos"].filtering and set(p["isentos"].clients) == {"192.0.2.10", "192.0.2.2", "192.0.2.11", "192.0.2.12"}
