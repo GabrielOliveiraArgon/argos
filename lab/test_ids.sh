@@ -299,12 +299,14 @@ within 10 "and blocks" cant ARGOS-ATTACK
 
 echo "== out of memory"
 pid=$(on fw1 "systemctl show -P MainPID lab-argos"); probe
-on fw1 "dmesg -C; systemd-run -q --unit=hog python3 /root/hog.py"
+on fw1 "dmesg -C; systemd-run -q --unit=hog -p RuntimeMaxSec=15 python3 /root/hog.py"      # it ends by itself: without memory ssh may not get in to stop it
 oom() { on fw1 "dmesg | grep -q 'Out of memory: Killed'"; }
 within 90 "memory ran out" oom
-sleep 5; r=$(on fw1 "systemctl stop hog; dmesg | grep 'Out of memory: Killed'")
+hog_over() { on fw1 "! systemctl is-active -q hog"; }
+within 90 "the program that eats the memory is gone" hog_over
+r=$(on fw1 "dmesg | grep 'Out of memory: Killed'"); echo "MEASURED killed, in order: $(sed 's/, UID.*//' <<<"$r" | tr '\n' ';')"
 grep -m1 . <<<"$r" | grep -qi suricata; ok $? "Suricata was the first to go" "$r"
-[ "$(on fw1 "systemctl show -P MainPID lab-argos")" = "$pid" ]; ok $? "the ARGOS service was not touched"
+now=$(on fw1 "systemctl show -P MainPID lab-argos"); [ "$now" = "$pid" ]; ok $? "the ARGOS service was not touched" "$pid, now $now"
 gap 5 "out of memory"
 within 60 "protection is back" ids_is fw1 on
 
