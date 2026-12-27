@@ -286,6 +286,14 @@ def test_ignored_items_say_nothing_and_come_back(me, monkeypatch):
     assert len(me.engine.store.said("Dois")) == 1    # once a day
 
 
+def test_the_copy_to_the_other_firewall_takes_a_moment(me):
+    me.engine.modules[0].warnings = ["A configuração dos dois firewalls está diferente"]
+    me.rounds()
+    assert not [f for f in me.found if f["kind"] == "peer.different"]
+    me.rounds()
+    assert [f for f in me.found if f["kind"] == "peer.different"]
+
+
 def test_damaged_settings_are_those_of_a_new_machine(me):
     for text in ("", "{", "[]", '{"auto": 1}', '{"auto": true, "ignored": 3}', "null"):
         D.SETTINGS.write_text(text)
@@ -379,6 +387,17 @@ def test_corrupted_frames_need_time(machine, monkeypatch):
     assert [f["kind"] for f in x.again()] == ["card.errors"]
     clock.t += 400
     assert x.again() == []                           # the cable was changed
+
+
+@pytest.mark.parametrize("status, answers, silent", [("NXDOMAIN", True, False), ("NOERROR", True, False), ("SERVFAIL", True, True), ("SERVFAIL", False, True), ("", False, True)])
+def test_dns_silent(machine, status, answers, silent):
+    """Only a new name proves it: the servers of some providers refuse the question about the root and resolve everything else."""
+    machine.answer = lambda *a: {"ok": bool(status), "output": f"status: {status},"} if "@127.0.0.1" in a else {"ok": answers, "output": "status: REFUSED"}
+    doc = {**LINK, "dns": {"upstream_mode": "forward", "upstreams": ["192.0.2.53"], "policies": [{"id": "default", "name": "Todos"}]}}
+    out = look(D.check_dns, doc).again()
+    assert bool(out) == silent and (not silent or ("192.0.2.53" in out[0]["effect"]) == (not answers))
+    names = {a[-2] for a in machine.asked if "@127.0.0.1" in a}
+    assert len(names) == (2 if silent else 1)
 
 
 def near(ip, mac, active=True):

@@ -917,5 +917,10 @@ def phase_small():
     print(ssh("awk 'NR % 2' /var/tmp/memory.log | tail -250"))
 
 
+def phase_diag(what, *args):
+    import diagnosis_client
+    getattr(diagnosis_client, what)(*args)
+
+
 globals()["phase_" + sys.argv[1]](*sys.argv[2:])
 sys.exit(bool(failed))

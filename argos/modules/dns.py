@@ -1035,7 +1035,8 @@ class DnsModule:
         self.force = True
 
     def status(self) -> Dict[str, Any]:
-        warnings = [f"Lista de bloqueio com falha: {s['error']}" for s in lists.state().values() if s["error"]]
+        kept = {b.id for b in self.cfg.dns.blocklists} if self.cfg else set()       # one that was removed stays in the state until the next download
+        warnings = [f"Lista de bloqueio com falha: {s['error']}" for i, s in lists.state().items() if s["error"] and i in kept]
         if self.view:
             _, left, room = fitting(self.cfg, self.view)
             names = {b.id: b.name for b in self.cfg.dns.blocklists}

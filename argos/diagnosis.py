@@ -25,7 +25,7 @@ from typing import Any, Callable, Dict, List, Optional, Tuple
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, Field
 
-from . import analysis, api, checks, metrics
+from . import analysis, api, metrics
 from .analysis import Finding, finding, host, name
 from .auth import require_admin
 from .contracts import RENDERED, VAR, Context
@@ -265,8 +265,15 @@ def check_cards(me: "Diagnosis", cfg: Config, probe: bool) -> List[Finding]:
     return out
 
 
+def resolves() -> bool:
+    """A name that nobody asked for before, so that no cache can answer it: that it does not exist is an answer too.
+    The zone is one without DNSSEC, whose denials unbound cannot make up from what it already knows."""
+    out = api._run("dig", "+time=4", "+tries=1", "@127.0.0.1", f"argos-{secrets.token_hex(6)}.google.com", "A", timeout=6)["output"]
+    return "status: NXDOMAIN" in out or "status: NOERROR" in out
+
+
 def check_dns(me: "Diagnosis", cfg: Config, probe: bool) -> List[Finding]:
-    if not cfg.dns.enabled or not checks.check_dns(None)[0] or not checks.check_dns(None)[0]:     # twice: one lost packet is not a problem
+    if not cfg.dns.enabled or resolves() or resolves():              # twice: one lost packet is not a problem
         return []
     servers = [u.partition("@")[0].partition("#")[0] for u in cfg.dns.upstreams] if cfg.dns.upstream_mode != "recursive" else []
     silent = [s for s in servers if not api._run("dig", "+time=2", "+tries=1", f"@{s}", ".", "SOA", timeout=5)["ok"]]
@@ -530,6 +537,7 @@ class Diagnosis:
             every = list({f["id"]: f for f in [*reversed(self._pure[1]), *reversed(live)]}.values())[::-1]
             now = time.monotonic()
             self.first = {f["id"]: self.first.get(f["id"], now) for f in every}
+            every = [f for f in every if f["kind"] != "peer.different" or now - self.first[f["id"]] >= SURE_S]        # the copy takes some seconds after each change
             self.titles.update((f["id"], f["title"]) for f in every)
             self.titles = {i: t for i, t in self.titles.items() if i in self.first or i in self.tries}
             self._tell(every, now)
@@ -551,7 +559,7 @@ class Diagnosis:
     def _close(self, now: float) -> None:
         """What was tried and is not there any more was solved."""
         for i in [i for i in self.tries if i not in self.first]:
-            if i not in self.gave_up:
+            if self.tries[i] and i not in self.gave_up:
                 self.ctx.store.event("info", SOURCE, f"Corrigido sozinho: {self.titles.get(i, i)}", {"id": i, "fixed": True})
             self.gave_up.discard(i)
             self.recent += [(i, t) for t in self.tries.pop(i)]
