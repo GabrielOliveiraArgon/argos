@@ -165,10 +165,14 @@ def write(path: Path, chunks: Iterable[str], mode: int = 0o640) -> None:
         raise
 
 
+BLANK = {"updated": 0, "tried": 0, "used": 0, "error": None, "etag": ""}
+
+
 def load_state() -> Dict[str, Dict[str, Any]]:
+    """A damaged file, or a damaged entry in it, counts as absent."""
     try:
-        return json.loads((DIR / "state.json").read_text())
-    except (OSError, ValueError):
+        return {k: {**BLANK, **s} for k, s in json.loads((DIR / "state.json").read_text()).items() if isinstance(s, dict)}
+    except (OSError, ValueError, AttributeError):
         return {}
 
 
@@ -407,7 +411,7 @@ class FeedsModule:
             if self.stop.is_set():
                 break
             now = time.time()
-            s = state.setdefault(source, {"updated": 0, "tried": 0, "used": 0, "error": None, "etag": ""})
+            s = state.setdefault(source, dict(BLANK))
             if abs(now - s["used"]) > 3600:          # not on every pass: each change rewrites the file
                 s["used"] = now
             have = cache(source).exists()

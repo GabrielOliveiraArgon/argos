@@ -513,6 +513,7 @@ class Services:
         if self.ups_low == 2:                    # twice, so one bad reading does not turn the office off
             event("critical", "nobreak", "Bateria do nobreak no fim: o firewall vai desligar.")
             if self.notifier:
+                self.notifier.again.clear()
                 self.notifier.next_at = 0.0      # the pause between two notices would outlive the machine
             time.sleep(notify.GATHER_S + 5)      # lets the notice leave
             systemctl("poweroff")
@@ -579,7 +580,7 @@ class Services:
 
     def _backup(self, s, today):
         """The same file as a manual backup, so it opens on any machine that has the passphrase."""
-        from ..auth import seal
+        from ..auth import seal, unseal
         if PENDING.exists() or list(BACKUPS.glob(f"argos-r*-{today}.argos")):
             return
         doc = read(ETC / "config.json")
@@ -587,7 +588,15 @@ class Services:
             return
         data = seal({"revision": doc["revision"], "ts": time.time(), "config": doc["config"]}, s.auto_backup_passphrase)
         BACKUPS.mkdir(mode=0o700, parents=True, exist_ok=True)
-        put(BACKUPS / f"argos-r{doc['revision']}-{today}.argos", data.encode(), 0o600)
+        path = BACKUPS / f"argos-r{doc['revision']}-{today}.argos"
+        put(path, data.encode(), 0o600)
+        try:                                         # a copy is only good if it opens, and the old ones go only after that
+            good = unseal(path.read_text(), s.auto_backup_passphrase)["config"] == doc["config"]
+        except (OSError, ValueError):
+            good = False
+        if not good:
+            path.unlink(missing_ok=True)
+            raise ValueError("o arquivo gravado não abriu na conferência")
         for old in self.backups()[s.auto_backup_keep:]:
             (BACKUPS / old["name"]).unlink(missing_ok=True)
 

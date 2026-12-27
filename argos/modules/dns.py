@@ -126,6 +126,18 @@ def trusted(dns: Dns) -> Set[str]:
     return {*dns.may_be_inside(), *(r.value for r in dns.records if r.enabled and r.type == "CNAME")}
 
 
+def own_records(cfg: Config) -> List[DnsRecord]:
+    """What was written by hand, plus the name of every DHCP reservation, which a record of the same name replaces.
+    Inside a domain that has servers of its own, those servers name the machines."""
+    out = [r for r in cfg.dns.records if r.enabled]
+    taken, zones = {r.name for r in out}, {z.domain for z in cfg.dns.forward_zones if z.enabled}
+    for s in cfg.dhcp:
+        if s.enabled and not zones & set(suffixes(s.domain)):
+            out += [DnsRecord(id="dhcp", name=n, value=r.address) for r in s.reservations
+                    if r.enabled and r.hostname and (n := f"{r.hostname}.{s.domain}") not in taken]
+    return out
+
+
 # ---------- what the configuration means ----------
 class Policy:
     """A DnsPolicy ready to be asked about names. The compiler and the log reader both use it.
@@ -161,7 +173,7 @@ class View:
         self.active = active(cfg, now)
         self.moment = (self.active, paused)
         self.trusted = trusted(cfg.dns) if cfg.dns.rebind_protection else None
-        self.records = {r.name for r in cfg.dns.records if r.enabled}
+        self.records = {r.name for r in own_records(cfg)}
         self.policies = [Policy(p, cfg.dns, p.id in self.active, paused) for p in cfg.dns.policies]
         self.default = next(p for p in self.policies if p.id == "default")
         self.index = index
@@ -382,7 +394,7 @@ class DnsModule:
         if dns.rebind_protection:
             out += [f"private-address: {n}" for n in INSIDE] + [f'private-domain: "{d}."' for d in sorted(trusted(dns))]
         # Everyone outside the networks that filters.conf allows is refused, which is unbound's default.
-        out += self._records(dns)
+        out += self._records(own_records(cfg))
         out += [f'include: "{FILTERS}*"']            # with a wildcard, a missing file is not an error
         if dns.upstream_mode != "recursive":
             tls = dns.upstream_mode == "forward_tls"
@@ -408,8 +420,7 @@ class DnsModule:
         return File(locked_conf(l), "\n".join(out + ["log-queries", "log-async=50"] * dns.log_queries) + "\n")
 
     @staticmethod
-    def _records(dns: Dns) -> List[str]:
-        recs = [r for r in dns.records if r.enabled]
+    def _records(recs: List[DnsRecord]) -> List[str]:
         alias = {r.name: r.value for r in recs if r.type == "CNAME"}
         hosts = {r.name for r in recs if r.type in ("A", "AAAA")}
         out = []

@@ -24,6 +24,7 @@ GATHER_S = 5                                         # what happens together goe
 PAUSE_S = 60                                         # between two messages
 RETRY_MAX_S = 900
 MAX_WAITING = 200
+MAX_OWED = 20                                        # messages kept for a channel that does not answer
 REPORT_HOUR = 7
 
 
@@ -91,8 +92,8 @@ def report(cfg, ctx):
     """Figures only: no client and no person."""
     t, level = ctx.store.totals(24), {}
     for l in ("critical", "error", "warn"):
-        rows = ctx.store.events(status=l, limit=500)
-        level[l] = sum(r["ts"] > time.time() - 86400 for r in rows)
+        n = len(ctx.store.events(status=l, limit=1000, since=time.time() - 86400))
+        level[l] = "1000 ou mais" if n == 1000 else n
     lines = ["Resumo das últimas 24 horas", "",
              f"Consultas de DNS: {t['dns']}, bloqueadas: {t['blocked']}", f"Conexões barradas pelo firewall: {t['drops']}",
              f"Eventos: {level['critical']} críticos, {level['error']} erros, {level['warn']} avisos", "", "Links de internet:"]
@@ -109,7 +110,8 @@ class Notifier:
     def __init__(self, ctx):
         self.ctx, self.lock = ctx, threading.Lock()
         self.waiting, self.lost = deque(), 0
-        self.next_at, self.wait, self.error = 0.0, 0, None
+        self.next_at, self.error = 0.0, None
+        self.again = {}                              # channel -> (pause, when): one that fails does not hold the other
         self.owed = []                               # [(channel, subject, text)] tried and not delivered
         self.stop = ctx.store.subscribe(self._heard)
 
@@ -121,7 +123,7 @@ class Notifier:
         if LEVELS.index(item["level"]) < LEVELS.index(n.min_level) or not channels(n):
             return
         with self.lock:
-            if not self.waiting and not self.owed:
+            if not self.waiting:
                 self.next_at = max(self.next_at, time.monotonic() + GATHER_S)
             if len(self.waiting) >= MAX_WAITING:
                 self.waiting.popleft()
@@ -130,17 +132,19 @@ class Notifier:
 
     def say(self, subject, text):
         """Queue a message for every channel."""
-        n = self.ctx.get_config().services.notifications
-        self.owed += [(send, subject, text) for send in channels(n)]
+        subject = " ".join(subject.split())          # a line break is not accepted in the subject of an e-mail
+        for send in channels(self.ctx.get_config().services.notifications):
+            self.owed.append((send, subject, text))
+            mine = [x for x in self.owed if x[0] is send]
+            if len(mine) > MAX_OWED:
+                self.owed.remove(mine[0])
 
     def tick(self):
         """In a worker thread: it may take a minute."""
         now = time.monotonic()
-        if now < self.next_at or not (self.waiting or self.owed):
-            return
         cfg = self.ctx.get_config()
         n = cfg.services.notifications
-        if not self.owed:                            # one batch at a time, so a dead channel does not pile them up
+        if self.waiting and now >= self.next_at:
             with self.lock:
                 items, lost = list(self.waiting), self.lost
                 self.waiting.clear()
@@ -152,18 +156,24 @@ class Notifier:
             worst = max(items, key=lambda i: LEVELS.index(i["level"]))
             more = f" (e mais {len(items) - 1})" if len(items) > 1 else ""
             self.say(f"{who(cfg, self.ctx.node)}: {worst['message'][:120]}{more}", "\n".join(lines))
-        failed, error = [], None
-        for send, subject, text in self.owed:
-            if send not in channels(n):              # turned off meanwhile
-                continue
-            try:
-                send(n, subject, text)
-            except OSError as e:
-                failed.append((send, subject, text))
-                error = str(e)
-        self.owed = failed
-        self.wait = min(RETRY_MAX_S, 2 * self.wait or PAUSE_S) if failed else 0
-        self.next_at = time.monotonic() + (self.wait or PAUSE_S)
+            self.next_at = now + PAUSE_S
+        ways = channels(n)
+        self.owed = [x for x in self.owed if x[0] in ways]                 # one may have been turned off meanwhile
+        self.again = {w: x for w, x in self.again.items() if w in ways and x[0]}
+        errors = []
+        for way in ways:
+            pause, at = self.again.get(way, (0, 0.0))
+            for item in [x for x in self.owed if x[0] is way] if now >= at else []:
+                try:
+                    way(n, *item[1:])
+                except (OSError, ValueError) as e:   # ValueError: the library refused to write the message
+                    pause = min(RETRY_MAX_S, 2 * pause or PAUSE_S)
+                    self.again[way] = pause, time.monotonic() + pause
+                    errors.append(str(e) if isinstance(e, OSError) else f"a mensagem não pôde ser montada ({type(e).__name__})")
+                    break
+                self.owed.remove(item)
+                self.again.pop(way, None)
+        error = "; ".join(errors) or (self.error if self.again else None)
         if error and error != self.error:
             self.ctx.store.event("warn", SOURCE, f"Aviso não enviado: {error}")
         self.error = error

@@ -53,7 +53,7 @@ def build(cfg, now=datetime(2026, 12, 23, 10, 0)):
 
 def unbound(conf, records):
     """What unbound does with the file: the closest zone sharing a tag, first tag in definition order."""
-    order = re.search(r'define-tag: "(.*)"', conf).group(1).split()
+    order = " ".join(re.findall(r'define-tag: "(.*)"', conf)).split()
     zones = {n: t.split() for n, t in re.findall(r'local-zone-tag: "(.*)\." "(.*)"', conf)}
     tags = {n: t.split() for n, t in re.findall(r'access-control-tag: (\S+) "(.*)"', conf)}
     acts = {(n, t): a for n, t, a in re.findall(r"access-control-tag-action: (\S+) (\S+) (\S+)", conf)}

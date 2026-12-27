@@ -333,7 +333,13 @@ async def backup(request: Request):
 async def backup_restore(request: Request):
     b = await request.json()
     if b["file"] != "ARGOS1" + b["passphrase"][::-1]:
-        return err(422, "A senha não abre este arquivo, ou ele está danificado.")
+        if b["file"] != "OUTRO1" + b["passphrase"][::-1]:          # a copy of a computer with other cards
+            return err(422, "A senha não abre este arquivo, ou ele está danificado.")
+        MODE["restored"] = b.get("devices")
+        lacks = [(c, n) for c, n in (("igb0", "FIBRA"), ("igb1", "LAN")) if c not in (b.get("devices") or {})]
+        if lacks:
+            return err(422, "escolha a placa deste computador", errors=[
+                {"path": f"devices.{c}", "message": f"escolha a placa deste computador para {n} (era {c})"} for c, n in lacks])
     return replace_config()
 
 

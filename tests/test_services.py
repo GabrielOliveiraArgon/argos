@@ -60,8 +60,8 @@ class Store:
     def top(self, kind, hours, limit):
         return [{"key": "ruim.example", "count": 3}]
 
-    def events(self, status=None, limit=100):
-        return [{"ts": time.time() - age} for age in (10, 90000)]
+    def events(self, status=None, limit=100, since=0):
+        return [{"ts": t} for t in (time.time() - 10, time.time() - 90000) if t >= since]
 
 
 @pytest.fixture
@@ -731,7 +731,8 @@ def test_certificate(box, cert, clock):
 # ---------- backup ----------
 def test_daily_backup(box, monkeypatch):
     sealed = []
-    monkeypatch.setitem(sys.modules, "argos.auth", SimpleNamespace(seal=lambda doc, phrase: sealed.append((doc, phrase)) or "cifrado"))
+    monkeypatch.setitem(sys.modules, "argos.auth", SimpleNamespace(
+        seal=lambda doc, phrase: sealed.append((doc, phrase)) or "cifrado", unseal=lambda text, phrase: sealed[-1][0]))
     box.m.cfg = box.cfg = config()
     box.m._daily()
     assert not sealed and any("cópia diária" in w for w in box.m.status()["warnings"])
