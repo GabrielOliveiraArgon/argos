@@ -208,6 +208,8 @@ cat <<EOF
 EOF
 }
 
+[ -z "${SETUP_ONLY:-}" ] || return 0            # test_situations.sh sources this file for what is above
+
 echo "--- lists, blocking, policies"
 base | put; apply; daemon
 wait_for 's["dns"]["domains_blocked"]==3 and not s["dns"]["updating"]' && ok "lists downloaded and loaded by the daemon" || bad "lists downloaded"

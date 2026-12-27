@@ -260,7 +260,7 @@ def test_refused(dns):
 @situations(
     "dns, words",
     case("mesmo computador em dois grupos", "recusado, não dá para saber qual vale", dict(policies=[P(), P("g", clients=[PC]), P("h", clients=[PC])]), "dois grupos"),
-    case("apelido apontando para ele mesmo", "recusado", dict(records=[rec("a.lan", "a.lan", "CNAME")]), "ele mesmo"),
+    case("P21: apelido apontando para ele mesmo", "aceito, é a exceção de um curinga", dict(records=[rec("a.lan", "a.lan", "CNAME")]), None),
     case("dois apelidos em círculo", "recusado", dict(records=[rec("a.lan", "b.lan", "CNAME"), rec("b.lan", "a.lan", "CNAME")]), "ele mesmo"),
     case("nome com endereço e apelido ao mesmo tempo", "recusado", dict(records=[rec("a.lan", "b.com", "CNAME"), rec("a.lan", "10.0.0.1")]), "é um apelido"),
     case("mesmo computador em dois grupos, um deles desligado", "aceito", dict(policies=[P(), P("g", clients=[PC]), P("h", clients=[PC], enabled=False)]), None),

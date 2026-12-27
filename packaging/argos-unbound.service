@@ -9,6 +9,8 @@ ExecReload=/bin/kill -HUP $MAINPID
 Restart=on-failure
 RestartSec=2
 LogNamespace=argos-dns
+# Short of memory, the names go last: without them the whole office stops.
+OOMScoreAdjust=-500
 
 [Install]
 WantedBy=multi-user.target

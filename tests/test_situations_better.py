@@ -218,3 +218,29 @@ def test_forget(monkeypatch, domain, code, fail):
     assert r.status_code == code
     assert [c[-2:] for c in calls] == ([] if code == 422 else [("flush_zone", "banco.com.br")] if fail else [("flush_zone", "banco.com")] if domain == "banco.com" else [("flush_zone", "banco.com.br")])
     assert bool(said) == (code == 200)
+
+
+# ---------- a DNS that stops, and an exception to a wildcard ----------
+@situations(
+    "answers, restarts",
+    case("P02: DNS travado", "reiniciado depois de três perguntas sem resposta", ["", "", ""], 1),
+    case("P02: DNS lento uma vez", "não é reiniciado", ["", "", "ok", "", ""], 0),
+    case("P02: DNS continua travado depois de reiniciar", "tenta de novo, sem reiniciar a cada pergunta", [""] * 6, 2),
+    case("P02: DNS normal", "ninguém mexe", ["ok"] * 5, 0),
+)
+def test_hung(monkeypatch, answers, restarts):
+    calls, said, m = [], [], D.DnsModule()
+    m.view = object()
+    monkeypatch.setattr(D, "run", lambda *a, **k: calls.append(a[1]))
+    monkeypatch.setattr(D, "marker", lambda: answers.pop(0))
+    for _ in list(answers):
+        m._alive(SimpleNamespace(store=SimpleNamespace(event=lambda *a: said.append(a))))
+    assert calls.count("restart") == restarts == len(said)
+
+
+def test_wildcard_with_an_exception():
+    """P21: curinga próprio com um nome que continua com o endereço da internet"""
+    cfg = config(records=[dict(id="w", name="empresa.com", value="10.0.0.5", wildcard=True), dict(id="e", name="site.empresa.com", type="CNAME", value="site.empresa.com")])
+    text = D.DnsModule().render(cfg, "a")[0].content
+    assert 'local-zone: "empresa.com." redirect' in text and 'local-zone: "site.empresa.com." always_transparent' in text
+    assert "CNAME site.empresa.com" not in text

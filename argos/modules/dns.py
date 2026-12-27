@@ -57,6 +57,7 @@ PAUSE = VAR / "shared" / "dns_pause.json"            # the same
 MAX_PAUSE_S = 86400
 MAC = re.compile(r"([0-9a-f]{2}:){5}[0-9a-f]{2}\Z")
 SEEN_S = 5                                           # how often the addresses of those computers are looked up
+ASK_S, DEAF = 5, 3                                   # seconds between looks at unbound; looks without an answer before a restart
 QUERY = re.compile(r"query\[(\S+)\] (\S+) from (\S+)\s*$")
 REPLY = re.compile(r"reply: (\S+) (\S+) (\S+) IN (\S+) ([\d.]+) ([01]) (\d+)\s*$")
 
@@ -395,6 +396,7 @@ class DnsModule:
         self.until: Optional[float] = None           # end of the pause in force
         self.seen: Dict[str, str] = {}               # address -> MAC, of the computers that a policy names by MAC
         self.looked = 0.0
+        self.asked, self.deaf = 0.0, 0               # last look at unbound, and how many in a row had no answer
 
     def render(self, cfg: Config, node: str) -> List[File]:
         dns = cfg.dns
@@ -458,6 +460,9 @@ class DnsModule:
         hosts = {r.name for r in recs if r.type in ("A", "AAAA")}
         out = []
         for name in sorted({r.name for r in recs}):
+            if alias.get(name) == name:              # an exception to an own wildcard: the outside answers
+                out.append(f'local-zone: "{name}." always_transparent')
+                continue
             target, seen = name, set()
             while target in alias and target not in seen:
                 seen.add(target)
@@ -638,6 +643,21 @@ class DnsModule:
                 if self.force:
                     break
 
+    def _alive(self, ctx: Context) -> None:
+        """systemd brings back an unbound that dies, not one that hangs."""
+        if not self.lock.acquire(blocking=False):    # being loaded right now
+            return
+        try:
+            self.asked = time.monotonic()
+            self.deaf = 0 if self.view is None or marker() else self.deaf + 1
+            if self.deaf == DEAF:
+                self.deaf = 0
+                ctx.store.event("error", "dns", "O DNS parou de responder e foi reiniciado")
+                run("systemctl", "kill", "-s", "KILL", UNIT)     # a hung process ignores a polite stop
+                run("systemctl", "restart", UNIT)
+        finally:
+            self.lock.release()
+
     def _look(self, ctx: Context) -> None:
         """An address stays with its computer until another one answers there: a computer that sleeps keeps its group."""
         from ..metrics import neighbours
@@ -673,6 +693,8 @@ class DnsModule:
                 stale = self.view.moment != moment(cfg, self._seen(cfg)) if self.view else self.cfg is None
                 if cfg.dns.enabled and (stale or until != self.until):
                     await asyncio.to_thread(self._sync, ctx)
+                elif cfg.dns.enabled and time.monotonic() - self.asked >= ASK_S:
+                    await asyncio.to_thread(self._alive, ctx)
                 said, wait = "", 1
             except Exception as e:
                 log.exception("schedule or pause")

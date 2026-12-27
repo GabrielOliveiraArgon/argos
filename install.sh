@@ -76,7 +76,7 @@ uninstall() {
 }
 
 install_packages() {
-    local u p missing=""
+    local u p gone missing=""
     # Masked first, so that none of them starts with its default configuration during apt.
     for u in $DISTRO_UNITS; do systemctl mask --now "$u.service" >/dev/null 2>&1 || true; done
     for p in $PACKAGES; do
@@ -86,6 +86,10 @@ install_packages() {
     say "Instalando os pacotes do Debian:$missing"
     export DEBIAN_FRONTEND=noninteractive
     apt-get update -q
+    # Another program that keeps the clock would leave to make room for chrony. Only Debian's default may go.
+    # shellcheck disable=SC2086
+    gone=$(apt-get -s install --no-install-recommends $missing | awk '$1 == "Remv" && $2 != "systemd-timesyncd" { print $2 }' | xargs)
+    [ -z "$gone" ] || die "Para instalar o ARGOS, o Debian removeria: $gone. Remova você mesmo, se puder ficar sem, e rode de novo."
     # shellcheck disable=SC2086
     apt-get install -yq --no-install-recommends $missing </dev/null
 }
@@ -183,6 +187,14 @@ stop_network_manager() {
 
 at_exit() {
     rm -rf "$WORK"
+    if [ -n "$FRESH" ]; then                   # a first installation that did not finish leaves nothing running
+        say "A instalação não terminou. Desfazendo, para a rede voltar ao que era"
+        uninstall "" >/dev/null 2>&1 || true
+        systemctl unmask --runtime $NM_UNITS >/dev/null 2>&1 || true
+        local u
+        for u in $WERE_ON; do systemctl enable --now "$u" >/dev/null 2>&1 || true; done
+        return 0
+    fi
     [ -n "$NM_STOPPED" ] || return 0           # not finished: the network goes back to how it was
     systemctl unmask --runtime $NM_UNITS >/dev/null 2>&1 || true
     systemctl start NetworkManager || true
@@ -238,13 +250,22 @@ main() {
     if [ -n "$answers" ] && [ ! -r "$answers" ]; then die "Não encontrei o arquivo $answers."; fi
     if [ -n "$source" ] && [ ! -e "$source" ]; then die "Não encontrei $source."; fi
     # The updater checks the release's signature; a plain download does not.
-    if [ -e /etc/argos/config.json ] && [ -z "$source" ]; then
+    # Without the program, the configuration is what an uninstall left: install again, and it is used.
+    if [ -e /etc/argos/config.json ] && [ -e "$DEST/current/argos/updater.py" ] && [ -z "$source" ]; then
         say "O ARGOS já está instalado. Procurando uma versão nova assinada"
         PYTHONPATH=$DEST/current exec /usr/bin/python3 -P -m argos.updater now
     fi
 
     WORK=$(mktemp -d)
     NM_STOPPED=""
+    FRESH="" WERE_ON=""
+    if [ ! -e "$DEST/current" ]; then
+        FRESH=1
+        local u
+        for u in $DISTRO_UNITS systemd-resolved NetworkManager; do
+            if systemctl is-active -q "$u"; then WERE_ON="$WERE_ON $u"; fi
+        done
+    fi
     trap at_exit EXIT
     # 2 GB of RAM show up as a little less here.
     if [ "$(awk '/^MemTotal/ { print $2 }' /proc/meminfo)" -lt 1800000 ]; then
@@ -277,6 +298,7 @@ main() {
         for old in "$RELEASES"/*; do
             case $(basename "$old") in "$VERSION" | "$PREVIOUS") ;; *) rm -rf "$old" ;; esac
         done
+        FRESH=""
         say "ARGOS atualizado para a versão $VERSION."
         return
     fi
@@ -293,6 +315,7 @@ main() {
     systemctl start argos-firewall
     systemctl restart argos
     panel_answers || die "O painel não respondeu. Veja: journalctl -u argos"
+    FRESH=""
     if [ -e /etc/argos/setup.token ]; then
         say "Abra https://$(hostname -I | cut -d' ' -f1):8443 e use este código: $(cat /etc/argos/setup.token)"
     else
