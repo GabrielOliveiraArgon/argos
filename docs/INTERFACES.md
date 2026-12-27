@@ -299,7 +299,8 @@ The fields are in model.py. Everything is off by default, except the rebinding p
 - `DnsPolicy.blocked_patterns`: RE2 expressions, answered inside unbound by argos/unbound_filter.py (`module-config: "python ..."`, restart instead of
   reload). A name that any group blocks this way is never cached. The TXT `expressions.argos.arpa` answers NOERROR only while they are in force.
 - `Blocklist.allows`: a list of sites that are let through. `danger_domains` still wins.
-- `Dns.rate_limit` (questions per second from one address, 1000 by default, 0 = off) and `rate_limit_exempt`: nftables, before "established", counter `r_dns_limit`.
+- `Dns.rate_limit` (questions per second from one address, 1000 by default, 0 = off) and `rate_limit_exempt`: nftables, before "established", counter `r_dns_limit`. Who passes it lands in the sets
+  `asked4`/`asked6`, which the DNS part reads to warn the administrator once a day per address.
 - `Dns.upstream_mode = "forward_https"` needs the package `doh`: dnscrypt-proxy on 127.0.0.1:5053 (argos-doh), `ip#name/path` per server.
 - `DhcpScope.known_only`: only registered, not blocked devices get an address. `Config.dhcp_relays`: a network with a relay cannot have a scope.
 - `User.role = "editor"` with `areas` (api.AREAS maps them to sections). The API compares the documents and refuses any other difference; an editor
