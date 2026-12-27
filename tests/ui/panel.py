@@ -55,7 +55,7 @@ class Simulated:
     def __init__(self, real):
         self.real, self.name = real, real.name
         if self.name == "dns":
-            real._load = lambda *_: None             # unbound is not here to be told
+            real._load = real._run_locked = real._open_locked = lambda *_: None      # unbound is not here to be told
 
     def __getattr__(self, name):
         if name == "unload":                         # the engine asks with hasattr
@@ -183,6 +183,7 @@ async def asgi(scope, receive, send):
         elif path == "/robo/mode":
             MODE.update(data)
             eng.CONFIRM_S = eng.MOVED_S = MODE["confirm_s"]
+            live()
         elif path == "/robo/logout":                 # the session ends by itself: twelve hours later, or another boot
             now["app"].state.auth._sessions.clear()
         elif path == "/robo/keys":                   # which of these passwords still opens the door, and no more waiting after wrong ones

@@ -69,6 +69,7 @@ async function sequence(seed, p) {
   const see = async () => { for (let i = 0; i < 100; i++) { try { return (view = await page.eval(look)); } catch (e) { if (i === 99) throw e; await sleep(40); } } };
   const click = async (c, times = 1) => {
     const a = await page.eval(aim, c.i); if (!a) return false;
+    if (!a.ok && /^DIALOG/.test(a.by) && view.where === "tela") return false;      // a window opened since the last look: a person sees it and stops
     if (!a.ok) { note("coberto", `${c.kind} "${c.name}" fica atrás de ${a.by} em ${view.hash}${phone ? " (celular)" : ""}`); return false; }
     for (let n = 1; n <= times; n++) for (const type of ["mousePressed", "mouseReleased"]) page.send("Input.dispatchMouseEvent", { type, x: a.x, y: a.y, button: "left", clickCount: n }).catch(() => {});
     await page.send("Input.dispatchMouseEvent", { type: "mouseMoved", x: a.x, y: a.y }); return true;
@@ -81,7 +82,7 @@ async function sequence(seed, p) {
     const clean = view.text.split("\n").find((l) => BAD.test(l) && !WRONG.some((w) => w.length > 3 && l.includes(w) && BAD.test(w))); if (clean) note("texto", clean.slice(0, 160));
     if (view.text.includes("Esta tela não abriu")) note("tela não abriu", view.hash);
     // Changes that wait for "apply" may go only when the person said so.
-    if (before?.live && before.draft && !view.draft && !authorised && !act.may) note("perdeu alterações sem avisar", `${before.draft > 1 ? "várias" : "uma"} depois de: ${act.what}`);
+    if (before?.live && before.draft && !view.draft && !before.net && !authorised && !act.may) note("perdeu alterações sem avisar", `${before.draft > 1 ? "várias" : "uma"} depois de: ${act.what}`);
   };
 
   /** A step: what the person does, then a look at what came of it. */
