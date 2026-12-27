@@ -65,7 +65,7 @@ def sh(ns, command, check=True, text=None):
 def maquina(ns):
     subprocess.run(["ip", "netns", "add", ns], check=True)
     FD[ns] = os.open(f"/run/netns/{ns}", os.O_RDONLY)
-    sh(ns, "ip link set lo up; sysctl -qw net.ipv6.conf.default.accept_dad=0 net.ipv6.conf.all.accept_dad=0 "
+    sh(ns, "ip link set lo up; sysctl -qw net.ipv6.conf.default.keep_addr_on_down=1 net.ipv6.conf.all.keep_addr_on_down=1 net.ipv6.conf.default.accept_dad=0 net.ipv6.conf.all.accept_dad=0 "
            "net.ipv4.ping_group_range='0 0' 2>/dev/null; true", check=False)
 
 
@@ -486,8 +486,8 @@ def rodar(only="", out=None, setup=None):
             if os.environ.get("REDE_DEBUG"):
                 traceback.print_exc()
         rows.append({"id": c.id, "area": c.area, "situacao": c.situacao, "esperado": c.esperado,
-                     "passou": not why, "detalhe": why[:600], "s": round(time.monotonic() - start, 1)})
-        print("PASS" if not why else "FAIL", c.id, c.situacao, "" if not why else f"-- {why[:600]}", flush=True)
+                     "passou": not why, "detalhe": why[:1500], "s": round(time.monotonic() - start, 1)})
+        print("PASS" if not why else "FAIL", c.id, c.situacao, "" if not why else f"-- {why[:1500]}", flush=True)
         if out:
             Path(out).write_text(json.dumps(rows, ensure_ascii=False, indent=1))
     return rows

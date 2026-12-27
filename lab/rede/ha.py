@@ -74,6 +74,12 @@ def apaga(n):
     n.p = None
 
 
+def diario(s=20):
+    """What both firewalls told in the last seconds, for a case that failed."""
+    now = time.time()
+    return " // ".join(f"{n.ns} {papel(n)}: " + "; ".join(f"{t - now:.1f} {m}" for t, _, _, m in n.estado()["events"] if now - t < s) for n in (a, b) if n.p)
+
+
 def H(situacao, esperado, **k):
     def wrap(f):
         def run():
@@ -83,7 +89,11 @@ def H(situacao, esperado, **k):
                 a.aplica(CFG)
                 igual()
                 time.sleep(0.5)
-            return f()
+            try:
+                bad = f()
+            except Exception as x:
+                bad = [f"{type(x).__name__}: {x}"]
+            return bad + [diario()] if bad else []
         return Caso(AREA[0], situacao, esperado, run)
     return wrap
 

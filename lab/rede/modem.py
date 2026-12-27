@@ -88,7 +88,7 @@ def pronto():
     no.programa()
     no.aplica(doc())
     no.pede("start")
-    ate(150, lambda: all(ip_do(n) and ip_do(n)[0].startswith(REDE[n]) for n in (1, 2)) and all(g["up"] for g in no.estado()["gateways"].values())
+    ate(150, lambda: all(any(a.startswith(REDE[n]) for a in ip_do(n)) for n in (1, 2)) and all(g["up"] for g in no.estado()["gateways"].values())
         and no.estado()["gateways"]["g1"]["active"], "os dois links no ar")
 
 
