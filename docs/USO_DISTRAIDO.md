@@ -73,12 +73,16 @@ Com o mesmo computador sobrecarregado por outros testes, a tela mais lenta levou
 | --- | --- |
 | Arquivo errado para importar ou restaurar: vazio, foto, planilha, XML cortado, outro XML, JSON de outra coisa | recusado com explicação, nada muda |
 | Todas as regras apagadas e tudo bloqueado | o painel continua abrindo |
-| Painel liberado só pela internet, sem confirmar | volta sozinho em 62 s |
-| Porta do painel trocada, sem confirmar | volta sozinho em 61 s |
-| Energia cortada 0, 0,4 e 1 s depois de Aplicar | volta com a configuração de antes, inteira |
+| Painel liberado só pela internet, ou em outra porta, sem confirmar | volta sozinho em 65 s |
+| Placa da rede local desligada, sem confirmar | volta sozinho em 93 s |
+| IP da rede local trocado, sem confirmar | volta sozinho em 5 minutos |
+| Dupla: os dois firewalls mexidos no mesmo instante, 10 vezes | um vale e o outro diz em qual firewall mexer |
+| Energia dos dois cortada em 5 momentos ao aplicar, 3 ao confirmar e 4 ao restaurar; só a do principal, 1 vez ao aplicar | volta com a configuração de antes ou a nova, sempre inteira, com internet e nomes |
+| Energia dos dois cortada 2 s depois de importar | igual |
+| Energia dos dois cortada 0,5 s depois de importar | configuração inteira e internet no ar, mas os nomes não responderam por 60 s. **Em investigação** |
 | Dupla: IP da rede local trocado e ainda não confirmado | era defeito: os dois firewalls respondiam pelo mesmo endereço, e cerca de 1 em cada 4 ou 5 conexões novas falhava. Corrigido; a mesma prova passou |
 
-Ainda por rodar na versão atual: energia cortada ao confirmar, restaurar, importar e atualizar; placa de rede desligada; os dois firewalls mexidos ao mesmo tempo; cabos trocados.
+Rodado em 5333f29. Ainda por rodar: cabos trocados e energia cortada durante a atualização.
 
 ## O que não foi testado
 

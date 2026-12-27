@@ -28,9 +28,10 @@ else lab up "$L" fw1 fw2 client isp || exit 2; fi
 mkdir "$T/push"
 tar -czf "$T/push/argos.tar.gz" -C "$ROOT" --exclude .git --exclude __pycache__ --exclude .pytest_cache --transform 's,^\.,argos-main,' .
 cp "$ROOT/install.sh" "$T/push/"
-if [ "$PART" = humano2 ]; then                       # signed releases of this same code, to cut the power in the middle of them
+if [ "$PART" = humano2 ] || [ "$PART" = porque ]; then     # signed releases of this same code, to cut the power in the middle of them
     mkdir "$T/repo"; tar -xzf "$T/push/argos.tar.gz" -C "$T/repo" --strip-components 1; ssh-keygen -q -t ed25519 -N '' -f "$T/key"
     echo "argos namespaces=\"argos-release\" $(cat "$T/key.pub")" >"$T/repo/packaging/update/allowed_signers"
+    sed -i 's#^API = .*#API = "http://127.0.0.1:9900/latest.json"#; s#^DOWNLOAD = .*#DOWNLOAD = "http://127.0.0.1:9900"#' "$T/repo/argos/updater.py"
     tar -czf "$T/push/argos.tar.gz" -C "$T/repo" --transform 's,^\.,argos-main,' .
     git -C "$T/repo" init -qb main
     for v in $(seq 1 6); do
@@ -89,7 +90,7 @@ isp 'for a in 1.1.1.1 8.8.8.8 9.9.9.9 203.0.113.80 203.0.113.81; do ip addr add 
 for n in fw1 $([ "$PART" = small ] || echo fw2); do
     lab push "$L" $n "$T/push/" /root/push/
     lab ssh "$L" $n "ip route add default via 10.0.2.2 dev mgmt0; rm -f /etc/resolv.conf; echo nameserver 10.0.2.3 >/etc/resolv.conf
-        apt-get update -q >/root/apt.log 2>&1; DEBIAN_FRONTEND=noninteractive apt-get install -yq --no-install-recommends wireguard-tools qrencode >>/root/apt.log 2>&1; command -v wg >/dev/null"; ok $? "$n: pacotes da VPN baixados"
+        apt-get update -q >/root/apt.log 2>&1; DEBIAN_FRONTEND=noninteractive apt-get install -yq --no-install-recommends wireguard-tools qrencode tcpdump >>/root/apt.log 2>&1; command -v wg >/dev/null"; ok $? "$n: pacotes da VPN baixados"
 done
 wait_install() { fw "$1" 'for i in $(seq 200); do test -e /root/inst.rc && break; sleep 1; done; tail -12 /root/inst.log; exit $(cat /root/inst.rc)'; }
 if [ "$PART" = import ]; then
@@ -180,15 +181,15 @@ if [ "$PART" = ui ]; then                            # the panel in a browser of
     fw 1 'grep -h "^dhcp-option=tag:lan,160," -r /etc/argos/rendered; journalctl -u argos -p warning -o cat | tail -20'
     echo "== $FAILS falha(s)"; [ "$FAILS" = 0 ]; exit
 fi
+up() { timeout 15 "${PYTHON:-python3}" "$ROOT/lab/lab.py" up "$L" "$1" >/dev/null 2>&1; }      # the installed firewall closes the port that `up` waits for
+cut() { # what, seconds after the click, firewalls that lose power
+    local x; echo "== $1: energia cai $2 s depois do clique ($3)"
+    lab ssh "$L" client "systemctl stop cut 2>/dev/null; rm -f /root/antes.json; systemd-run -q --collect --unit=cut python3 /root/all_client.py cut $1; for i in \$(seq 100); do test -s /root/antes.json && exit; sleep 0.1; done"
+    sleep "$2"; for x in $3; do lab kill "$L" "$x" & done; wait; for x in $3; do up "$x"; done; phase sane "$1, corte em $2 s ($3)"
+}
 if [ "$PART" = humano ]; then                        # a person who presses the wrong thing at the worst moment
     phase role 1 master; phase filter; phase wrong_files
-    up() { timeout 15 "${PYTHON:-python3}" "$ROOT/lab/lab.py" up "$L" "$1" >/dev/null 2>&1; }      # the installed firewall closes the port that `up` waits for
     lab kill "$L" fw2; sleep 5; phase lockout; up fw2; phase role 2 backup; phase both; phase state
-    cut() { # what, seconds after the click, firewalls that lose power
-        local x; echo "== $1: energia cai $2 s depois do clique ($3)"
-        lab ssh "$L" client "systemctl stop cut 2>/dev/null; rm -f /root/antes.json; systemd-run -q --collect --unit=cut python3 /root/all_client.py cut $1; for i in \$(seq 100); do test -s /root/antes.json && exit; sleep 0.1; done"
-        sleep "$2"; for x in $3; do lab kill "$L" "$x" & done; wait; for x in $3; do up "$x"; done; phase sane "$1, corte em $2 s ($3)"
-    }
     for d in 0 0.4 1 2 4; do cut aplicar $d "fw1 fw2"; done
     for d in 0.2 1.5 3; do cut confirmar $d "fw1 fw2"; done
     for d in 0 0.7 2 5; do cut restaurar $d "fw1 fw2"; done
@@ -205,8 +206,54 @@ if [ "$PART" = espera ]; then                        # the LAN address changed a
     done
     echo "== $FAILS falha(s)"; [ "$FAILS" = 0 ]; exit
 fi
+if [ "$PART" = porque ]; then                        # everything about the two failures of humano2, before anybody repairs them
+    phase role 1 master; phase filter; phase role 2 backup
+    for d in 0.5 0.4 0.5 0.6 0.5; do
+        before=$FAILS; cut importar $d "fw1 fw2"; [ "$FAILS" = "$before" ] && continue
+        fw 1 'grep -A6 "^forward-zone\|name: \"\.\"" /etc/argos/rendered/unbound.conf; ls -la --time-style=full-iso /etc/argos/rendered/unbound.conf /var/lib/argos/lists
+            command -v tcpdump >/dev/null && (timeout 6 tcpdump -lnni any "port 53 or port 853" 2>&1 | head -40 & sleep 1; dig +time=2 +tries=1 @127.0.0.1 outro$(date +%s).gov.br | grep status; sleep 5)
+            echo "direto ao provedor:"; dig +time=2 +tries=1 @10.10.1.1 www.gov.br | grep -E "status|^www"; python3 -c "import json; print(json.dumps(json.load(open(\"/etc/argos/config.json\"))[\"config\"][\"dns\"])[:1500])"
+            journalctl --namespace="*" -b --no-pager -o short-precise -u argos -u argos-unbound -u argos-keepalived | grep -v " reply: " | head -90
+            echo "== reload"; systemctl reload argos-unbound; sleep 3; dig +time=2 +tries=1 @127.0.0.1 www.gov.br | grep status
+            echo "== restart"; systemctl restart argos-unbound; sleep 3; dig +time=2 +tries=1 @127.0.0.1 www.gov.br | grep status'
+        break
+    done
+    current() { fw $1 'basename $(readlink /opt/argos/current)'; }
+    look() { # firewall
+        for t in 5 60 120; do sleep $t; echo "--- mais $t s"; fw $1 'cat /var/lib/argos/update/job.json | cut -c1-900; echo; ls -la /opt/argos /opt/argos/releases; systemctl --no-pager --failed --no-legend; for u in argos argos-firewall argos-keepalived argos-unbound argos-update; do echo "$u $(systemctl is-active $u)"; done; ls /run/argos /etc/argos/rendered; free -m | head -2'; done
+        fw $1 'journalctl --namespace="*" -b --no-pager -o short-precise -u argos -u argos-update -u argos-keepalived -u argos-firewall | grep -v " reply: " | cut -c1-400 | tail -160'
+    }
+    for n in 1 2; do     # the releases, on each firewall, there again after a power cut
+        fw $n 'mkdir -p /root/www; printf "[Service]\nExecStart=/usr/bin/python3 -m http.server 9900 --bind 127.0.0.1 --directory /root/www\n[Install]\nWantedBy=multi-user.target\n" >/etc/systemd/system/loja.service; systemctl daemon-reload; systemctl enable -q --now loja'
+    done
+    for v in 90.0.1 90.0.2 90.0.3; do for x in "" .sig; do lab push "$L" client "$T/push/argos-$v.tar.gz$x" "/root/argos-$v.tar.gz$x"; done; done
+    n=0; for who in 0 1 2; do    # by the panel: whole, then the power of one firewall goes 4 s after its helper starts
+        n=$((n + 1)); v=90.0.$n; echo "== pelo painel para a $v; perde a energia: ${who/0/nenhum} ($(date +%T))"
+        for k in 1 2; do fw $k "mkdir -p /root/www/v$v; echo '{\"tag_name\": \"v$v\", \"body\": \"notas\", \"assets\": [{\"name\": \"argos-$v.tar.gz\"}, {\"name\": \"argos-$v.tar.gz.sig\"}]}' >/root/www/latest.json"
+            lab ssh "$L" client "for x in '' .sig; do scp -q $(echo "$KEY" | sed 's/^ssh -n //') /root/argos-$v.tar.gz\$x root@192.168.50.$((k + 1)):/root/www/v$v/; done"; done
+        phase update $v
+        if [ $who != 0 ]; then
+            for i in $(seq 200); do fw $who 'test -e /etc/systemd/system/argos-update.service' 2>/dev/null && break; sleep 1; done
+            sleep 4; lab kill "$L" fw$who; up fw$who; echo "energia de volta ($(date +%T))"
+        fi
+        for i in $(seq 60); do [ "$(current 1) $(current 2)" = "$v $v" ] && break; sleep 10; done; sleep 40
+        [ "$(current 1) $(current 2)" = "$v $v" ]; bad=$?; ok $bad "pelo painel, sem energia no ${who/0/nenhum}: os dois ficam na $v (firewall 1 $(current 1), firewall 2 $(current 2)) ($(date +%T))"
+        before=$FAILS; phase role 1 master; phase role 2 backup; phase state
+        [ $bad = 0 ] && [ "$FAILS" = "$before" ] || { look 1; look 2; }
+    done
+    for d in 1 8; do     # the helper alone
+        v=90.0.$([ $d = 1 ] && echo 4 || echo 5); echo "== atualização para a $v: energia cai em $d s"
+        lab push "$L" client "$T/push/argos-$v.tar.gz" /root/n.tar.gz; lab push "$L" client "$T/push/argos-$v.tar.gz.sig" /root/n.sig
+        lab ssh "$L" client "scp -q $(echo "$KEY" | sed 's/^ssh -n //') /root/n.tar.gz root@192.168.50.2:/var/lib/argos/update/argos-$v.tar.gz; scp -q $(echo "$KEY" | sed 's/^ssh -n //') /root/n.sig root@192.168.50.2:/var/lib/argos/update/argos-$v.tar.gz.sig"
+        fw 1 "cd /; PYTHONPATH=/opt/argos/current python3 -P -c 'from argos import updater; updater.launch(\"install\", \"$v\")'"
+        sleep $d; lab kill "$L" fw1; up fw1; for i in $(seq 60); do fw 1 true 2>/dev/null && break; sleep 2; done
+        look 1
+    done
+    echo "== $FAILS falha(s)"; [ "$FAILS" = 0 ]; exit
+fi
 if [ "$PART" = humano2 ]; then                       # cables in the wrong card, and the power cut in the middle of an update
     phase role 1 master; phase filter
+    phase role 2 backup; for d in 0.5 0.3 0.5 0.8 0.5 1.2 0.5 0.7; do cut importar $d "fw1 fw2"; done
     swap() { lab cable "$L" fw1 "$1" "$2"; lab cable "$L" fw1 "$2" "$1"; }      # and the same call puts them back
     for pair in "lan0 wan0" "wan0 wan1" "lan0 sync0"; do
         set -- $pair; echo "== cabos trocados no firewall 1: $1 e $2"; swap $1 $2; sleep 25
