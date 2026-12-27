@@ -11,7 +11,7 @@ O ARGOS passa quando avisa antes do estrago, volta sozinho ou deixa um jeito sim
 | Uma sequência do robô, pela semente | `VERBOSE=1 node tests/ui/robo.mjs 8131 SEMENTE 1` |
 | Firefox, computador e celular | `node tests/ui/firefox.mjs 8140` e `node tests/ui/firefox.mjs 8140 390` |
 | 5 milhões de registros | `ROWS=5000000 ONLY=U15 VERBOSE=1 node tests/ui/humano.mjs 8130` |
-| Casos pesados em VMs | `PART=humano` e `PART=humano2` com `lab/lab.py turn NOME lab/test_all.sh NOME` |
+| Casos pesados em VMs | `PART=humano`, `PART=humano2` (cabos trocados) e `PART=energia` com `lab/lab.py turn NOME lab/test_all.sh NOME` |
 
 O painel de teste usa a API e o motor de verdade, com a rede simulada. Só os casos em VMs mexem em rede e energia de verdade.
 
@@ -40,6 +40,9 @@ O painel de teste usa a API e o motor de verdade, com a rede simulada. Só os ca
 | Dupla: desligar a última rede local | erro sem explicação | diz que uma rede local precisa ficar ligada |
 | Conexões de um aparelho, quando o sistema não responde | erro interno | diz para tentar de novo |
 | "Carregar versão atual" com a sessão vencida | nada acontecia | diz o motivo |
+| Energia cortada durante uma importação | a configuração voltava, mas nenhum nome de site era encontrado até reiniciar o serviço de DNS | os nomes voltam sozinhos |
+| Energia cortada durante uma atualização | a versão antiga voltava, mas o ARGOS daquele firewall não ligava mais | desfaz ou termina, e liga |
+| Energia cortada logo depois de instalar | o certificado voltava vazio: aquele firewall ficava sem painel e sem contato com o outro | vai para o disco na instalação e, se não abrir, é refeito |
 
 Cada correção tem um teste que falha sem ela.
 
@@ -79,14 +82,22 @@ Com o mesmo computador sobrecarregado por outros testes, a tela mais lenta levou
 | Dupla: os dois firewalls mexidos no mesmo instante, 10 vezes | um vale e o outro diz em qual firewall mexer |
 | Energia dos dois cortada em 5 momentos ao aplicar, 3 ao confirmar e 4 ao restaurar; só a do principal, 1 vez ao aplicar | volta com a configuração de antes ou a nova, sempre inteira, com internet e nomes |
 | Energia dos dois cortada 2 s depois de importar | igual |
-| Energia dos dois cortada 0,5 s depois de importar | configuração inteira e internet no ar, mas os nomes não responderam por 60 s. **Em investigação** |
+| Energia cortada de 0,3 a 1,2 s depois de importar | era defeito: em 6 de 8 cortes os nomes não voltavam. Corrigido: 14 de 14 passaram, 13 deles com os dois firewalls sem energia |
+| Certificado do painel vazio em um firewall | refeito sozinho, e os dois voltam a se falar |
+| Atualização pelo painel, energia cortada 3 vezes: no reserva em 4 s, no principal em 4 s e em 9 s | os dois terminam na mesma versão. Em 1 dos cortes a nova entrou; nos outros 2 voltou a antiga, e apertar Atualizar de novo funcionou |
+| Atualização de um firewall só, energia cortada em 1, 8, 14 e 25 s | fica uma versão inteira, com internet, nomes e painel |
+| Cabos trocados no principal: rede local com internet, internet com reserva, rede local com SYNC | o outro firewall mantém a rede, e tudo volta com os cabos no lugar |
 | Dupla: IP da rede local trocado e ainda não confirmado | era defeito: os dois firewalls respondiam pelo mesmo endereço, e cerca de 1 em cada 4 ou 5 conexões novas falhava. Corrigido; a mesma prova passou |
 
-Rodado em 5333f29. Ainda por rodar: cabos trocados e energia cortada durante a atualização.
+Rodado em 5333f29; cabos em 028f6d6; energia na importação e na atualização em 3026c11 e 7430434.
+
+Se a energia cair durante a atualização e a versão antiga voltar, aperte Atualizar de novo.
 
 ## O que não foi testado
 
 - Safari e Edge.
 - Painel aberto por 48 horas seguidas. A conexão que morre em silêncio foi simulada.
 - Suspensão de um computador de verdade.
+- Energia cortada enquanto o Debian baixa ou instala pacotes.
+- Atualização cortada saindo da 0.2.1 publicada: o programa antigo ainda tem uma janela curta sem a proteção.
 - Uma pessoa leiga de verdade usando o painel. Os cliques foram contados pelo teste.

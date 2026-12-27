@@ -251,7 +251,7 @@ if [ "$PART" = energia ]; then                       # the power cut in the midd
         quiet 1; ok $? "corte em $d s: a atualização termina ou desfaz sozinha"
         now=$(current 1); [ -n "$now" ] && { [ "$now" = "$v" ] || [ "$now" = "$old" ]; }; ok $? "corte em $d s: fica uma versão inteira (era $old, ficou $now)"
         fw 1 "systemctl is-active -q argos argos-firewall argos-keepalived"; ok $? "corte em $d s: serviços no ar"
-        phase role 1 master; phase sane "atualização cortada em $d s" 0; [ "$FAILS" = "$before" ] || look 1
+        phase role 1 master; phase sane "atualização cortada em $d s" 0 $([ "$now" = "$(current 2)" ] && echo 1 || echo 0); [ "$FAILS" = "$before" ] || look 1
     done
     echo "== $FAILS falha(s)"; [ "$FAILS" = 0 ]; exit
 fi
