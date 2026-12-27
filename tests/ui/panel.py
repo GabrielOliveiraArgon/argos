@@ -158,6 +158,11 @@ def reset(kind="par"):
 
 def state():
     e = now["engine"]
+    with e._lock():                                  # not in the middle of a change
+        return _state(e)
+
+
+def _state(e):
     rev, cfg, sha = e.current()
     disk = json.loads((DIR / "etc/config.json").read_text()) if (DIR / "etc/config.json").exists() else {"revision": 0}
     files = {} if not rev and not e.pending() else {p: f.content for fs in e.render(e.running_config())[0].values() for p, f in fs.items()}
@@ -193,7 +198,7 @@ async def asgi(scope, receive, send):
         async def watch(message):
             if path == "/api/stream" and began < MODE["mute"]:
                 return                               # the cable is up and nobody answers, as after a restart
-            if message["type"] == "http.response.start" and message["status"] >= 500:
+            if message["type"] == "http.response.start" and message["status"] >= 500 and message["status"] not in (502, 503):      # those two are answers, in words
                 HTTP["errors"].append(f"{scope['method']} {path}: {message['status']}")
             await send(message)
         app = now.get("app")
@@ -276,6 +281,7 @@ setup_cli.check_kernel = lambda cfg: None
 if __name__ == "__main__":
     logging.basicConfig(level=logging.WARNING)
     sys.addaudithook(guard)
+    eng.CONFIRM_S = eng.MOVED_S = MODE["confirm_s"]
     if (DIR / "etc/config.json").exists() or (DIR / "etc/setup.token").exists():
         boot(True)                                   # power is back: only what is on the disk remains
     else:

@@ -858,7 +858,11 @@ class DevicesModule:
         def connections(key: str):
             keys = keys_of(key)
             addresses = [k for k in keys if _suffix(k) != "mac"] + [a for a, b in list(self.bound.items()) if b[0] in keys]
-            return {"connections": self.connections(list(dict.fromkeys(addresses)))}
+            try:
+                return {"connections": self.connections(list(dict.fromkeys(addresses)))}
+            except (RuntimeError, OSError, subprocess.SubprocessError) as e:
+                log.exception("connections")
+                raise HTTPException(503, "Não foi possível ler as conexões deste aparelho agora. Tente de novo em alguns segundos.") from e
 
         @r.get("/{id_}/sites")
         def device_sites(id_: str, request: Request, since: Moment = None, until: Moment = None):

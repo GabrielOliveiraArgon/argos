@@ -57,6 +57,14 @@ export function movesTo(a = S.base, b = S.draft) {
   const old = all(a).find((x) => x.ips.includes(here)); if (!old || all(b).some((x) => x.ips.includes(here))) return null;
   return all(b).find((x) => x.id === old.id)?.ips[0] || "";
 }
+/** Virtual IPs of the pair left out of the network of their own port. While such a change is in test, both firewalls answer for that address. */
+export function strayVips(c = S.draft) {
+  const num = (a) => a.split(".").reduce((n, x) => n * 256 + Number(x), 0), v4 = (a) => !a.includes(":");
+  return !c.ha.enabled ? [] : c.ha.virtual_ips.filter((v) => {
+    const i = c.interfaces.find((x) => x.id === v.interface), nets = Object.values(i?.addresses || {}).flat().filter(v4), ip = v.address.split("/")[0];
+    return v.enabled && v4(ip) && ["lan", "opt"].includes(i?.role) && nets.length > 0 && !nets.some((n) => { const [a, bits] = n.split("/"), size = 2 ** (32 - bits); return Math.floor(num(a) / size) === Math.floor(num(ip) / size); });
+  }).map((v) => v.address.split("/")[0]);
+}
 export function discard() { S.draft = structuredClone(S.base); emit("draft"); }
 /** Send a change of the whole configuration. When it would cut off this very computer the person decides; null means they went back. */
 export async function send(path, body, back = "Voltar sem aplicar") {

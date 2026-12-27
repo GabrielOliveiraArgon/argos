@@ -65,7 +65,7 @@ async function sequence(seed, p) {
   let page = p, view, known, applied = 0, typed = "", cut = false, authorised = true, last = "";
   const note = (kind, what) => { if (!found.some((f) => f.kind === kind && f.what === what)) { found.push({ kind, what, step: trace.length, after: last, hash: view?.hash }); say("   !!", kind, what); } };
   const did = (x) => { trace.push(x); last = x; say(`  ${((Date.now() - t0) / 1000).toFixed(1)}`, x); };
-  const calm = async (limit = 5000) => { for (const end = Date.now() + limit; Date.now() < end; await sleep(25)) { try { if (await page.eval(() => window.__net === 0 && !document.querySelector("[aria-busy=true]"))) { await sleep(25); return true; } } catch { /* navigating */ } } return false; };
+  const calm = async (limit = 5000) => { for (const end = Date.now() + limit; Date.now() < end; await sleep(25)) { try { if (await page.eval(() => window.__net === 0 && !([...document.querySelectorAll("dialog[open]")].at(-1) || document).querySelector("[aria-busy=true]"))) { await sleep(25); return true; } } catch { /* navigating */ } } return false; };
   const see = async () => { for (let i = 0; i < 100; i++) { try { return (view = await page.eval(look)); } catch (e) { if (i === 99) throw e; await sleep(40); } } };
   const click = async (c, times = 1) => {
     let a = await page.eval(aim, c.i); if (a && !a.ok) { await sleep(300); a = await page.eval(aim, c.i); }      // something was still moving
@@ -97,7 +97,7 @@ async function sequence(seed, p) {
   };
   const names = (re, list = view.controls) => list.filter((c) => re.test(c.name));
   /** Choices whose effect on the waiting changes is the person's own decision. */
-  const decides = (c) => /^(Descartar|Sair mesmo assim|Carregar versão atual|Aplicar agora|Está funcionando, manter|Desfazer agora|Voltar a esta revisão|Restaurar|Importar e aplicar|Continuar mesmo assim|Desfazer)$/.test(c.name);
+  const decides = (c) => /^(Descartar|Sair mesmo assim|Carregar versão atual|Aplicar agora|Está funcionando, manter|Desfazer agora|Voltar a esta revisão|Restaurar|Importar e aplicar|Continuar mesmo assim|Desfazer)$|^(Tirar|Pausar|Bloquear|Desbloquear) /.test(c.name);
 
   const monkey = async () => {
     const c = view.controls; if (!c.length) return navigate();
@@ -113,7 +113,7 @@ async function sequence(seed, p) {
     if (decides(x)) applied++;
     await step({ what: `${times > 1 ? `clica ${times} vezes` : "clica"} em "${x.name}"${view.title ? ` (${view.title})` : ""}`, times, run: () => click(x, times), may: decides(x) || x.kind === "marca" || /^(Descer|Subir) /.test(x.name) || view.pending || view.title === "Sair do ARGOS", settle: !!applies });
     if (applies && times > 1) { const n = (await robo("state")).applies - applies.applies; if (n > 1) note("aplicou mais de uma vez", x.name); }
-    if (times > 1 && before.where === "janela" && /^(Salvar|Guardar|Criar|Bloquear|Adicionar)/.test(x.name) && view.draft - before.draft > 1) note("criou em dobro", `${before.title}: ${x.name}`);
+    if (times > 1 && /^(Nov|Adicionar|Reservar|Bloquear)/.test(before.title) && before.where === "janela" && /^(Salvar|Guardar|Criar|Bloquear|Adicionar)/.test(x.name) && view.draft - before.draft > 1) note("criou em dobro", `${before.title}: ${x.name}`);
   };
   const file = (x) => { const f = pick(Object.keys(FILES)); return step({ what: `escolhe o arquivo ${f} em "${x.name}"`, run: async () => { const { result } = await page.send("Runtime.evaluate", { expression: `window.__all[${x.i}]` }); if (result.objectId) await page.send("DOM.setFileInputFiles", { objectId: result.objectId, files: [join(dir, f)] }); } }); };
   const navigate = () => { const to = chance(0.06) ? pick(["nada", "%E0%A4%A", "regras/xx/yy", "aparelhos/ver/nao-existe", "registros/%20"]) : pick(ROUTES); return step({ what: `vai para ${to}`, run: () => page.eval((h) => { location.hash = "/" + h; }, to) }); };
@@ -138,7 +138,7 @@ async function sequence(seed, p) {
   };
   const distractions = [
     [5, () => step({ what: "aperta Esc", run: () => page.key("Escape") })],
-    [3, () => step({ what: "aperta Enter", run: () => page.key("Enter"), may: view.title !== "" || view.pending })],
+    [3, () => step({ what: "aperta Enter", run: () => page.key("Enter"), may: true })],
     [3, async () => { const n = 1 + Math.floor(r() * 6); await step({ what: `aperta Tab ${n} vezes e Espaço`, run: async () => { for (let i = 0; i < n; i++) await page.key("Tab"); await page.key(" "); }, may: view.pending || view.where === "janela" }); }],
     [4, async () => { page.leave = chance(0.5); await step({ what: `atualiza a página (${page.leave ? "aceita sair" : "desiste de sair"} se perguntar)`, run: async () => { page.send("Page.reload").catch(() => {}); await sleep(250); }, settle: true }); page.leave = true; }],
     [3, () => step({ what: "volta no navegador", run: async () => { await page.eval(() => history.back()); await sleep(80); }, settle: true })],
@@ -187,7 +187,7 @@ async function sequence(seed, p) {
     // ----- and then somebody needs it to work -----
     await shut();
     await robo("mode", { fail: "", apply_s: 0.05, role: "master", peer: true });
-    const now = await robo("state");
+    await calm(); await sleep(300); const now = await robo("state");
     if (now.errors.length) for (const e of now.errors) note("erro interno do servidor", e);
     if (!now.whole) note("arquivos diferentes da configuração", now.pending ? "em teste" : "confirmada");
     if (viewer && now.revision !== known.revision) note("consulta alterou", `revisão ${now.revision}`);

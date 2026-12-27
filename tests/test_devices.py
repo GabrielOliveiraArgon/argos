@@ -319,6 +319,14 @@ def web(lab):
     return SimpleNamespace(m=m, who=who, http=TestClient(app))
 
 
+def test_connections_that_cannot_be_read_say_so(lab, web, monkeypatch):
+    def fail(*_):
+        raise RuntimeError("conntrack: Operation not permitted")
+    monkeypatch.setattr(web.m, "connections", fail)
+    r = web.http.get("/api/devices/pc/connections")
+    assert r.status_code == 503 and "Tente de novo" in r.json()["detail"]
+
+
 def test_pause_routes(lab, web):
     url = "/api/devices/pc/pause"
     web.m._bind("192.0.2.8", PC, time.time())

@@ -146,11 +146,13 @@ if [ "$PART" = ui ]; then                            # the panel in a browser of
     echo "== $FAILS falha(s)"; [ "$FAILS" = 0 ]; exit
 fi
 if [ "$PART" = humano ]; then                        # a person who presses the wrong thing at the worst moment
-    phase role 1 master; phase filter; phase wrong_files; phase lockout; phase both; phase state
+    phase role 1 master; phase filter; phase wrong_files
+    up() { timeout 15 "${PYTHON:-python3}" "$ROOT/lab/lab.py" up "$L" "$1" >/dev/null 2>&1; }      # the installed firewall closes the port that `up` waits for
+    lab kill "$L" fw2; sleep 5; phase lockout; up fw2; phase role 2 backup; phase both; phase state
     cut() { # what, seconds after the click, firewalls that lose power
         local x; echo "== $1: energia cai $2 s depois do clique ($3)"
         lab ssh "$L" client "systemctl stop cut 2>/dev/null; rm -f /root/antes.json; systemd-run -q --collect --unit=cut python3 /root/all_client.py cut $1; for i in \$(seq 100); do test -s /root/antes.json && exit; sleep 0.1; done"
-        sleep "$2"; for x in $3; do lab kill "$L" "$x" & done; wait; for x in $3; do lab up "$L" "$x" >/dev/null 2>&1; done; phase sane "$1, corte em $2 s ($3)"
+        sleep "$2"; for x in $3; do lab kill "$L" "$x" & done; wait; for x in $3; do up "$x"; done; phase sane "$1, corte em $2 s ($3)"
     }
     for d in 0 0.4 1 2 4; do cut aplicar $d "fw1 fw2"; done
     for d in 0.2 1.5 3; do cut confirmar $d "fw1 fw2"; done
@@ -174,7 +176,7 @@ if [ "$PART" = humano2 ]; then                       # cables in the wrong card,
         lab push "$L" client "$T/push/argos-$v.tar.gz" /root/n.tar.gz; lab push "$L" client "$T/push/argos-$v.tar.gz.sig" /root/n.sig
         lab ssh "$L" client "scp -q $(echo "$KEY" | sed 's/^ssh -n //') /root/n.tar.gz root@192.168.50.2:/var/lib/argos/update/argos-$v.tar.gz; scp -q $(echo "$KEY" | sed 's/^ssh -n //') /root/n.sig root@192.168.50.2:/var/lib/argos/update/argos-$v.tar.gz.sig"
         fw 1 "cd /; PYTHONPATH=/opt/argos/current python3 -P -c 'from argos import updater; updater.launch(\"install\", \"$v\")'"; ok $? "a atualização começa"
-        sleep $d; lab kill "$L" fw1; lab up "$L" fw1 >/dev/null 2>&1
+        sleep $d; lab kill "$L" fw1; timeout 15 "${PYTHON:-python3}" "$ROOT/lab/lab.py" up "$L" fw1 >/dev/null 2>&1; for i in $(seq 60); do fw 1 true 2>/dev/null && break; sleep 2; done
         fw 1 'for i in $(seq 150); do test -e /etc/systemd/system/argos-update.service || exit 0; sleep 2; done; exit 1'; ok $? "corte em $d s: a atualização termina ou desfaz sozinha"
         now=$(current); [ "$now" = "$v" ] || [ "$now" = "$old" ]; ok $? "corte em $d s: fica uma versão inteira (era $old, ficou $now)"
         fw 1 "test \"\$(cd /; PYTHONPATH=/opt/argos/current python3 -P -c 'import argos; print(argos.__version__)')\" != '' && systemctl is-active -q argos argos-firewall argos-keepalived"; ok $? "corte em $d s: serviços no ar"

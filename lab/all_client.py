@@ -687,9 +687,9 @@ def phase_lockout():
                        ("placa da rede desligada", lambda c: next(i for i in c["interfaces"] if i["role"] == "lan").update(enabled=False)),
                        ("IP da rede trocado por outro", lambda c: [i.update(addresses={"a": ["10.77.0.2/24"], "b": ["10.77.0.3/24"]}) for i in c["interfaces"] if i["role"] == "lan"]),
                        ("porta do painel trocada", lambda c: c["system"].update(web_port=9443))):
-        a = Api().signed(); code, x = a.change(edit, confirm=False)
-        if code == 200:
-            t = time.time(); back = until(330, settled)
+        a = Api().signed(); t = time.time(); code, x = a.change(edit, confirm=False)
+        if code in (0, 200):                         # 0: the network went before the answer
+            time.sleep(3); back = until(330, settled)
             check(f"{text}: sem confirmação, volta sozinho", back and back[1]["config"] == d["config"], (code, x))
             print(f"MEASURED {text}: painel de volta em {time.time() - t:.0f} s")
         else:
@@ -709,8 +709,8 @@ def phase_both():
             got[k] = two[k].change(lambda c: c["system"].update(site_name=f"Pessoa {k + 1} vez {n}"))
         ts = [threading.Thread(target=press, args=(k,)) for k in (0, 1)]
         [t.start() for t in ts]; [t.join() for t in ts]
-        fine += any(r[0] == 200 for r in got) and all(r[0] in (200, 403, 409, 421, 422, 503) for r in got)
-        if n == 0:
+        fine += any(r[0] == 200 for r in got) and all(r[0] in (200, 403, 409, 422, 503) for r in got)
+        if n == 0 or fine <= n:
             print("     respostas:", [(r[0], str(r[1])[:160]) for r in got])
     check("os dois firewalls mexidos ao mesmo tempo, 10 vezes: um vale e o outro é avisado", fine == 10, fine)
 

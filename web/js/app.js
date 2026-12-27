@@ -1,6 +1,6 @@
 import { h, mount, icon, iconBtn, btn, helm, dialog, note, toast, tag, table, skeleton, failed, busy, ask, form } from "./ui.js";
 import { api } from "./api.js";
-import { S, on, emit, now, loadConfig, setStatus, discard, apply, confirm, rollback, changes, settled, typed, rejoin, movesTo } from "./state.js";
+import { S, on, emit, now, loadConfig, setStatus, discard, apply, confirm, rollback, changes, settled, typed, rejoin, movesTo, strayVips } from "./state.js";
 import { plural } from "./format.js";
 import { pauseBand } from "./pause.js";
 import { loginPage, signIn } from "./pages/login.js";
@@ -69,7 +69,9 @@ async function review() {
   const moved = to != null && note("warn", h("strong", to ? "O endereço deste painel vai mudar" : "Este endereço do painel vai deixar de existir"), to
     ? h("ol", h("li", "Anote o endereço novo: ", h("strong.break", url)), h("li", "Aplique. Esta página vai parar de responder."), h("li", "Tire e ponha o cabo de rede deste computador, ou desligue e ligue o Wi-Fi, para ele receber um IP novo. Se o IP dele for fixo, troque à mão."), h("li", "Abra o endereço novo, entre e confirme em até 5 minutos."))
     : h("p", "Só aplique se você souber por qual outro endereço vai entrar."), h("p", "Se você não confirmar, tudo volta sozinho ao endereço de hoje."));
-  const d = dialog("sheet", "Revisar alterações", [moved, err, table([{ label: "Ação", cell: (c) => tag(c.verb, { Remover: "bad", Criar: "good" }[c.verb] || "info", { Remover: "trash", Criar: "plus", Reordenar: "swap", Ligar: "play", Desligar: "pause" }[c.verb] || "edit") }, { label: "Item", full: true, cell: (c) => [h("strong", c.what), c.name && h("span.sub.break", c.name)] }], list), f.el,
+  const stray = strayVips(), old = strayVips(S.base), left = stray.some((x) => !old.includes(x)) && note("warn", h("strong", "O IP virtual ficou fora da rede nova"),
+    h("p", `Os dois firewalls vão disputar o endereço ${stray.join(", ")}, que os computadores usam para sair para a internet. Antes de aplicar, troque também o IP virtual na tela Alta disponibilidade.`));
+  const d = dialog("sheet", "Revisar alterações", [moved, left, err, table([{ label: "Ação", cell: (c) => tag(c.verb, { Remover: "bad", Criar: "good" }[c.verb] || "info", { Remover: "trash", Criar: "plus", Reordenar: "swap", Ligar: "play", Desligar: "pause" }[c.verb] || "edit") }, { label: "Item", full: true, cell: (c) => [h("strong", c.what), c.name && h("span.sub.break", c.name)] }], list), f.el,
     note("", "Depois de aplicar, você tem 60 segundos para confirmar, ou 5 minutos se o IP do painel mudar. Se a rede parar e você perder o acesso, o ARGOS volta sozinho à configuração anterior.")], [btn("Voltar", () => d.close()), ok]);
   f.el.addEventListener("submit", (e) => { e.preventDefault(); ok.click(); });
 }
@@ -168,7 +170,7 @@ async function openPanel() {
   live(signal); route();
 }
 export async function start() {
-  session?.abort(); page?.ac.abort(); page = null; clearInterval(timer); typed.clear(); S.draft = S.base = S.pending = S.status = null;
+  session?.abort(); page?.ac.abort(); page = null; clearInterval(timer); typed.clear(); mount(root, h("p.boot", { role: "status" }, "Abrindo o ARGOS…")); S.draft = S.base = S.pending = S.status = null;
   document.querySelectorAll("dialog").forEach((d) => d.remove());
   try { S.session = await api("session"); } catch (e) { return mount(root, h("main", failed(e, start))); }
   if (S.session.user) return openPanel();
