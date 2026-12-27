@@ -1,7 +1,7 @@
 #!/bin/bash
 # The whole system: installs the pair as a person would and uses it through the panel's API and from a computer behind it.
 #   ARGOS_LAB_DIR=... ARGOS_LAB_LIMIT=3600 lab/lab.py turn int lab/test_all.sh int      PYTHON: interpreter with pycdlib. KEEP=1 leaves it up.
-# PART: 1 (default) installs, uses and cuts cables; 2 is attack, bad luck and load; import brings an invented pfSense backup to a single firewall, pair to two, ui opens the panel, crowd slows both links, solo starts with one firewall.
+# PART: 1 (default) installs, uses and cuts cables; 2 is attack, bad luck and load; small measures one firewall with FW_MEM MB; import brings an invented pfSense backup to a single firewall, pair to two, ui opens the panel, crowd slows both links, solo starts with one firewall.
 set -u
 L=${1:?lab name}; ROOT=$(cd "$(dirname "$0")/.." && pwd); T=$(mktemp -d); FAILS=0; PART=${PART:-1}
 [ "$PART" = 2 ] && export ARGOS_LAB_MEM=${ARGOS_LAB_MEM:-1024}
@@ -22,7 +22,8 @@ screen() {                                           # [VAR=VALUE] FILE [ARGS]: 
     kill $tunnel
 }
 
-lab up "$L" fw1 fw2 client isp || exit 2
+if [ "$PART" = small ]; then ARGOS_LAB_MEM=${FW_MEM:-512} lab up "$L" fw1 && lab up "$L" client isp || exit 2
+else lab up "$L" fw1 fw2 client isp || exit 2; fi
 mkdir "$T/push"
 tar -czf "$T/push/argos.tar.gz" -C "$ROOT" --exclude .git --exclude __pycache__ --exclude .pytest_cache --transform 's,^\.,argos-main,' .
 cp "$ROOT/install.sh" "$T/push/"
@@ -68,7 +69,7 @@ isp 'for a in 1.1.1.1 8.8.8.8 9.9.9.9 203.0.113.80 203.0.113.81; do ip addr add 
   sleep 1; systemctl is-active isp names' >/dev/null; ok $? "provedores de teste no ar"
 
 # ---------- install ----------
-for n in fw1 fw2; do
+for n in fw1 $([ "$PART" = small ] || echo fw2); do
     lab push "$L" $n "$T/push/" /root/push/
     lab ssh "$L" $n "ip route add default via 10.0.2.2 dev mgmt0; rm -f /etc/resolv.conf; echo nameserver 10.0.2.3 >/etc/resolv.conf
         apt-get update -q >/root/apt.log 2>&1; DEBIAN_FRONTEND=noninteractive apt-get install -yq --no-install-recommends wireguard-tools qrencode >>/root/apt.log 2>&1; command -v wg >/dev/null"; ok $? "$n: pacotes da VPN baixados"
@@ -82,14 +83,26 @@ if [ "$PART" = import ]; then
     isp 'timeout 4 python3 -c "import socket; print(socket.create_connection((\"10.10.1.2\", 8080), 3).recv(50))"' | grep -q "cliente viu 10.10.1.1"; ok $? "o redirecionamento importado funciona de fora"
     echo "== $FAILS falha(s)"; [ "$FAILS" = 0 ]; exit
 fi
-if [ "$PART" = solo ]; then                          # one firewall, no SYNC card; the second one comes later
+if [ "$PART" = small ]; then                         # the packages come before, while the machine still reaches Debian
+    lab ssh "$L" fw1 "echo 'deb http://deb.debian.org/debian trixie-backports main' >/etc/apt/sources.list.d/argos-backports.list; systemctl mask suricata.service 2>/dev/null
+        apt-get update -q >/dev/null; DEBIAN_FRONTEND=noninteractive apt-get install -yq --no-install-recommends suricata/trixie-backports >/root/apt2.log 2>&1; command -v suricata >/dev/null"; ok $? "detecção de intrusão baixada"
+    isp 'mkdir -p /srv/www; cd /srv/www; ip route add default via 10.0.2.2 dev mgmt0 2>/dev/null
+        rules=$(getent ahostsv4 rules.emergingthreats.net 2>/dev/null | awk "NR==1 {print \$1}"); [ -n "$rules" ] || rules=$(dig +short @10.0.2.3 rules.emergingthreats.net | grep -E "^[0-9.]+$" | head -1)
+        curl -sf --resolve "rules.emergingthreats.net:443:$rules" -o rules.tar.gz https://rules.emergingthreats.net/open/suricata-8.0.0/emerging.rules.tar.gz
+        python3 -c "
+for n, name in (200000, \"big\"), (1000000, \"huge\"):
+    open(name + \".txt\", \"w\").writelines(f\"host{i:07d}.blocked{i % 977}.example\\n\" for i in range(n))"
+        ip addr add 203.0.113.82/32 dev lo; systemd-run -q --unit=www --working-directory=/srv/www python3 -m http.server --bind 203.0.113.82 8088; ls -l /srv/www; test -s rules.tar.gz'; ok $? "listas e regras prontas"
+fi
+if [ "$PART" = solo ] || [ "$PART" = small ]; then   # one firewall, no SYNC card; the second one comes later
     sed -i 's/"ha": {"enabled": true/"ha": {"enabled": false/; s,192.168.50.2/24,192.168.50.1/24,; s/, "sync": {[^}]*}//' "$T/push/answers.json"; lab push "$L" fw1 "$T/push/" /root/push/
 fi
 start=$SECONDS
 lab ssh "$L" fw1 "systemd-run -q sh -c 'umask 077; bash /root/push/install.sh --source /root/push/argos.tar.gz --answers /root/push/answers.json >/root/inst.log 2>&1; echo \$? >/root/inst.rc'"
-[ "$PART" != solo ] || fw() { lab ssh "$L" "fw$1" "$2"; }      # alone, it has the address the pair would share
+[ "$PART" != solo ] && [ "$PART" != small ] || fw() { lab ssh "$L" "fw$1" "$2"; }      # alone, it has the address the pair would share
 wait_install 1 >"$T/out" 2>&1; r=$?; ok $r "instala o firewall 1 com as respostas"; [ $r = 0 ] || { cat "$T/out"; exit 1; }
 echo "MEASURED instalação do firewall 1: $((SECONDS - start)) s"
+if [ "$PART" = small ]; then phase small; echo "== $FAILS falha(s)"; [ "$FAILS" = 0 ]; exit; fi
 [ "$PART" != solo ] || { phase filter; phase solo; phase extra; screen STEP=grow tests/ui/pair.mjs; }
 code=$(lab ssh "$L" client 'python3 - <<P
 import json, ssl, urllib.request as u, http.cookiejar as c, time
