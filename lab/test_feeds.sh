@@ -197,7 +197,7 @@ on fw1 'ip route add default via 10.0.2.2 dev mgmt0; rm -f /etc/resolv.conf; ech
 r=$(drive country BR)
 is "Brazil from the official registry" "entries [1-9][0-9][0-9][0-9]* error None*" "$r" "$r"
 is "registro.br is in it, 8.8.8.8 is not" "yes no" "$(has 200.160.2.3) $(has 8.8.8.8)"
-on fw1 'ip route del default'
+on fw1 'ip route del default; sysctl -qw net.ipv6.conf.mgmt0.disable_ipv6=1'      # VirtualBox gives IPv6 too, when the host has it
 r=$(drive country US)
 is "another country without internet" "entries [1-9][0-9][0-9][0-9]* error falha*" "$r" "$r"
 is "8.8.8.8 is in it, registro.br is not" "yes no" "$(has 8.8.8.8) $(has 200.160.2.3)"
