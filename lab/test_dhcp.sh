@@ -53,7 +53,7 @@ json.dump(book, open(BOOK, "w"))
 print(len(book), "computers,", bad, "wrong"); sys.exit(bad > 0)
 PY
 cat >"$T/lab_node.py" <<'PY'
-"""The real engine, sync, ha and dhcp, without the other modules: `daemon` or `first`."""
+"""The real engine, sync, ha and dhcp, without the other modules: `daemon`, `first`, `known MAC` or `relay SERVER`."""
 import asyncio, sys, types
 import uvicorn
 from fastapi import FastAPI
@@ -75,6 +75,13 @@ CONFIG = {
 if sys.argv[1] == "first":
     eng.set_node("a")
     print(eng.apply(Config.parse_obj(CONFIG), "lab", "first", confirm=False)); sys.exit()
+if sys.argv[1] in ("known", "relay"):
+    if sys.argv[1] == "known":
+        CONFIG["dhcp"][0]["known_only"] = True
+        CONFIG["devices"] = {"known": [{"id": "um", "name": "Um", "macs": [sys.argv[2]]}]}
+    else:
+        CONFIG["dhcp"] = []; CONFIG["dhcp_relays"] = [{"id": "r", "interface": "lan", "servers": [sys.argv[2]]}]
+    print(eng.apply(Config.parse_obj(CONFIG), "lab", "", confirm=False)); sys.exit()
 ctx = Context(eng.node, eng.running_config, types.SimpleNamespace(event=lambda *a: print("EVENT", *a, flush=True)))
 app = FastAPI()
 app.include_router(sync.router(eng, ctx))
@@ -115,5 +122,16 @@ within 120 "fw1 serves again" serving fw1
 within 20 "fw2 stops serving" backup fw2
 on client "python3 /root/client.py new 23 32"; ok $? "10 more get addresses nobody uses"
 on client "python3 /root/client.py renew 1 22"; ok $? "the first 22 keep theirs"
+echo "== only known computers"
+MAC=$(python3 -c 'import hashlib; print(":".join("%02x" % b for b in b"\x52" + hashlib.md5(b"41").digest()[:5]))')
+on fw1 "cd /opt/argos && python3 lab_node.py known $MAC"; sleep 4
+on client "python3 /root/client.py new 41 41"; ok $? "a registered computer gets an address"
+! on client "timeout 20 python3 /root/client.py new 42 42"; ok $? "an unknown one gets none"
+echo "== handing the questions to another server"
+on fw2 "systemctl stop lab-argos argos-keepalived argos-dnsmasq; ip addr del 192.168.50.1/24 dev lan0 2>/dev/null
+    systemd-run -q --unit=other dnsmasq -k -p0 -C /dev/null --interface=sync0 --bind-interfaces --dhcp-range=192.168.50.200,192.168.50.210,255.255.255.0,1h --dhcp-leasefile=/run/other.leases"
+on fw1 "cd /opt/argos && python3 lab_node.py relay 172.31.0.2"; sleep 4
+on client "python3 /root/client.py new 51 52 && grep -q 192.168.50.20 /root/book.json"; ok $? "the answer of the other server arrives through ARGOS"
+
 if [ $FAILED = 1 ]; then for n in fw1 fw2; do echo "--- $n"; on $n "journalctl -u lab-argos -u argos-dnsmasq -n 25 -o cat --no-pager; ls -l /var/lib/argos /var/lib/argos/shared"; done; fi
 exit $FAILED

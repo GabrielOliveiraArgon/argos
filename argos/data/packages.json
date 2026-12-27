@@ -16,5 +16,7 @@
  {"id": "frr", "name": "OSPF e BGP", "description": "Troca rotas com outros roteadores.", "debs": ["frr"], "units": ["frr.service"], "memory_mb": 60},
  {"id": "radius", "name": "RADIUS", "description": "Usuário e senha por pessoa no Wi-Fi e em switches.", "debs": ["freeradius"], "units": ["freeradius.service"], "memory_mb": 80},
  {"id": "nrpe", "name": "Nagios (NRPE)", "description": "Verificações fixas do firewall para o servidor Nagios.", "debs": ["nagios-nrpe-server", "monitoring-plugins-basic"], "units": ["nagios-nrpe-server.service"], "memory_mb": 5},
- {"id": "node_exporter", "name": "Prometheus", "description": "Métricas do servidor para o Prometheus.", "debs": ["prometheus-node-exporter"], "units": ["prometheus-node-exporter.service"], "memory_mb": 20}
+ {"id": "node_exporter", "name": "Prometheus", "description": "Métricas do servidor para o Prometheus.", "debs": ["prometheus-node-exporter"], "units": ["prometheus-node-exporter.service"], "memory_mb": 20},
+ {"id": "zabbix", "name": "Zabbix", "description": "Agente para o servidor Zabbix consultar o firewall.", "debs": ["zabbix-agent"], "units": ["zabbix-agent.service"], "memory_mb": 10},
+ {"id": "netflow", "name": "NetFlow", "description": "Envia o resumo das conexões de uma rede para um coletor NetFlow.", "debs": ["softflowd"], "units": ["softflowd.service"], "memory_mb": 10}
 ]

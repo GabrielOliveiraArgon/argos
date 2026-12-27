@@ -21,7 +21,7 @@ from .unbound_filter import expression
 NodeId = Literal["a", "b"]
 # Optional parts, installed from the panel (argos/data/packages.json). Everything else is always there.
 PackageId = Literal["wireguard", "openvpn", "ipsec", "ids", "qos", "portal", "haproxy", "mdns", "snmp", "acme",
-                    "lldp", "ups", "upnp", "igmp", "frr", "radius", "nrpe", "node_exporter"]
+                    "lldp", "ups", "upnp", "igmp", "frr", "radius", "nrpe", "node_exporter", "zabbix", "netflow"]
 VPN_ID = r"^[a-z0-9]{1,10}\Z"                     # becomes a device name
 KEY32 = r"^[A-Za-z0-9+/]{43}=\Z"                  # WireGuard keys
 PEM = r"^(-----BEGIN [A-Z0-9 ]+-----\n[A-Za-z0-9+/=\n]+-----END [A-Z0-9 ]+-----\n?)+\Z"
@@ -501,6 +501,12 @@ class Dns(M):
     rebind_protection: bool = True                   # drop inside addresses from the answers of outside servers
     rebind_exceptions: List[str] = Field([], max_items=1000)  # domains that may give them, besides the ones Dns.may_be_inside() adds
     list_update_hours: int = Field(24, ge=1, le=720)
+    rate_limit: int = Field(100, ge=0, le=100000)    # questions per second from one address; above that they are dropped. 0: no limit
+    rate_limit_exempt: List[str] = Field([], max_items=200)   # servers that ask for many people
+
+    @validator("rate_limit_exempt", each_item=True)
+    def _re(cls, v):
+        return norm_net(v)
 
     def may_be_inside(self) -> List[str]:
         """Domains whose answers may be inside addresses: the exceptions, and names the office itself trusted."""
@@ -567,6 +573,7 @@ class DhcpScope(Item):
     lease_minutes: int = Field(720, ge=2, le=43200)
     reservations: List[DhcpReservation] = []
     options: List[DhcpOption] = Field([], max_items=50)  # IP phones and such
+    known_only: bool = False                         # serve only reservations and registered devices, on the whole interface
     boot_server: Optional[str] = None                # network boot: the TFTP server
     boot_file: str = Field("", max_length=128, regex=r"^[A-Za-z0-9._/-]*\Z")
     boot_file_uefi: str = Field("", max_length=128, regex=r"^[A-Za-z0-9._/-]*\Z")   # empty: the same file
@@ -589,6 +596,16 @@ class DhcpScope(Item):
         return ip4(v)
 
     _dom = validator("domain", allow_reuse=True)(norm_domain)
+
+
+class DhcpRelay(Item):
+    """Hand the questions of a network to a DHCP server somewhere else."""
+    interface: str = Field(..., regex=ID)
+    servers: List[str] = Field(..., min_items=1, max_items=8)
+
+    @validator("servers", each_item=True)
+    def _s(cls, v):
+        return ip4(v)
 
 
 # ---------- VPN ----------
@@ -972,12 +989,17 @@ class Services(M):
     snmp_clients: List[str] = []
     nrpe_clients: List[str] = []                     # package nrpe: Nagios servers. Fixed checks, no remote arguments
     exporter_clients: List[str] = []                 # package node_exporter: Prometheus servers
+    zabbix_clients: List[str] = []                   # package zabbix: Zabbix servers and proxies. They ask, the agent never calls them
+    netflow_collector: Optional[str] = None          # package netflow: "10.0.0.9:2055"
+    netflow_interface: Optional[str] = Field(None, regex=ID)
     lldp_interfaces: List[str] = []                  # package lldp
     ups_host: Optional[str] = None                   # package ups: None = USB, else a remote NUT server
     ups_driver: Literal["usbhid-ups", "nutdrv_qx"] = "usbhid-ups"   # nutdrv_qx: Megatec/Q1, common in Brazil
     ups_shutdown_pct: int = Field(20, ge=5, le=90)
     acme_domain: Optional[str] = None                # package acme: certificate for the panel
     acme_email: str = Field("", max_length=200, regex=r"^([^\s@<>,;]+@[^\s@<>,;]+)?\Z")
+    panel_certificate: Optional[str] = Field(None, max_length=60000)      # the office's own, with its chain; wins over acme_domain
+    panel_key: Optional[str] = Field(None, max_length=20000, secret=True)
     load_balancers: List[LoadBalancer] = []          # package haproxy
     auto_backup: bool = True                         # one encrypted copy a day in /var/lib/argos/backups, once there is a passphrase
     auto_backup_passphrase: Optional[str] = Field(None, min_length=1, max_length=128, secret=True)   # opens the copy on any machine
@@ -987,9 +1009,18 @@ class Services(M):
     def _n(cls, v):
         return norm_host(v)
 
-    @validator("snmp_clients", "nrpe_clients", "exporter_clients", each_item=True)
+    @validator("snmp_clients", "nrpe_clients", "exporter_clients", "zabbix_clients", each_item=True)
     def _c(cls, v):
         return norm_net(v)
+
+    @validator("netflow_collector")
+    def _nf(cls, v):
+        if not v:
+            return None
+        host, _, port = v.rpartition(":")
+        if not port.isdigit():
+            raise ValueError(f"invalid port: {port[:20]!r}")
+        return f"{ip4(host)}:{norm_port(port)}"
 
     @validator("auto_backup_passphrase")
     def _phrase(cls, v):
@@ -1002,6 +1033,32 @@ class Services(M):
     @validator("acme_domain")
     def _d(cls, v):
         return norm_domain(v) if v else None
+
+    @validator("panel_certificate", "panel_key")
+    def _pem(cls, v):
+        """The PEM blocks only: exported files also carry comments between them."""
+        if not (v or "").strip():
+            return None
+        blocks = re.findall(r"-----BEGIN ([A-Z0-9 ]+)-----\n([A-Za-z0-9+/=\n]+)-----END \1-----", v.replace("\r", ""))
+        if not blocks:
+            raise ValueError("not a PEM file")
+        return "".join(f"-----BEGIN {name}-----\n{body}-----END {name}-----\n" for name, body in blocks)
+
+    @root_validator(skip_on_failure=True)
+    def _pair(cls, v):
+        crt, key = v["panel_certificate"], v["panel_key"]
+        if bool(crt) != bool(key):
+            raise ValueError("the panel's certificate needs its key")
+        if crt:
+            from cryptography import x509
+            from cryptography.hazmat.primitives.serialization import load_pem_private_key
+            try:
+                same = x509.load_pem_x509_certificates(crt.encode())[0].public_key() == load_pem_private_key(key.encode(), None).public_key()
+            except (ValueError, TypeError):          # TypeError: the key has a password
+                raise ValueError("unreadable panel certificate")
+            if not same:
+                raise ValueError("the panel's certificate and key do not match")
+        return v
 
 
 # ---------- routing extras, one package each ----------
@@ -1103,9 +1160,17 @@ class Ha(M):
 class User(M):
     username: str = Field(..., regex=r"^[a-z][a-z0-9._-]{0,31}\Z")
     password_hash: str = Field(..., max_length=300, regex=r"^[A-Za-z0-9$./+=,:_-]+\Z", secret=True)  # argos.auth format
-    role: Literal["admin", "viewer"] = "viewer"
+    role: Literal["admin", "editor", "viewer"] = "viewer"
+    areas: List[Literal["dns", "dhcp", "firewall", "devices", "vpn", "qos", "portal"]] = []     # what an editor may change, see api.AREAS
     site_reports: bool = False                       # may open the reports of sites per person; being admin is not enough
     totp_secret: Optional[str] = Field(None, regex=r"^[A-Z2-7]{16,64}\Z", secret=True)
+
+    @root_validator(skip_on_failure=True)
+    def _ar(cls, v):
+        v["areas"] = sorted(set(v["areas"])) if v["role"] == "editor" else []
+        if v["role"] == "editor" and not v["areas"]:
+            raise ValueError("an editor needs an area")
+        return v
 
 
 class Update(M):
@@ -1156,6 +1221,8 @@ class System(M):
         if not v:
             return None
         host, _, port = v.rpartition(":")
+        if not port.isdigit():
+            raise ValueError(f"invalid port: {port[:20]!r}")
         return f"{ip4(host)}:{norm_port(port)}"
 
 
@@ -1189,7 +1256,7 @@ def _no_clashes(v) -> None:
     if svc.acme_domain:
         own.append(80)
     own += [p.port for p in locked_policies(v["dns"])]
-    own += [port for id_, port in (("nrpe", 5666), ("node_exporter", 9100)) if id_ in v["packages"]]
+    own += [port for id_, port in (("nrpe", 5666), ("node_exporter", 9100), ("zabbix", 10050)) if id_ in v["packages"]]
     if len(set(own)) != len(own):
         raise ValueError("the panel or SSH port is already used by another ARGOS service")
     taken = {("tcp", p): "ARGOS" for p in own}
@@ -1232,6 +1299,7 @@ class Config(M):
     firewall: Firewall = Firewall()
     dns: Dns = Dns()
     dhcp: List[DhcpScope] = []
+    dhcp_relays: List[DhcpRelay] = []
     ha: Ha = Ha()
     system: System = System()
     packages: List[PackageId] = []                   # a section without its package is kept but does nothing
@@ -1273,7 +1341,11 @@ class Config(M):
         addr = ids([a for a in fw.aliases if a.kind != "port"], "alias")
         port = ids([a for a in fw.aliases if a.kind == "port"], "alias")
         ids(fw.aliases, "alias"); ids(fw.rules, "rule"); ids(fw.port_forwards, "port forward")
-        ids(fw.outbound, "outbound NAT"); ids(dns.records, "DNS record"); ids(v["dhcp"], "DHCP scope")
+        ids(fw.outbound, "outbound NAT"); ids(dns.records, "DNS record"); ids(v["dhcp"], "DHCP scope"); ids(v["dhcp_relays"], "DHCP relay")
+        relayed = [r.interface for r in v["dhcp_relays"] if r.enabled]
+        need(relayed, {i.id for i in v["interfaces"] if i.role in ("lan", "opt")}, "dhcp_relays")
+        if len(relayed) != len(set(relayed)) or set(relayed) & {s.interface for s in v["dhcp"] if s.enabled}:
+            raise ValueError("one network has two sources of DHCP")
         ids(ha.virtual_ips, "virtual IP")
         lists, pols = ids(dns.blocklists, "blocklist"), ids(dns.policies, "DNS policy")
         devices = [d for i in v["interfaces"] for d in (i.device, *i.members)]
@@ -1316,6 +1388,7 @@ class Config(M):
         need(v["ids"].interfaces, real, "ids.interfaces")
         need(v["portal"].interfaces, {i.id for i in v["interfaces"] if i.role in ("lan", "opt")}, "portal.interfaces")
         need(svc.mdns_interfaces, ifs, "services.mdns_interfaces")
+        need([svc.netflow_interface] if svc.netflow_interface else [], ifs, "services.netflow_interface")
         rt = v["routing"]
         ids(rt.frr.bgp_neighbors, "BGP neighbor"); ids(rt.radius.clients, "RADIUS client"); ids(rt.radius.users, "RADIUS user")
         need(svc.lldp_interfaces + rt.upnp.interfaces + rt.frr.ospf_interfaces + rt.igmp.downstream
@@ -1441,7 +1514,8 @@ class Config(M):
             add(svc.mdns_interfaces, "udp", 5353)
         if self.has("snmp") and svc.snmp_community and svc.snmp_clients:
             add(inside, "udp", 161, svc.snmp_clients)
-        for id_, port, clients in (("nrpe", 5666, svc.nrpe_clients), ("node_exporter", 9100, svc.exporter_clients)):
+        for id_, port, clients in (("nrpe", 5666, svc.nrpe_clients), ("node_exporter", 9100, svc.exporter_clients),
+                                   ("zabbix", 10050, svc.zabbix_clients)):
             if self.has(id_) and clients:            # often through a VPN: any interface, only these sources
                 add(None, "tcp", port, clients)
         if self.has("frr"):

@@ -564,6 +564,8 @@ class DnsModule:
             h.update(line.encode())
         patterns = compile_patterns(cfg, view)
         h.update(patterns.encode())
+        if (cfg.dns.serve_dot or cfg.dns.serve_doh) and (ETC / "tls.crt").exists():
+            h.update((ETC / "tls.crt").read_bytes())             # a renewed certificate
         want = h.hexdigest()[:32]
         lines += [f'local-zone: "{MARKER}." static\n', f'local-data: "{MARKER}. 0 IN TXT {want}"\n']
         scripted = "python-script:" in text

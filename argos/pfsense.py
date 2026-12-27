@@ -47,16 +47,17 @@ LEFT_OUT = {
     "notifications": "Avisos por e-mail ou Telegram: configure de novo em Serviços.", "wol": "Lista de computadores para ligar pela rede.",
     "bridges": "Bridges: monte de novo em Rede e DHCP.", "qinqs": "VLAN dentro de VLAN (QinQ): não existe no ARGOS.",
     "gifs": "Túneis GIF: não existem no ARGOS.", "gres": "Túneis GRE: não existem no ARGOS.",
-    "dhcrelay": "Repasse de DHCP: não existe no ARGOS.", "igmpproxy": "Proxy IGMP: configure de novo em Serviços.",
+    "igmpproxy": "Proxy IGMP: configure de novo em Serviços.",
 }
-KNOWN = {"version", "lastchange", "revision", "system", "interfaces", "staticroutes", "dhcpd", "dhcpdv6", "snmpd", "diag", "syslog", "nat",
+KNOWN = {"version", "lastchange", "revision", "system", "interfaces", "staticroutes", "dhcpd", "dhcrelay", "dhcpdv6", "snmpd", "diag", "syslog", "nat",
          "filter", "aliases", "proxyarp", "cron", "rrd", "widgets", "openvpn", "unbound", "dnsmasq", "vlans", "laggs", "ppps", "gateways",
          "ntpd", "ca", "cert", "crl", "virtualip", "hasync", "dhcpbackend", "installedpackages", "dyndnses", "sshdata", "schedules",
          "ifgroups", "theme", *LEFT_OUT}
 PACKAGES = {"squid": "", "squidguard": "", "nrpe": "", "openvpn client export utility": "",
             "pfblockerng": "escolha as listas de bloqueio em Sites e DNS e os países em Grupos de IPs e portas",
             "suricata": "configure de novo em Detecção de invasões", "snort": "configure de novo em Detecção de invasões", "haproxy": "configure de novo em Serviços",
-            "wireguard": "crie de novo os túneis em VPN", "acme": "configure de novo em Serviços"}
+            "wireguard": "crie de novo os túneis em VPN", "acme": "configure de novo em Serviços",
+            "softflowd": "instale o pacote NetFlow e informe o coletor em Serviços"}
 BUILT_IN = {"lightsquid": "os acessos por computador já ficam em Registros e Aparelhos", "ntopng": "o tráfego por computador já fica em Métricas e Aparelhos",
             "traffic totals": "o consumo de cada link já fica em Métricas", "backup": "o ARGOS já faz uma cópia por dia, depois que você define a senha dela em Serviços",
             "service watchdog": "o ARGOS já religa sozinho um serviço que parar", "system patches": "eram correções do próprio pfSense",
@@ -193,13 +194,13 @@ class Import:
         self.ports: Dict[str, List[str]] = {}
         self.done: Dict[str, List[str]] = {}         # section -> what came as it was
         self.used: Dict[str, set] = {}
-        self.doc: Dict[str, Any] = {"schema_version": 1, "interfaces": [], "gateways": [], "static_routes": [], "dhcp": [], "packages": [],
+        self.doc: Dict[str, Any] = {"schema_version": 1, "interfaces": [], "gateways": [], "static_routes": [], "dhcp": [], "dhcp_relays": [], "packages": [],
                                     "firewall": {k: [] for k in ("aliases", "rules", "port_forwards", "outbound", "one_to_one")},
                                     "dns": {}, "ha": {}, "vpn": {}, "services": {}, "system": {}}
         self.fw = self.doc["firewall"]
         self.names = {e.tag: clean(text(e, "descr"), 60) or e.tag.upper() for e in self.all("interfaces/*")}
         for step in (self.interfaces, self.virtual_ips, self.gateways, self.vpn, self.routes, self.aliases, self.schedules, self.rules,
-                     self.forwards, self.outbound, self.one_to_one, self.filter, self.dhcp, self.dns, self.ddns, self.nrpe, self.system,
+                     self.forwards, self.outbound, self.one_to_one, self.filter, self.dhcp, self.relay, self.dns, self.ddns, self.nrpe, self.system,
                      self.rest):
             step()
         self.notes[:0] = [{"status": IMPORTED, "section": s, "text": f"{len(x)}: {', '.join(x[:30])}" + (" e outros." if len(x) > 30 else ".")}
@@ -1131,7 +1132,7 @@ class Import:
             seconds = text(e, "defaultleasetime")
             if seconds.isdigit() and int(seconds[:9]) >= 120:
                 f["lease_minutes"] = int(seconds[:9]) // 60
-            f.update(options=self.dhcp_options(e, name), **self.boot(e, name))
+            f.update(options=self.dhcp_options(e, name), known_only=has(e, "denyunknown") and text(e, "denyunknown") != "disabled", **self.boot(e, name))
             reservations: List[dict] = []
             for s in e.findall("staticmap"):
                 label = f"reserva {clean(text(s, 'hostname') or text(s, 'mac'), 60)}"
@@ -1154,11 +1155,19 @@ class Import:
                      range_end=text(e, "range/to"), netmask=str(net.netmask), reservations=reservations, **f)
             if router:
                 self.done.setdefault("DHCP", []).append(f"gateway dos computadores de {name} ({clean(router, 45)})")
-            odd = ["faixas adicionais"] * has(e, "pool") + ["denyunknown"] * has(e, "denyunknown")
+            odd = ["faixas adicionais"] * has(e, "pool")
             odd += [k for k in ("mac_allow", "mac_deny", "tftp", "ldap", "winsserver", "ntpserver", "ddnsdomain")
                     if filled(e.find(k))]
             if odd:
                 self.note(SKIPPED, "DHCP", f"{name}: opções sem equivalente ({', '.join(odd)}).")
+
+    def relay(self) -> None:
+        e = self.root.find("dhcrelay")
+        if e is None or not has(e, "enable"):
+            return
+        for tag in words(text(e, "interface")):
+            if tag in self.names:
+                self.add(self.doc["dhcp_relays"], "DHCP", f"repasse de {self.names[tag]}", m.DhcpRelay, id=tag, interface=tag, servers=words(text(e, "server")))
 
     def dhcp_options(self, e: ET.Element, name: str) -> List[dict]:
         made: List[dict] = []
@@ -1387,9 +1396,11 @@ class Import:
             name = clean(text(e, "name"), 60)
             key = re.sub(r"(-devel|\d)$", "", name.lower())
             hint = PACKAGES.get(key, "sem equivalente importado")
-            if key == "node_exporter":
-                self.doc["packages"].append(key)
-                self.note(ADAPTED, "Pacotes", f"{name}: o pacote é instalado sozinho depois de aplicar. O pfSense não guarda quem consulta: informe os servidores Prometheus em Serviços.")
+            if key == "node_exporter" or key.startswith("zabbix-agent"):
+                ours, server = ("zabbix", "o servidor Zabbix") if key.startswith("zabbix") else (key, "os servidores Prometheus")
+                if ours not in self.doc["packages"]:
+                    self.doc["packages"].append(ours)
+                self.note(ADAPTED, "Pacotes", f"{name}: o pacote é instalado sozinho depois de aplicar. Informe {server} em Serviços: só ele poderá consultar.")
             elif key == "pfblockerng" and not any(filled(e) for e in self.root.find("installedpackages") if e.tag.startswith("pfblockerng")):
                 self.note(COVERED, "Pacotes", f"{name}: estava instalado sem nenhuma lista. As do ARGOS ficam em Sites e DNS.")
             elif key in BUILT_IN:

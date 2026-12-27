@@ -517,3 +517,40 @@ def test_stream(ready, name):
     text = asyncio.run(go())
     assert '"name": "exemplo.com"' in text and ("192.168.0.50" in text) == (name == "admin")
     assert "event: status\ndata: {" in text and 'event: fw\ndata: {"rule": "r1"}' in text
+
+
+def test_editor_changes_only_their_areas(ready):
+    """An editor of sites: every write besides the configuration is refused, and so is any other part of it."""
+    s = ready
+    doc = json.loads(s.engine.current()[1].json())
+    with pytest.raises(ValueError):
+        Config.parse_obj({**doc, "system": {**doc["system"], "users": [{**doc["system"]["users"][0], "role": "editor"}]}})
+    base = doc["system"]["users"][0]
+    doc["system"]["users"] += [{**base, "username": "ana", "role": "editor", "areas": ["dns", "devices"]}]
+    s.engine.apply(Config.parse_obj(doc), "admin", "", confirm=False)
+    ana = s.client("ana")
+    ana.headers.update(X)
+    for method, path in routes(s.app):
+        if method != "GET" and path.startswith("/api/") and (method, path) not in api.PUBLIC and path not in api.EDITOR_POST | {"/api/logout"}:
+            assert ana.request(method, path, json={}).status_code == 403, path
+    assert ana.get("/api/ha/token").status_code == 403
+
+    def send(change, who=ana, path="apply"):
+        got = who.get("/api/config").json()
+        change(got["config"])
+        return who.post(f"/api/config/{path}", json={"config": got["config"], "base_revision": got["revision"]} if path == "apply" else {"config": got["config"]})
+    def me(c): return next(u for u in c["system"]["users"] if u["username"] == "ana")
+    for bad in (lambda c: c["system"].update(site_name="x"), lambda c: me(c).update(role="admin"), lambda c: me(c)["areas"].append("firewall"),
+                lambda c: me(c).update(password="outra senha 123"), lambda c: me(c).update(site_reports=True), lambda c: c["system"]["users"].pop(0),
+                lambda c: c["firewall"].update(ping_wan=True), lambda c: c.update(packages=["nrpe"]), lambda c: c["devices"].update(sites_days=90),
+                lambda c: (c["dns"].update(dnssec=False), c["ha"].update(preempt=False))):
+        assert send(bad).status_code == 403 and send(bad, path="validate").status_code == 403
+    assert send(lambda c: c["dns"].update(danger_domains=["golpe.com"]), path="validate").json()["ok"]
+    r = send(lambda c: c["dns"].update(danger_domains=["golpe.com"]))
+    assert r.status_code == 200, r.text
+    assert ana.post("/api/config/confirm").status_code == 200 and s.engine.current()[1].dns.danger_domains == ["golpe.com"]
+    assert send(lambda c: c["system"].update(site_name="y"), s.admin).status_code == 200      # the administrator's test
+    assert ana.post("/api/config/confirm").status_code == 403 and ana.post("/api/config/rollback").status_code == 403
+    assert s.admin.post("/api/config/rollback").status_code == 200
+    got = ana.get("/api/config").json()
+    assert ana.post("/api/config/apply", json={"config": got["config"], "base_revision": got["revision"] - 1}).status_code == 409

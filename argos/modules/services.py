@@ -14,16 +14,20 @@ import re
 import socket
 import ssl
 import subprocess
+import tempfile
 import threading
 import time
-from datetime import datetime
+from datetime import datetime, timezone
 from pathlib import Path
+
+from cryptography import x509
 
 from .. import __version__, ddns, notify
 from ..contracts import ETC, RENDERED, RUN, VAR, File
 
 log = logging.getLogger("argos.services")
 CHRONY, HAPROXY, AVAHI = RENDERED / "chrony.conf", RENDERED / "haproxy.cfg", RENDERED / "avahi.conf"
+ZABBIX, NETFLOW = RENDERED / "zabbix.conf", RENDERED / "netflow.env"
 SNMPD, NRPE, LLDPD = RENDERED / "snmpd.conf", RENDERED / "nrpe.cfg", RENDERED / "lldpd" / "argos.conf"
 NUT = RENDERED / "nut"
 STATS = "/run/argos-haproxy/stats.sock"
@@ -31,15 +35,17 @@ CHECKS = RUN / "checks.json"                     # read by checks.py
 SHARED = VAR / "shared" / "services.json"        # {"ddns": {id: {...}}, "report": "2026-01-31"}, copied to the peer by ha
 BACKUPS = VAR / "backups"
 ACME = VAR / "acme"
+OWN = VAR / "own-certificate"                         # there while tls.crt is the one sent in the panel
 PENDING = VAR / "pending.json"
 SYS = Path("/sys/class/net")
 UPS_DRIVER = "argos-ups-driver@{}.service"
 UNITS = ("argos-chrony.service", "argos-haproxy.service", "argos-avahi.service", "argos-snmpd.service", "argos-nrpe.service",
-         "argos-node-exporter.service", "argos-lldpd.service", "argos-upsd.service",
+         "argos-node-exporter.service", "argos-zabbix.service", "argos-softflowd.service", "argos-lldpd.service", "argos-upsd.service",
          UPS_DRIVER.format("usbhid-ups"), UPS_DRIVER.format("nutdrv_qx"))
 RUNNING = ("active", "activating", "reloading")  # systemd is on it
 PLUGINS = "/usr/lib/nagios/plugins"
 CHECK = "/usr/bin/python3 -I /opt/argos/current/argos/checks.py"
+FIXED = ("ram", "uptime", "version", "temperature", "ip_externo", "ha_role", "ha_sync", "dns", "update")
 NRPE_LINE = 2000                                 # NRPE reads lines of up to 2048
 
 DDNS_FIRST_RETRY_S, DDNS_RETRY_MAX_S = 60, 3600
@@ -158,12 +164,19 @@ def _snmpd(s):
     return "\n".join(out) + "\n"
 
 
+def _zabbix(cfg, node):
+    """Passive only: the server asks. The items argos.* are the fixed checks of NRPE."""
+    return "\n".join(["LogType=console", "PidFile=/run/argos-zabbix/agentd.pid", "ListenPort=10050", "StartAgents=3", "Timeout=20",
+                      f"Hostname={cfg.ha.nodes[node].name}", f"Server={','.join(cfg.services.zabbix_clients)}", "DenyKey=system.run[*]",
+                      *(f"UserParameter=argos.{name},{CHECK} {name}" for name in FIXED)]) + "\n"
+
+
 def _nrpe(cfg):
     checks = {"load": f"{PLUGINS}/check_load -r -w 2,1.5,1 -c 4,3,2",
               "root": f"{PLUGINS}/check_disk -w 20% -c 10% -p /", "var": f"{PLUGINS}/check_disk -w 20% -c 10% -p /var",
               "swap": f"{PLUGINS}/check_swap -n ok -w 20% -c 10%", "zombie_procs": f"{PLUGINS}/check_procs -w 5 -c 10 -s Z",
               "total_procs": f"{PLUGINS}/check_procs -w 400 -c 600", "users": f"{PLUGINS}/check_users -w 5 -c 10"}
-    for name in "ram", "uptime", "version", "temperature", "ip_externo", "ha_role", "ha_sync", "dns", "update":
+    for name in FIXED:
         checks[name] = f"{CHECK} {name}"
     for i in cfg.all_interfaces():
         if i.enabled:
@@ -198,6 +211,10 @@ def plan(cfg):
         out["argos-nrpe.service"] = [NRPE]
     if on(cfg, "node_exporter") and s.exporter_clients:
         out["argos-node-exporter.service"] = []
+    if on(cfg, "zabbix") and s.zabbix_clients:
+        out["argos-zabbix.service"] = [ZABBIX]
+    if on(cfg, "netflow") and s.netflow_collector and usable(cfg, [s.netflow_interface]):
+        out["argos-softflowd.service"] = [NETFLOW]
     if lldp_devices(cfg):
         out["argos-lldpd.service"] = [LLDPD]
     if on(cfg, "ups") and not s.ups_host:
@@ -239,6 +256,10 @@ class Services:
             out.append(File(str(SNMPD), _snmpd(s), 0o600))
         if "argos-nrpe.service" in want:
             out.append(File(str(NRPE), _nrpe(cfg), 0o640, "root:nagios"))
+        if "argos-zabbix.service" in want:
+            out.append(File(str(ZABBIX), _zabbix(cfg, node), 0o644))
+        if "argos-softflowd.service" in want:
+            out.append(File(str(NETFLOW), f"DEVICE={usable(cfg, [s.netflow_interface])[0].l3_device}\nCOLLECTOR={s.netflow_collector}\n", 0o644))
         if "argos-lldpd.service" in want:        # listens only: it does not tell the network what this machine is
             out.append(File(str(LLDPD), f"configure system interface pattern {','.join(lldp_devices(cfg))}\n"
                                         "configure lldp status rx-only\n", 0o644))
@@ -522,6 +543,14 @@ class Services:
     def _certificate(self):
         cfg, now = self.ctx.get_config(), time.monotonic()
         s = cfg.services
+        if s.panel_certificate:
+            self.acme_for = self.acme_error = None
+            return self._use_certificate(s.panel_certificate.encode(), s.panel_key.encode(), "o certificado enviado", own=True)
+        if OWN.exists() and not PENDING.exists():    # taken out of the panel: back to one made here, or by Let's Encrypt
+            for f in ETC / "tls.crt", ETC / "tls.key", OWN:
+                f.unlink(missing_ok=True)
+            systemctl("restart", "--no-block", "argos.service")
+            return
         if not (on(cfg, "acme") and s.acme_domain):
             self.acme_for = self.acme_error = None
             return
@@ -547,16 +576,22 @@ class Services:
 
     def _install_certificate(self, domain):
         live = ACME / "live" / "argos"
-        crt, key = (live / "fullchain.pem").read_bytes(), (live / "privkey.pem").read_bytes()
+        self._use_certificate((live / "fullchain.pem").read_bytes(), (live / "privkey.pem").read_bytes(), f"o certificado de {domain}")
+
+    def _use_certificate(self, crt, key, what, own=False):
         if crt == (ETC / "tls.crt").read_bytes() and key == (ETC / "tls.key").read_bytes():
             return
         if PENDING.exists():                     # restarting now would get in the way of who is confirming a change
             self.acme_at = time.monotonic() + 120
             return
-        ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER).load_cert_chain(live / "fullchain.pem", live / "privkey.pem")
+        with tempfile.TemporaryDirectory() as d:     # the panel would not start with a pair that OpenSSL refuses
+            for name, data in ("crt", crt), ("key", key):
+                put(Path(d) / name, data, 0o600)
+            ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER).load_cert_chain(Path(d) / "crt", Path(d) / "key")
+        OWN.touch() if own else OWN.unlink(missing_ok=True)
         put(ETC / "tls.key", key, 0o600)
         put(ETC / "tls.crt", crt, 0o600)
-        self.ctx.store.event("info", "certificado", f"O painel passa a usar o certificado de {domain}")
+        self.ctx.store.event("info", "certificado", f"O painel passa a usar {what}")
         systemctl("restart", "--no-block", "argos.service")      # the web server reads it only when it starts
 
     # ---------- once a day ----------
@@ -654,6 +689,10 @@ class Services:
             warn.append("A bateria do nobreak precisa ser trocada")
         if self.acme_error:
             warn.append(self.acme_error)
+        if s.panel_certificate:
+            days = (x509.load_pem_x509_certificates(s.panel_certificate.encode())[0].not_valid_after_utc - datetime.now(timezone.utc)).days
+            if days < 30:
+                warn.append("O certificado do painel venceu" if days < 0 else f"O certificado do painel vence em {days} dia(s): envie o novo em Serviços")
         if s.auto_backup and not s.auto_backup_passphrase:
             warn.append("A cópia diária da configuração está parada: defina a senha dela em Serviços")
         if self.backup_error:

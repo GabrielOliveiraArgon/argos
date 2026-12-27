@@ -1,0 +1,25 @@
+[Unit]
+Description=ARGOS: agente do Zabbix
+After=network.target argos-firewall.service
+ConditionPathExists=/etc/argos/rendered/zabbix.conf
+StartLimitIntervalSec=0
+
+[Service]
+User=zabbix
+Group=zabbix
+RuntimeDirectory=argos-zabbix
+ExecStart=/usr/sbin/zabbix_agentd -f -c /etc/argos/rendered/zabbix.conf
+Restart=always
+RestartSec=5
+CapabilityBoundingSet=
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelModules=yes
+ProtectKernelTunables=yes
+ProtectControlGroups=yes
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+RestrictSUIDSGID=yes
+LockPersonality=yes

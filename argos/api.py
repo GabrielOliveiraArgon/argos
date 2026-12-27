@@ -31,6 +31,11 @@ log = logging.getLogger("argos.api")
 COOKIE = "argos_session"
 PUBLIC = {("GET", "/api/session"), ("POST", "/api/login"), ("POST", "/api/setup"), ("POST", "/api/setup/preview")}
 SETUP_DEVICES = "/api/system/devices"                # also open to the first-access page, with the installer's code
+# What an editor may send, and the sections of the document that each area opens.
+EDITOR_POST = {"/api/config/" + x for x in ("validate", "apply", "confirm", "rollback")}
+AREAS = {"dns": ("dns",), "dhcp": ("dhcp", "dhcp_relays"), "firewall": ("firewall",), "devices": ("devices",), "vpn": ("vpn",), "qos": ("qos",),
+         "portal": ("portal",)}
+PRIVACY = ("site_reports", "unrecorded_policies", "sites_days")        # inside "devices", for administrators only
 ADMIN_GET = {"/api/ha/token"}                        # reads that give power away
 MAX_BODY, MAX_PUBLIC_BODY = 16 << 20, 64 << 10
 STATUS_S = 2
@@ -103,7 +108,7 @@ class Guard:
                 except Denied as e:
                     return failure(e.status, e.message, e.code)
             return failure(401, "entre para continuar")
-        if (write and path != "/api/logout" or path in ADMIN_GET) and user[1] != "admin":
+        if (write and path != "/api/logout" or path in ADMIN_GET) and user[1] != "admin" and not (user[1] == "editor" and path in EDITOR_POST):
             return failure(403, "apenas administradores podem fazer isso")
         return None
 
@@ -255,6 +260,20 @@ def tool_dns(x: ToolIn):
     return _run("dig", "+time=3", "+tries=1", "@127.0.0.1", "-t", x.type, "-q", _host(x.target))
 
 
+def tool_speed(x: ToolIn):
+    """TCP for 5 seconds each way, against a computer where somebody left `iperf3 -s` running."""
+    host, lines = _host(x.target), []
+    for label, way in ("Do ARGOS para lá", ()), ("De lá para o ARGOS", ("-R",)):
+        r = _run("iperf3", "-c", host, "-t", "5", "-J", "--connect-timeout", "3000", *way)
+        try:
+            bps = json.loads(r["output"])["end"]["sum_received"]["bits_per_second"]
+        except (ValueError, KeyError, TypeError):
+            said = re.search(r'"error":\s*"([^"]+)"', r["output"])
+            return {"ok": False, "output": f"Não foi possível medir. O outro computador precisa estar com o iperf3 -s aberto. {said.group(1) if said else r['output'][:200]}"}
+        lines.append(f"{label}: {bps / 1e6:.0f} Mbit/s")
+    return {"ok": True, "output": "\n".join(lines)}
+
+
 def tool_connections(x: ToolIn):
     ip = ipaddress.ip_address(x.target.strip())
     family = "ipv6" if ip.version == 6 else "ipv4"
@@ -318,7 +337,7 @@ def wake(device: str, mac: str) -> None:
         s.sendto(packet, ("255.255.255.255", 9))
 
 
-TOOLS = {"ping": tool_ping, "traceroute": tool_traceroute, "dns": tool_dns, "connections": tool_connections}
+TOOLS = {"ping": tool_ping, "traceroute": tool_traceroute, "dns": tool_dns, "speed": tool_speed, "connections": tool_connections}
 
 
 def devices() -> List[Dict[str, Any]]:
@@ -416,6 +435,26 @@ def create_app(engine: Engine, ctx: Context, *, metrics, wizard, setup_cli, sync
         if errors:
             raise ApplyError(errors)
         return cfg
+
+    def within_areas(request: Request, cfg: Config, base: Optional[int]) -> Optional[int]:
+        """Refuses an editor's change outside their areas. Returns the revision it was compared with, for the engine to insist on."""
+        name, role = request.scope["argos_user"]
+        if role == "admin":
+            return base
+        rev, cur, _ = engine.current()
+        if base is not None and base != rev:
+            return base                              # stale: the engine says so
+        mine = {s for u in cur.system.users if u.username == name for a in u.areas for s in AREAS[a]}
+        old, new = as_dict(cur), as_dict(cfg)
+        if any(new[k] != old[k] and k not in mine for k in new) or any(new["devices"][k] != old["devices"][k] for k in PRIVACY):
+            raise HTTPException(403, "seu usuário não pode alterar esta parte da configuração")
+        return rev
+
+    def own_test(request: Request) -> None:
+        """An editor decides only about the change they sent."""
+        name, role = request.scope["argos_user"]
+        if role != "admin" and (engine.pending() or {}).get("user") != name:
+            raise HTTPException(403, "só quem aplicou esta alteração, ou um administrador, pode decidir sobre ela")
 
     def keep_access(request: Request, cfg: Config) -> None:
         """Refuses what would cut off the computer in use, unless the request says ?allow_lockout=true."""
@@ -535,19 +574,23 @@ def create_app(engine: Engine, ctx: Context, *, metrics, wizard, setup_cli, sync
                 "writable": ok, "writable_reason": None if ok else reason}
 
     @app.post("/api/config/validate")
-    def validate(x: ConfigIn):
+    def validate(x: ConfigIn, request: Request):
         try:
-            errors = engine.validate(parse(x.config))
+            cfg = parse(x.config)
+            within_areas(request, cfg, None)
+            errors = engine.validate(cfg)
         except ApplyError as e:
             errors = e.errors
         return {"ok": not errors, "errors": errors}
 
     @app.post("/api/config/apply")
     def apply_config(x: ApplyIn, request: Request):
-        return apply(request, parse(x.config), x.comment, x.base_revision)
+        cfg = parse(x.config)
+        return apply(request, cfg, x.comment, within_areas(request, cfg, x.base_revision))
 
     @app.post("/api/config/confirm")
-    def confirm():
+    def confirm(request: Request):
+        own_test(request)
         n = engine.confirm()
         if n is None:
             raise HTTPException(409, "não há alteração aguardando confirmação, ela pode ter sido desfeita")
@@ -555,6 +598,7 @@ def create_app(engine: Engine, ctx: Context, *, metrics, wizard, setup_cli, sync
 
     @app.post("/api/config/rollback")
     def rollback(request: Request):                  # the one at the end of the 60 s never asks: it is the way back in
+        own_test(request)
         if engine.pending():
             keep_access(request, engine.current()[1])
         if not engine.rollback():
@@ -796,7 +840,7 @@ def create_app(engine: Engine, ctx: Context, *, metrics, wizard, setup_cli, sync
         return {"ok": True, "output": f"sinal enviado para {x.mac}"}
 
     @app.post("/api/tools/{name}")
-    def tool(name: Literal["ping", "traceroute", "dns", "connections"], x: ToolIn, request: Request):
+    def tool(name: Literal["ping", "traceroute", "dns", "speed", "connections"], x: ToolIn, request: Request):
         try:
             out = TOOLS[name](x)
         except ValueError:

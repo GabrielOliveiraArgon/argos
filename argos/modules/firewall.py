@@ -256,7 +256,7 @@ class _Ruleset:
 
     def input(self) -> List[str]:
         cfg, web = self.cfg, self.web_devices()
-        out = ['iifname "lo" accept', "ct state established,related accept",
+        out = ['iifname "lo" accept', *self.dns_limit(), "ct state established,related accept",
                "icmpv6 type { nd-router-advert, nd-neighbor-solicit, nd-neighbor-advert, nd-router-solicit, "
                "mld-listener-query, mld-listener-report, mld2-listener-report } accept",
                "ct state invalid drop"]
@@ -266,7 +266,7 @@ class _Ruleset:
         ping = self.near + self.by_role("sync") + (self.wan if self.fw.ping_wan else [])
         if ping:
             out += [f"iifname {_names(ping)} {p} type echo-request accept" for p in ("icmp", "icmpv6")]
-        scopes = sorted(set(self.devices(s.interface for s in cfg.dhcp if s.enabled)))
+        scopes = sorted(set(self.devices(s.interface for s in cfg.dhcp + cfg.dhcp_relays if s.enabled)))
         if scopes:
             out.append(f"iifname {_names(scopes)} udp sport 68 udp dport 67 accept")
         leased = [i.l3_device for i in cfg.by_role("wan") if i.mode == "dhcp"]
@@ -286,6 +286,23 @@ class _Ruleset:
         if cfg.ha.enabled:
             out += self.ha_input()
         return out + self.user_rules("input") + self.default_drop()
+
+    def dns_limit(self) -> List[str]:
+        """Before "established": a flood from one port is a single connection to the kernel."""
+        dns = self.cfg.dns
+        if not (dns.enabled and dns.rate_limit and self.near):
+            return []
+        self.counters.add("r_dns_limit")
+        ports = ["53"] + ["853"] * dns.serve_dot + [str(x.port) for x in self.locked.values()]
+        out = []
+        for version, (name, key) in FAMILIES.items():
+            self._declare(f"set asks{version} {{ type {name}_addr; size 65535; flags dynamic,timeout; timeout 1m; }}")
+            free = _nets(dns.rate_limit_exempt, version)
+            out.append(f"iifname {_names(self.near)} meta l4proto {{ tcp, udp }} th dport {_set(ports)} "
+                       + (f"{key} saddr != {_set(free)} " if free else "")
+                       + f"add @asks{version} {{ {key} saddr limit rate over {dns.rate_limit}/second burst {dns.rate_limit * 5} packets }} "
+                       "counter name r_dns_limit drop")
+        return out
 
     def ha_input(self) -> List[str]:
         cfg, peer = self.cfg, "b" if self.node == "a" else "a"

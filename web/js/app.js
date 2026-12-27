@@ -72,7 +72,7 @@ async function review() {
 function drawPending() {
   const p = S.pending, count = h("span.count"), msg = h("small", "Teste a rede. Sem confirmação, tudo volta ao que era.");
   mount(bar, h("section.changebar", { role: "alertdialog", "aria-label": "Confirmar alteração" }, h("div.row", count, h("p", `Revisão ${p.revision} em teste`, msg)),
-    S.session.role === "admin" && h("div.row", btn("Desfazer agora", (e) => busy(e.currentTarget, async () => { if (await rollback()) toast("Alteração desfeita."); })), btn("Está funcionando, manter", (e) => busy(e.currentTarget, async () => { await confirm(); toast(`Revisão ${p.revision} confirmada.`); }), { kind: "primary", k: "confirm" }))));
+    (S.session.role === "admin" || p.user === S.session.user) && h("div.row", btn("Desfazer agora", (e) => busy(e.currentTarget, async () => { if (await rollback()) toast("Alteração desfeita."); })), btn("Está funcionando, manter", (e) => busy(e.currentTarget, async () => { await confirm(); toast(`Revisão ${p.revision} confirmada.`); }), { kind: "primary", k: "confirm" }))));
   let asking = false;
   const tick = async () => {
     const left = Math.ceil(p.expires_at - now());

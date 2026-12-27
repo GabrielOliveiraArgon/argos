@@ -196,7 +196,7 @@ export function settings(title, sub, fields, get, put) {
   return panel(title, f.el, { sub });
 }
 function server(body, ctx) {
-  const keys = ["enabled", "upstream_mode", "upstreams", "dnssec", "force_dns", "block_encrypted_dns", "block_mode", "log_queries", "anonymize_clients", "list_update_hours", "extra_clients", "serve_dot", "serve_doh"];
+  const keys = ["enabled", "upstream_mode", "upstreams", "dnssec", "force_dns", "block_encrypted_dns", "block_mode", "log_queries", "anonymize_clients", "list_update_hours", "extra_clients", "serve_dot", "serve_doh", "rate_limit", "rate_limit_exempt"];
   ctx.draw(() => mount(body, settings("Servidor DNS", null, [
     { k: "enabled", label: "Responder às consultas da rede", type: "switch" },
     { k: "upstream_mode", label: "Como descobrir os endereços", type: "seg", opts: [["forward_tls", "Servidores com criptografia (padrão)"], ["forward", "Servidores comuns"], ["recursive", "Direto na raiz"]] },
@@ -207,6 +207,8 @@ function server(body, ctx) {
     { k: "dnssec", label: "Conferir assinaturas (DNSSEC)", type: "switch", help: "Recusa respostas falsificadas." }, { k: "log_queries", label: "Registrar as consultas", type: "switch", help: "Necessário para ver em Registros quem acessou o quê." },
     { k: "anonymize_clients", label: "Não guardar qual computador consultou", type: "switch", if: (v) => v.log_queries },
     { k: "block_mode", label: "Resposta para site bloqueado", type: "seg", opts: [["nxdomain", "Site não existe"], ["zero", "Endereço vazio"]], more: true }, { k: "list_update_hours", label: "Atualizar as listas a cada (horas)", type: "number", min: 1, max: 720, req: true, more: true },
+    { k: "rate_limit", label: "Consultas por segundo de cada aparelho", type: "number", min: 0, max: 100000, req: true, more: true, help: "Acima disso o ARGOS ignora o excesso, para um aparelho com vírus não deixar a rede toda lenta. Zero: sem limite." },
+    { k: "rate_limit_exempt", label: "Aparelhos sem limite", type: "list", rows: 2, check: V.net, more: true, if: (v) => v.rate_limit > 0, help: "Servidores que consultam por muitas pessoas, como o Active Directory." },
     { k: "extra_clients", label: "Outras redes que podem consultar", type: "list", rows: 2, check: V.net, more: true }, { k: "serve_dot", label: "Aceitar consultas por DNS sobre TLS", type: "switch", more: true }, { k: "serve_doh", label: "Aceitar consultas por DNS sobre HTTPS", type: "switch", more: true },
   ], () => S.draft.dns, (c, v) => { for (const k of keys) if (k in v) c.dns[k] = v[k]; }),
   settings("Proteção contra endereços internos", "Impede que um site de fora se passe por um equipamento da rede (DNS rebinding).", [

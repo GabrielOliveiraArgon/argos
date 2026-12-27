@@ -566,3 +566,10 @@ def test_route(ready):  # noqa: F811
     assert r.status_code == 422 and "LAN" in r.json()["error"]["message"]
     bad = ready.admin.post(url, json={"file": "<!DOCTYPE a><pfsense/>"})
     assert bad.status_code == 422 and "DOCTYPE" in bad.json()["error"]["message"]
+
+
+def test_dhcp_for_known_computers_and_relay():
+    assert scope("<denyunknown>enabled</denyunknown>")[0].dhcp[0].known_only and not scope("")[0].dhcp[0].known_only
+    cfg, notes = run(backup("<dhcrelay><enable/><interface>lan</interface><server>198.51.100.7,198.51.100.8</server></dhcrelay>"
+                            "<installedpackages><package><name>zabbix-agent6</name></package></installedpackages>"))
+    assert cfg.dhcp_relays[0].servers == ["198.51.100.7", "198.51.100.8"] and "zabbix" in cfg.packages and said(notes, "servidor Zabbix", "adapted")

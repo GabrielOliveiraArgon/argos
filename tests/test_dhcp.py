@@ -112,3 +112,27 @@ def test_the_other_firewall_knows_what_was_given(tmp_path, monkeypatch):
     H.GIVEN.unlink()
     m.apply(config(vip=False), "a", ["x"])
     assert not H.GIVEN.exists() and not H.LEASES.exists()                                          # alone: nothing to copy
+
+
+def test_only_known_computers(tmp_path):
+    doc = json.loads(config(known_only=True).json())
+    doc["devices"] = {"known": [{"id": "a", "name": "A", "macs": ["52:54:00:aa:00:02", "52:54:00:aa:00:01"]}, {"id": "b", "name": "B", "macs": ["52:54:00:aa:00:03"], "blocked": True}]}
+    t = H.module.render(Config(**doc), "a")[0].content
+    assert "dhcp-ignore=tag:lan0,tag:!known,tag:!known-othernet\n" in t and "dhcp-host=52:54:00:aa:00:02,set:registered\n" in t
+    assert t.count("aa:00:01") == 1 and "aa:00:03" not in t           # the reservation is enough; a blocked device is not welcome
+    (tmp_path / "d").write_text(t)
+    if shutil.which("dnsmasq"):
+        assert H.module.check({H.CONF: tmp_path / "d"}) == []
+    assert "dhcp-ignore" not in H.module.render(config(), "a")[0].content
+
+
+def test_relay():
+    doc = json.loads(config().json())
+    relay = {"id": "r", "interface": "lan", "servers": ["10.0.0.5", "10.0.0.6"]}
+    with pytest.raises(ValueError, match="two sources"):
+        Config(**{**doc, "dhcp_relays": [relay]})
+    doc.update(dhcp=[], dhcp_relays=[relay])
+    t = H.module.render(Config(**doc), "a")[0].content
+    assert "dhcp-relay=192.168.50.1,10.0.0.5\ndhcp-relay=192.168.50.1,10.0.0.6\n" in t and "interface=lan0\n" in t and "dhcp-range" not in t
+    from argos.modules.firewall import module as fw
+    assert 'iifname { "lan0" } udp sport 68 udp dport 67 accept' in fw.render(Config(**doc), "a")[0].content

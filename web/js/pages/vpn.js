@@ -7,7 +7,8 @@ import { V, isIp, isIp4, isDomain, data, stamp } from "../format.js";
 
 const TABS = [["", "WireGuard"], ["openvpn", "Servidor OpenVPN"], ["conexoes", "Conexões OpenVPN"], ["ipsec", "IPsec"]].map(([p, t]) => ["#/vpn" + (p && "/" + p), t]);
 const SECRET = "__secret__", vp = (c) => c.vpn, name = (x) => x.description || x.id, KEY = /^[A-Za-z0-9+/]{43}=$/;
-const host = (v) => (v && !isIp(v) && !isDomain(v) ? "Informe um IP ou um nome, sem espaços." : null), pem = (v) => (/-----BEGIN [\s\S]+-----END /.test(v) || v === SECRET ? null : "Cole o texto inteiro, com as linhas BEGIN e END.");
+const host = (v) => (v && !isIp(v) && !isDomain(v) ? "Informe um IP ou um nome, sem espaços." : null);
+export const pem = (v) => (/-----BEGIN [\s\S]+-----END /.test(v) || v === SECRET ? null : "Cole o texto inteiro, com as linhas BEGIN e END.");
 const insideNets = () => S.draft.interfaces.filter((i) => ["lan", "opt"].includes(i.role)).flatMap((i) => (i.addresses.a || []).filter((a) => isIp4(a.split("/")[0]))).map(network);
 function network(a) { const [ip, p] = a.split("/"), size = 2 ** (32 - +p), n = Math.floor(ip.split(".").reduce((x, y) => x * 256 + +y, 0) / size) * size; return `${dotted(n)}/${p}`; }
 function dotted(n) { return [24, 16, 8, 0].map((s) => Math.floor(n / 2 ** s) % 256).join("."); }
