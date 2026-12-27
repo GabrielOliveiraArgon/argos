@@ -213,13 +213,16 @@ def check_links(me: "Diagnosis", cfg: Config, probe: bool) -> List[Finding]:
             "provider": ("O modem responde, mas a internet não passa por ele.", "O problema é da operadora: ligue para ela. O ARGOS volta a usar o link sozinho."),
         }[cause]
         change = None
+        ping = lambda to: api._run("ping", "-n", "-c", "2", "-W", "2", "-I", i.l3_device, "--", to, timeout=8)["ok"]
+        if cause == "provider" and v4 and ping(g.monitor):
+            continue                                 # it is just coming back: the link needs some good answers in a row
         if cause == "provider" and v4:
             other = next(m for m in ("8.8.8.8", "9.9.9.9", "1.1.1.1") if m not in {x.monitor for x in cfg.gateways})
-            if api._run("ping", "-n", "-c", "2", "-W", "2", "-I", i.l3_device, "--", other, timeout=8)["ok"]:
+            if ping(other):
                 title, effect = f"O teste do link {name(g)} falha, mas a internet dele funciona", f"O endereço de teste {g.monitor} não responde. O ARGOS deixa de usar um link que está bom."
                 how, change = "Troque o endereço de teste do link.", analysis.fix(f"Testar com {other}", "gateways", g.id, set={"monitor": other})
         out.append({**finding("link.down", g.id, "warn", title, effect, how, "links", change), "cause": cause})
-    if down and len(down) == len(gateways) and not any(f["change"] for f in out):
+    if out and len(out) == len(gateways) and not any(f["change"] for f in out):
         first = out[0]
         out.insert(0, finding(ALL_DOWN, "", "error", "Este firewall está sem internet",
                               f"{first['title']}: {first['effect'][:1].lower()}{first['effect'][1:]}" if len(down) == 1 else "Todos os links estão fora do ar.",
@@ -381,10 +384,14 @@ def check_addresses(me: "Diagnosis", cfg: Config, probe: bool) -> List[Finding]:
         past = me.owners.setdefault(n["address"], deque(maxlen=6))
         if not past or past[-1][0] != n["mac"]:
             past.append((n["mac"], now, n["interface"]))
-    me.owners = {a: p for a, p in me.owners.items() if now - p[-1][1] < 2 * FLIP_S}
+    me.owners = {a: p for a, p in me.owners.items() if p and now - p[-1][1] < 2 * FLIP_S}
     for a, past in me.owners.items():
         recent = [m for m, at, _ in past if now - at < FLIP_S]
         if any(x in recent[:k - 1] for k, x in enumerate(recent) if k > 1):         # A, B, A: a device that took over an old address does not go back
+            i = cfg.iface(past[-1][2])
+            if me.full and i and len(arping(i.l3_device, a, "-b")) == 1:
+                past.clear()                         # only one of them answers now: somebody solved it
+                continue
             two = sorted(set(recent))[:2]
             out.append({**finding("ip.repeated", a, "error", f"Dois aparelhos usam o mesmo IP {a}", f"São {who(cfg, two[0])} e {who(cfg, two[1])}. Os dois ficam com a rede caindo.",
                                   "Deixe um deles em IP automático, ou dê outro IP fixo a ele.", "aparelhos"), "news": True})

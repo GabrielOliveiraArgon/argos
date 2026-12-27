@@ -228,11 +228,13 @@ class Path:
                      "O problema está no site, fora do ARGOS. Tente mais tarde ou fale com o responsável por ele." if outside else
                      "Confira se o aparelho de destino está ligado, com o serviço aberto e sem bloqueio no firewall dele.")]
 
-    def evidence(self, ip: str, site: str, found: List[str]) -> List[Step]:
-        """What the records say about this device and this destination in the last ten minutes."""
-        since, out = time.time() - 600, []
+    def evidence(self, ip: str, site: str, found: List[str], port: Optional[int]) -> List[Step]:
+        """What the records say about this device and this destination in the last ten minutes, under the configuration in force.
+        With a port asked for, the others do not matter."""
+        applied = max((r["ts"] for r in self.me.engine.revisions()), default=0)
+        since, out = max(time.time() - 600, applied + 5), []
         for r in self.ctx.store.fw(client=ip, since=since, limit=500):
-            if r.get("dst") in found and r.get("action") != "allow":
+            if r.get("dst") in found and r.get("action") != "allow" and port in (None, r.get("dport")):
                 rule = next((name(x) for x in self.cfg.firewall.rules if x.id == r["rule"]), "o bloqueio padrão")
                 out.append(step(None, "Registros", f"Às {time.strftime('%H:%M', time.localtime(r['ts']))}, {rule} bloqueou este aparelho na porta {r['dport']} de {r['dst']}.",
                                 "O site pode usar mais de uma porta. Veja o bloqueio em Registros.", "registros/fw"))
@@ -274,7 +276,7 @@ class Path:
             steps += self.links(wanted)
         if steps[-1]["ok"] is not False:
             steps += self.reach(found, port, not out)
-        return verdict(steps + self.evidence(ip, "" if literal else site, found),
+        return verdict(steps + self.evidence(ip, "" if literal else site, found, port),
                        "O caminho está livre: o ARGOS libera e o destino responde. O problema está no aparelho. Feche o navegador, abra de novo e teste.")
 
     # ----- a redirect, seen from outside -----

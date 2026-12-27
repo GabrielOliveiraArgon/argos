@@ -18,7 +18,7 @@ PC, MAC = "192.168.0.50", "02:00:00:00:00:50"
 def way(monkeypatch):
     """A healthy path: device present, name resolved, rule open, link up, site answering. Each test breaks one thing."""
     w = SimpleNamespace(names={"www.gov.br": ["198.51.100.80"]}, blocked={}, servfail=False, open=True, arp=True, near=[{"address": PC, "mac": MAC, "interface": "lan", "active": True}],
-                        up=True, loss=0, states={}, members=set(), fw=[], asked=[{}], sessions={}, doc={
+                        up=True, loss=0, states={}, members=set(), fw=[], applied=0, asked=[{}], sessions={}, doc={
         "interfaces": [{"id": "wan1", "device": "w0", "role": "wan", "mode": "dhcp"}, {"id": "lan", "description": "Escritório", "device": "l0", "role": "lan", "mode": "static", "addresses": {"a": ["192.168.0.1/24"]}},
                        {"id": "cam", "device": "c0", "role": "opt", "mode": "static", "addresses": {"a": ["10.50.0.1/24"]}}],
         "gateways": [{"id": "g1", "description": "Fibra", "interface": "wan1", "address": "dhcp", "monitor": "1.1.1.1"}],
@@ -39,11 +39,11 @@ def way(monkeypatch):
 
     def ask(device=PC, target="www.gov.br", **k):
         cfg = Config.parse_obj(w.doc)
-        ctx = Context("a", lambda: cfg, SimpleNamespace(fw=lambda **k: w.fw, dns=lambda **k: w.asked))
+        ctx = Context("a", lambda: cfg, SimpleNamespace(fw=lambda **k: [r for r in w.fw if r["ts"] >= k["since"]], dns=lambda **k: w.asked))
         ctx.state["gateways"] = {g.id: {"up": w.up, "active": w.up and n == 0, "loss_pct": w.loss} for n, g in enumerate(cfg.gateways)}
         dns = SimpleNamespace(name="dns", check_domain=lambda d, c: w.blocked.get(d, {"status": "allowed", "reason": "default", "policy": "default"}))
         mods = {"dns": dns, "dhcp": SimpleNamespace(leases=lambda: []), "devices": SimpleNamespace(states=w.states), "firewall": SimpleNamespace(status=lambda: {"warnings": []})}
-        path = why.Path(SimpleNamespace(engine=SimpleNamespace(running_config=lambda: cfg), ctx=ctx, modules=mods))
+        path = why.Path(SimpleNamespace(engine=SimpleNamespace(running_config=lambda: cfg, revisions=lambda: [{"ts": w.applied}]), ctx=ctx, modules=mods))
         return path.inward(k["redirect"]) if "redirect" in k else path.walk(why.Ask(device=device, target=target, **k))
     w.ask = ask
     return w
@@ -181,3 +181,14 @@ def test_no_combination_breaks_it(way):
         way.up, way.open = "Link de internet" not in broken, "Destino" not in broken
         r = way.ask()
         assert (stopped(r)[0] if broken else r["ok"]) == (broken[0] if broken else True), (n, broken, r)
+
+
+def test_records_only_count_when_they_are_about_the_question(way):
+    import time
+    blocked = lambda ago, port: [{"ts": time.time() - ago, "dst": "198.51.100.80", "dport": port, "action": "drop", "rule": "default"}]
+    way.fw = blocked(30, 8080)
+    assert way.ask()["ok"] is None and way.ask(port=443)["ok"] is True
+    way.fw = blocked(30, 443)
+    assert way.ask(port=443)["ok"] is None
+    way.applied = time.time() - 20                   # blocked by the rules of before
+    assert way.ask(port=443)["ok"] is True

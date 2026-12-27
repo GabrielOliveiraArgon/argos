@@ -345,7 +345,7 @@ LINK = {"interfaces": [{"id": "wan1", "device": "w0", "role": "wan", "mode": "dh
     ("cable", "0", None, False, False), ("lease", "1", None, False, False), ("modem", "1", "192.0.2.1", False, False), ("provider", "1", "192.0.2.1", True, False), ("monitor", "1", "192.0.2.1", True, True)])
 def test_why_the_link_is_down(machine, cause, carrier, hop, modem, other):
     machine.card("w0", carrier)
-    machine.answer = lambda *a: {"arping": {"ok": modem, "output": "reply from 192.0.2.1 [02:00:00:00:00:99] 1ms" if modem else ""}, "ping": {"ok": other, "output": ""}}[a[0]]
+    machine.answer = lambda *a: {"arping": {"ok": modem, "output": "reply from 192.0.2.1 [02:00:00:00:00:99] 1ms" if modem else ""}, "ping": {"ok": other and a[-1] != "1.1.1.1", "output": ""}}[a[0]]
     x = look(D.check_links, LINK, {"gateways": {"g1": {"up": False}}}, modules=[SimpleNamespace(name="wan", links=[SimpleNamespace(id="g1", hop=hop)])])
     out = x.again()
     assert [f["kind"] for f in out] == (["link.down"] if other else ["internet.down", "link.down"])
@@ -355,6 +355,13 @@ def test_why_the_link_is_down(machine, cause, carrier, hop, modem, other):
     assert x.again() == []
     x.ctx.state["gateways"] = {"g1": {"up": True, "loss_pct": 30}}
     assert [f["kind"] for f in x.again()] == ["link.lossy"]
+
+
+def test_a_link_that_is_coming_back_is_not_accused(machine):
+    machine.card("w0")
+    machine.answer = lambda *a: {"ok": True, "output": "reply from 192.0.2.1 [02:00:00:00:00:99] 1ms"}
+    x = look(D.check_links, LINK, {"gateways": {"g1": {"up": False}}}, modules=[SimpleNamespace(name="wan", links=[SimpleNamespace(id="g1", hop="192.0.2.1")])])
+    assert x.again() == []
 
 
 def test_cards(machine):
@@ -421,6 +428,21 @@ def test_repeated_address(machine, monkeypatch, seen, repeated):
     clock.t += D.FLIP_S
     machine.near = []
     assert x.again() == []
+
+
+def test_repeated_address_solved(machine, monkeypatch):
+    """Whoever solved it and presses the button does not have to wait a quarter of an hour."""
+    clock = SimpleNamespace(t=1000.0)
+    monkeypatch.setattr(D.time, "monotonic", lambda: clock.t)
+    x, both = look(D.check_addresses, LINK, full=False), {"ok": True, "output": f"reply [{A}] reply [{B}]"}
+    for mac in (A, B, A):
+        machine.near = [near("192.168.0.50", mac)]
+        clock.t += 60
+        x.again()
+    x.full, machine.answer = True, lambda *a: both if a[-1] == "192.168.0.50" else {"ok": False, "output": ""}
+    assert [f["kind"] for f in x.again()] == ["ip.repeated"]
+    both["output"] = f"reply [{A}]"
+    assert x.again() == [] == x.again()
 
 
 def test_somebody_has_our_address(machine):
