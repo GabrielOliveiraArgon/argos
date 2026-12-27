@@ -10,6 +10,12 @@ MODS = [network.module, wan.module]
 NODE = "b" if Path("/etc/hostname").read_text().strip() == "fw2" else "a"
 CONF, DONE, STATE, EVENTS = Path("/root/conf.json"), Path("/run/done"), Path("/run/state.json"), Path("/run/events.log")
 
+def save(document):
+    new = CONF.with_suffix(".new")
+    new.write_text(json.dumps(document))
+    new.replace(CONF)                                # the driver reads it at any moment: never half a file
+
+
 def conf6(ppp):
     """Two nodes, automatic IPv6 on both WANs; the LAN takes its network from the first."""
     def port(n, role, net, **more):
@@ -28,7 +34,7 @@ def conf6(ppp):
 
 def conf(kind):
     if kind in ("ipv6", "ipv6ppp"):
-        return CONF.write_text(json.dumps(conf6(kind == "ipv6ppp")))
+        return save(conf6(kind == "ipv6ppp"))
     st = lambda i, *a: {"id": i, "device": i, "role": i[:3] if i[:3] in ("lan", "wan") else "sync", "mode": "static", "addresses": {"a": list(a)}}
     ifs = [st("lan0", "192.168.50.2/24", "192.168.50.1/24"), st("wan0", "10.10.1.2/24"), st("wan1", "10.10.2.2/24")]
     if kind == "second":                             # bridge, bond, PPPoE, IPv6 announcements
@@ -55,7 +61,7 @@ def conf(kind):
     if kind == "ifupdown":
         gws = gws[:1]
     routes = [{"id": "r1", "network": "10.99.0.0/16", "via": "192.168.50.100"}]
-    CONF.write_text(json.dumps({"system": {"site_name": str(time.time())}, "interfaces": ifs, "gateways": gws, "static_routes": routes}))
+    save({"system": {"site_name": str(time.time())}, "interfaces": ifs, "gateways": gws, "static_routes": routes})
 
 class Store:
     def event(self, level, source, message, data=None):
