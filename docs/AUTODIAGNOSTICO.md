@@ -36,8 +36,8 @@ São três contagens separadas.
 
 | Contagem | Quantidade |
 | --- | --- |
-| Situações distintas escritas à mão | 167: 57 defeitos de configuração, 101 casos de rede, correção, caminho e relatório, 9 da tela |
-| Casos gerados por programa | 45.262, nenhuma falha |
+| Situações distintas escritas à mão | 199: 57 defeitos de configuração, 133 casos de rede, correção, caminho, relatório e quebras de propósito, 9 da tela |
+| Casos gerados por programa | 51.629, nenhuma falha |
 | Verificações em máquina virtual, com tráfego de verdade | 111, todas passaram na última vez que cada uma rodou |
 
 ### Casos gerados
@@ -46,10 +46,10 @@ Um gerador monta escritórios inteiros ao acaso (1 a 3 links, várias redes, DHC
 
 | Família | O que faz | Resultado esperado | Casos | Falhas |
 | --- | --- | --- | --- | --- |
-| Sadios | escritório sem defeito, visto pelos dois firewalls | nenhum aviso | 5.542 | 0 |
-| Um defeito | cada um dos 57 defeitos, sozinho | o aviso certo, e nenhum outro | 16.402 | 0 |
-| Defeitos juntos | de 2 a 5 defeitos, quase todas misturas diferentes | exatamente os avisos daqueles defeitos | 8.962 | 0 |
-| Regras | 2 a 9 regras que se escondem de todo jeito, comparadas com uma leitura simples escrita à parte | regra dita sem efeito não tem efeito, e a decisão de cada conexão é a mesma | 10.559 | 0 |
+| Sadios | escritório sem defeito, visto pelos dois firewalls | nenhum aviso | 7.930 | 0 |
+| Um defeito | cada um dos 57 defeitos, sozinho | o aviso certo, e nenhum outro | 18.237 | 0 |
+| Defeitos juntos | de 2 a 5 defeitos, quase todas misturas diferentes | exatamente os avisos daqueles defeitos | 9.921 | 0 |
+| Regras | 2 a 9 regras que se escondem de todo jeito, comparadas com uma leitura simples escrita à parte | regra dita sem efeito não tem efeito, e a decisão de cada conexão é a mesma | 11.744 | 0 |
 | Caminho | 1.500 misturas de aparelho bloqueado, site bloqueado, regra, link e destino | aponta o primeiro defeito do caminho | 1.500 | 0 |
 | Agrupamento | 2.000 misturas de avisos | nenhum aviso se perde ao juntar | 2.000 | 0 |
 | Botão no navegador | a correção feita pela tela e pelo programa de teste | resultados iguais, e apertar duas vezes não muda nada | 297 | 0 |
@@ -65,6 +65,9 @@ Para repetir ou rodar mais: `python tests/test_analysis.py INÍCIO QUANTIDADE`, 
 | Grupo | Situações |
 | --- | --- |
 | Correção automática | serviço parado; serviço que pisca (não mexe); que nunca volta (3 tentativas, um aviso só, um dia inteiro acompanhado); que volta e cai de novo; correção desligada; alteração em teste; atualização em andamento; logo após ligar; correção que quebra no meio; correção repetida; pessoa aplicando ao mesmo tempo, 30 vezes seguidas |
+| No meio de outra operação | conferência sem parar enquanto alguém aplica, confirma, desfaz, conserta e falha; conferência que atravessa uma mudança recomeça; depois de cada mudança, o problema precisa durar de novo; nada é avisado durante atualização |
+| Reinício do ARGOS | as tentativas e os avisos já dados ficam em disco, então um ciclo de reinício e correção para na terceira tentativa; relógio errado, arquivo danificado e disco que não grava |
+| Diagnóstico quebrado de propósito | cada uma das 11 verificações e das 11 peças internas, uma por vez: as outras verificações rodam, e editar, validar, aplicar e confirmar seguem funcionando; 200 pedidos ao mesmo tempo não travam o painel |
 | Rede | link fora por cada uma das 5 causas; perda; placa ausente, sem cabo, em meio duplex, com pacotes corrompidos antigos e novos; IP repetido em 7 sequências, com as que não são defeito (troca de placa, aparelho que assume um IP livre); IP do firewall em outro aparelho; redirecionamento mudo; IPs acabando em 4 níveis; DNS em 5 respostas diferentes |
 | Equipamento | cada limite logo abaixo e em cima; data errada; regras mexidas; repasse desligado; serviço parado de propósito no reserva (não acusa) |
 | Por que não funciona? | 11 jeitos de colar um endereço; 9 textos sem sentido; aparelho por IP, MAC e nome; cada causa sozinha; 8 motivos do filtro; visitante e aparelho não aprovado; mesma rede e entre redes; grupo restrito; redirecionamento |
@@ -115,6 +118,12 @@ Para repetir: `PART=diag1` (um firewall) e `PART=diag` (dois) com `ARGOS_LAB_LIM
 | IP repetido já resolvido | o aviso ficava 15 minutos | some ao conferir de novo |
 | Link que acabou de voltar | sugeria trocar o endereço de teste | espera o link terminar de voltar |
 | Várias pessoas apertando Verificar agora | uma fila de conferências | todas recebem a mesma |
+| Conferência no meio de um Aplicar | acusava alguém de mexer nas regras, recarregava 3 vezes e avisava, sem defeito nenhum | regras e arquivo são lidos com o motor parado, e a referência é refeita depois de cada conserto |
+| Falha na análise da configuração | o painel não deixava editar mais nada | o aviso é um extra: a falha vai para o registro, e a edição segue |
+| Verificação que falhou | o problema que ela via era dado como corrigido | só conta como corrigido o que foi conferido |
+| Reiniciar o ARGOS | zerava o limite de tentativas | o limite continua valendo |
+| Teste do DNS de cada minuto | enchia Registros e os totais com 1.440 linhas por dia | fica de fora |
+| Grupo sem registro de sites | "por que não funciona?" dizia que o aparelho não perguntou pelo site | não diz nada sobre isso |
 
 ## Limites
 

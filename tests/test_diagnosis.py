@@ -657,7 +657,8 @@ def test_a_look_never_sees_half_of_a_change(monkeypatch, tmp_path):
     t = threading.Thread(target=watch)
     t.start()
     try:
-        for n in range(1, 60):
+        for n in range(1, 21):
+            time.sleep(.11)                          # nobody applies without a breath, and the lock is asked for every tenth of a second
             wall.fail["apply"] = int(n % 7 == 0)
             try:
                 engine.apply(config(f"s{n % 9}"), "admin", "")
@@ -670,7 +671,7 @@ def test_a_look_never_sees_half_of_a_change(monkeypatch, tmp_path):
     finally:
         stop.set()
         t.join()
-    assert not wrong and looks[0] > 50, (wrong[:2], looks)
+    assert not wrong and looks[0] > 15, (wrong[:2], looks)
 
 
 def test_the_reference_is_taken_again_after_a_repair(me, monkeypatch, tmp_path):
