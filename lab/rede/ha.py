@@ -77,7 +77,8 @@ def apaga(n):
 def diario(s=20):
     """What both firewalls told in the last seconds, for a case that failed."""
     now = time.time()
-    return " // ".join(f"{n.ns} {papel(n)}: " + "; ".join(f"{t - now:.1f} {m}" for t, _, _, m in n.estado()["events"] if now - t < s) for n in (a, b) if n.p)
+    return " // ".join(f"{n.ns} {papel(n)}: " + "; ".join(f"{t - now:.1f} {m}" for t, _, _, m in n.estado()["events"] if now - t < s)
+                       + " LOG " + n.sh("date; tail -25 /run/argos-keepalived.log", check=False).replace("\n", " | ") for n in (a, b) if n.p)
 
 
 def H(situacao, esperado, **k):

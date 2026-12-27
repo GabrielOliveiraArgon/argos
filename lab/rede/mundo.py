@@ -486,8 +486,8 @@ def rodar(only="", out=None, setup=None):
             if os.environ.get("REDE_DEBUG"):
                 traceback.print_exc()
         rows.append({"id": c.id, "area": c.area, "situacao": c.situacao, "esperado": c.esperado,
-                     "passou": not why, "detalhe": why[:1500], "s": round(time.monotonic() - start, 1)})
-        print("PASS" if not why else "FAIL", c.id, c.situacao, "" if not why else f"-- {why[:1500]}", flush=True)
+                     "passou": not why, "detalhe": why[:6000], "s": round(time.monotonic() - start, 1)})
+        print("PASS" if not why else "FAIL", c.id, c.situacao, "" if not why else f"-- {why[:6000]}", flush=True)
         if out:
             Path(out).write_text(json.dumps(rows, ensure_ascii=False, indent=1))
     return rows
