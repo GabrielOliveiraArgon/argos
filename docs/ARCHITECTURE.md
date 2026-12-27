@@ -123,7 +123,8 @@ gw_latency_ms/gw_loss_pct (label gateway id), dns_qps, dns_blocked_pct, fw_drops
     GET  /api/top/{domains|blocked|clients|fw_sources|fw_ports}?hours&limit   [{key,count}]
     GET  /api/rules/counters                   {rule_id:{packets,bytes}}
     GET  /api/dns/services                     [{id,name,category}]
-    GET  /api/dns/lists                        [{id,entries,updated,error}]   POST /api/dns/lists/update
+    GET  /api/dns/lists                        [{id,entries,unused,updated,error}]   POST /api/dns/lists/update
+    POST /api/dns/forget                       {domain}
     GET  /api/dns/check?domain&client          {status, reason, policy}
     GET  /api/dhcp/leases                      [{mac,address,hostname,expires,static}]
     GET  /api/system/devices                   [{device,mac,up,addresses}]  for the setup wizard
