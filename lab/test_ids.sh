@@ -3,13 +3,13 @@
 #   usage: ARGOS_LAB_DIR=... ARGOS_SRC=... ARGOS_LAB_LIMIT=2700 $ARGOS_SRC/lab/lab.py turn ids lab/test_ids.sh ids
 # ARGOS_SRC: tree with every module and the Debian 13 lab.py (default: this one); ids.py and its unit always come from this tree.
 # With little memory, run it twice; together they prove the same as one full run:
-#   REAL=only   the real rules, on fw1 alone: 2.3 GB of VMs          REAL=0   everything else: 2.3 GB of VMs (the full run takes 3.1)
-# PYTHON: interpreter with pycdlib. FW_MEM: memory of fw1 in MB (default 1536, 768 with REAL=0; fw2 has 768). SMALL_MEM: client and isp (384).
+#   REAL=only   the real rules, on fw1 alone: 2.8 GB of VMs          REAL=0   everything else, like the full run: 4.8 GB of VMs
+# PYTHON: interpreter with pycdlib. FW_MEM: memory of each firewall in MB (default 2048, the least the module accepts). SMALL_MEM: client and isp (384).
 # KEEP=1: leave the lab up. Needs internet in the VMs. MEASURED lines are figures, not verdicts.
 set -u
 L=${1:?lab name}; ROOT=$(cd "$(dirname "$0")/.." && pwd); SRC=${ARGOS_SRC:-$ROOT}
 T=$(mktemp -d); FAILED=0; REAL=${REAL:-1}
-FW_MEM=${FW_MEM:-$([ "$REAL" = 0 ] && echo 768 || echo 1536)}; SMALL_MEM=${SMALL_MEM:-384}
+FW_MEM=${FW_MEM:-2048}; SMALL_MEM=${SMALL_MEM:-384}
 LAB_URL=https://rules.lab.invalid/lab.rules
 REAL_URL=https://rules.emergingthreats.net/open/suricata-7.0.3/emerging.rules.tar.gz
 lab() { "${PYTHON:-python3}" "$SRC/lab/lab.py" "$@"; }
@@ -315,7 +315,7 @@ on fw1 "nft delete table inet argos_ids"; echo "MEASURED without inspection: $(s
 within 15 "a table that vanished comes back by itself" on fw1 "nft list table inet argos_ids"
 
 echo "== the other firewall takes over"
-ARGOS_LAB_MEM=768 lab up "$L" fw2 && prepare fw2; ok $? "fw2 prepared"
+ARGOS_LAB_MEM=$FW_MEM lab up "$L" fw2 && prepare fw2; ok $? "fw2 prepared"
 on fw2 "systemctl start lab-argos"
 within 25 "fw2 answers" state fw2 "d['ids']"
 CODE=$(api fw1 GET /api/ha/token | json "d['token']")
