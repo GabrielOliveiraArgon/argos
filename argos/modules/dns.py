@@ -383,18 +383,23 @@ def compile_patterns(cfg: Config, view: View) -> str:
     return json.dumps({"groups": groups, "nets": nets, "zero": cfg.dns.block_mode == "zero"}) if groups else ""
 
 
-def marker() -> str:
-    """The hash unbound has loaded, or "" if it does not answer."""
+def _ask(name: str) -> bytes:
+    """unbound's answer about a TXT of this name, or b"" if there is none."""
     q = struct.pack(">6H", os.getpid() & 0xffff, 0x100, 1, 0, 0, 0)
-    q += b"".join(bytes([len(p)]) + p.encode() for p in MARKER.split(".")) + b"\0" + struct.pack(">2H", 16, 1)
+    q += b"".join(bytes([len(p)]) + p.encode() for p in name.split(".")) + b"\0" + struct.pack(">2H", 16, 1)
     with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
         s.settimeout(1)
         try:
             s.connect(("127.0.0.1", 53))
             s.send(q)
-            m = re.search(rb"[0-9a-f]{32}", s.recv(1500))
+            return s.recv(1500)
         except OSError:
-            return ""
+            return b""
+
+
+def marker() -> str:
+    """The hash unbound has loaded, or "" if it does not answer."""
+    m = re.search(rb"[0-9a-f]{32}", _ask(MARKER))
     return m.group().decode() if m else ""
 
 
@@ -411,6 +416,7 @@ class DnsModule:
         self.force = False
         self.updating = False
         self.error = ""
+        self.deaf = False                            # unbound runs without the expressions
         self.listening: Optional[Tuple[bool, ...]] = None
         self.until: Optional[float] = None           # end of the pause in force
 
@@ -636,6 +642,7 @@ class DnsModule:
                     run("systemctl", "restart", UNIT)
                 raise RuntimeError("DNS: o unbound não carregou a nova configuração. " + (why[-1][-300:] if why else ""))
         self.listening = listen
+        self.deaf = bool(patterns) and _ask(unbound_filter.PROBE)[3:4] not in (b"\x80", b"\xa0")      # any other code is an error
         lists.write(INDEX, (f"{d}\t{','.join(index[d])}\n" for d in sorted(index)))
         self.blocked_names = len(index)
         view.index = lists.Index(INDEX)
@@ -890,8 +897,8 @@ class DnsModule:
     def status(self) -> Dict[str, Any]:
         warnings = [f"Lista de bloqueio com falha: {s['error']}" for s in lists.state().values() if s["error"]]
         return {"domains_blocked": self.blocked_names, "updating": self.updating, "paused_until": paused_until(),
-                "warnings": warnings + ["As expressões de bloqueio não estão valendo: falta o pacote python3-re2."] * bool(
-                    self.view and any(p.patterns and not p.pattern for p in self.view.policies)) + ([self.error] if self.error else [])}
+                "warnings": warnings + ["As expressões de bloqueio não estão valendo: falta o pacote python3-re2 ou o unbound não as carregou."] * bool(
+                    self.deaf or self.view and any(p.patterns and not p.pattern for p in self.view.policies)) + ([self.error] if self.error else [])}
 
 
 module = DnsModule()

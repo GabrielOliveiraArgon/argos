@@ -447,7 +447,7 @@ def test_block_by_expression_in_one_group():
     assert D.compile_patterns(cfg, paused) == "" and paused.verdict("cassino.com", c)[0] == "allowed"
 
 
-def test_unbound_answers_like_the_verdict(tmp_path):
+def test_unbound_answers_like_the_verdict(tmp_path, monkeypatch):
     """unbound_filter with stand-ins for what unbound gives it."""
     from argos import unbound_filter as F
     cfg = config(block_mode="zero", policies=[
@@ -459,7 +459,9 @@ def test_unbound_answers_like_the_verdict(tmp_path):
         setattr(F, n, v)
     F.DNSMessage = lambda *a: SimpleNamespace(answer=[], set_return_msg=lambda q: setattr(q, "sent", a))
     F.group.cache_clear(), F.blockers.cache_clear()
-    F.init_standard(0, SimpleNamespace(cfg=SimpleNamespace(python_script=SimpleNamespace(str=str(tmp_path / "patterns.py")))))
+    assert F.FILE == str(D.PATTERNS)
+    monkeypatch.setattr(F, "FILE", str(tmp_path / "patterns.json"))
+    F.init_standard(0, None)
 
     def ask(name, client, kind=1):
         reply = SimpleNamespace(query_reply=SimpleNamespace(addr=client)) if client else None
@@ -467,6 +469,7 @@ def test_unbound_answers_like_the_verdict(tmp_path):
                             return_rcode=None, sent=None)
         F.operate(0, 0, q, None)
         return q.ext_state[0], q.no_cache_store, bool(q.sent)
+    assert ask(F.PROBE, None) == ("done", 1, False)
     assert ask("www.Cassino.com", "192.168.50.200") == ("done", 1, True)
     assert ask("www.cassino.com", "192.168.50.200", 15) == ("done", 1, False)
     assert ask("www.cassino.com", "192.168.50.9") == ("wait", 1, False)                  # let through, and never cached for the others
@@ -476,7 +479,8 @@ def test_unbound_answers_like_the_verdict(tmp_path):
     (tmp_path / "patterns.json").write_text("{")
     F.log_err = lambda *a: None
     F.blockers.cache_clear()
-    F.init_standard(0, SimpleNamespace(cfg=SimpleNamespace(python_script=str(tmp_path / "patterns.py"))))
+    F.init_standard(0, None)
+    assert ask(F.PROBE, None) == ("wait", 0, False)                                      # and the panel hears of it
     assert ask("cassino.com", "192.168.50.200") == ("wait", 0, False)                    # damaged file: DNS goes on
 
 

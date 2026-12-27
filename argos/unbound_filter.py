@@ -8,6 +8,8 @@ import ipaddress
 import json
 from functools import lru_cache
 
+FILE = "/var/lib/argos/lists/patterns.json"
+PROBE = "expressions.argos.arpa"                     # exists only while the expressions are in force
 DATA = {"groups": {}, "nets": []}                    # {id: (expression, allowed names)}, [(network, id)], smallest network first
 ZERO = False
 
@@ -41,11 +43,8 @@ def blockers(name):
 
 def init_standard(id, env):                          # noqa: A002  the name unbound calls
     global ZERO
-    script = env.cfg.python_script
-    while script and not isinstance(script, str):
-        script = script.str
     try:
-        with open(script.rsplit("/", 1)[0] + "/patterns.json") as f:
+        with open(FILE) as f:
             doc = json.load(f)
         DATA["groups"] = {g: (expression(x["patterns"]), frozenset(x["allowed"])) for g, x in doc["groups"].items()}
         nets = [(ipaddress.ip_network(n), g) for n, g in doc["nets"]]
@@ -53,7 +52,7 @@ def init_standard(id, env):                          # noqa: A002  the name unbo
         ZERO = doc["zero"]
     except Exception as e:                           # the rest of the filter, and the DNS itself, must go on
         DATA["groups"] = {}
-        log_err(f"argos patterns: {e!r}")            # noqa: F821
+        log_err(f"argos patterns: {type(e).__name__} {e}")            # noqa: F821
     return True
 
 
@@ -68,7 +67,13 @@ def inform_super(id, qstate, superqstate, qdata):    # noqa: A002
 def operate(id, event, qstate, qdata):               # noqa: A002
     # unbound puts these names in the script: MODULE_*, RCODE_*, RR_TYPE_*, DNSMessage
     if event in (MODULE_EVENT_NEW, MODULE_EVENT_PASS):                                             # noqa: F821
-        who = blockers(qstate.qinfo.qname_str.rstrip(".").lower()) if DATA["groups"] else ()
+        name = qstate.qinfo.qname_str.rstrip(".").lower()
+        if name == PROBE and DATA["groups"]:
+            qstate.no_cache_store = 1
+            qstate.return_rcode = RCODE_NOERROR                                                    # noqa: F821
+            qstate.ext_state[id] = MODULE_FINISHED                                                 # noqa: F821
+            return True
+        who = blockers(name) if DATA["groups"] else ()
         if who:
             qstate.no_cache_store = 1
             r = qstate.mesh_info.reply_list
