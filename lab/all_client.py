@@ -644,7 +644,7 @@ def phase_flood(n):
 
 # ---------- a person who does it wrong ----------
 MARK = "/root/antes.json"
-WHY = """cat /run/argos/ha.state; ip -br addr; ip route; systemctl --no-pager --failed; systemctl --no-pager status argos-unbound argos | head -40
+WHY = """timedatectl; ls -la /usr/share/dns/root.key /var/lib/argos; cat /run/argos/ha.state; ip -br addr; ip route; systemctl --no-pager --failed; systemctl --no-pager status argos-unbound argos | head -40
 journalctl --namespace="*" -b --no-pager -u argos-unbound -o short-precise | tail -40; journalctl --namespace="*" -b --no-pager -u argos -o short-precise | tail -60
 unbound-checkconf /etc/argos/rendered/unbound.conf; find /etc/argos /var/lib/argos /var/lib/unbound /etc/unbound -size 0 -type f | head -30; dig +time=2 +tries=1 @127.0.0.1 www.gov.br | head -20; date"""
 
@@ -697,6 +697,12 @@ def phase_sane(what, exact="1"):
             print(f"  --- firewall {k - 1}\n" + subprocess.run([*SSH, f"root@192.168.50.{k}", WHY], capture_output=True, text=True).stdout, flush=True)
         t = time.time(); print("     os nomes voltam sozinhos:", until(240, lambda: ask("www.gov.br") == [WEB]), f"{time.time() - t:.0f} s")
     check(f"{what}: a pessoa consegue salvar de novo", until(60, lambda: got[0].change(lambda c: c["system"].update(site_name="Teste"))[0] == 200))
+
+
+def phase_update(version):
+    """The button of the panel, as the person presses it."""
+    a = Api().signed(); a.call("POST", "/api/update/check", {}, timeout=60); r = a.call("POST", "/api/update/install", {}, timeout=60)
+    check(f"o painel aceita atualizar para a {version}", r[0] in (200, 202, 204), r)
 
 
 def phase_lockout():
