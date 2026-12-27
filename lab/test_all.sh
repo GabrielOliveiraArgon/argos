@@ -1,8 +1,7 @@
 #!/bin/bash
 # The whole system: installs the pair as a person would and uses it through the panel's API and from a computer behind it.
 #   ARGOS_LAB_DIR=... ARGOS_LAB_LIMIT=3600 lab/lab.py turn int lab/test_all.sh int      PYTHON: interpreter with pycdlib. KEEP=1 leaves it up.
-# PART: 1 (default) installs, uses and cuts cables; humano and humano2 are a person who does it wrong, energia cuts the power during imports and updates; 2 is attack, bad luck and load; import brings an invented pfSense backup to a single firewall, pair to two, ui opens the panel, crowd slows both links, solo starts with one firewall.
-# PART: 1 (default) installs, uses and cuts cables; 2 is attack, bad luck and load; small measures one firewall with FW_MEM MB; mixed starts with the pair in version OLD and updates one at a time; import brings an invented pfSense backup to a single firewall, pair to two, ui opens the panel, crowd slows both links, solo starts with one firewall.
+# PART: 1 (default) installs, uses and cuts cables; humano and humano2 are a person who does it wrong, energia cuts the power during imports and updates; 2 is attack, bad luck and load; small measures one firewall with FW_MEM MB; mixed starts with the pair in version OLD and updates one at a time; import brings an invented pfSense backup to a single firewall, pair to two, ui opens the panel, crowd slows both links, solo starts with one firewall.
 set -u
 L=${1:?lab name}; ROOT=$(cd "$(dirname "$0")/.." && pwd); T=$(mktemp -d); FAILS=0; PART=${PART:-1}
 [ "$PART" = 2 ] && export ARGOS_LAB_MEM=${ARGOS_LAB_MEM:-1024}
