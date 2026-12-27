@@ -31,13 +31,15 @@ def main(commit):
     rows = {**code, **vm}
     bad = [r for r in rows.values() if not r["passou"]]
     fixed = sorted(i for i, r in before.items() if not r["passou"] and rows.get(i, {}).get("passou"))
+    missing = [i for i in fixed if "campo desconhecido" in before[i]["detalhe"]]
     seen = sorted({int(n) for r in rows.values() for n in re.findall(r"\bR(\d\d)\b", r["situacao"])})
     out = ["# Testes de rede", "",
            f"{len(rows)} situações diferentes, no commit `{commit}`: **{len(rows) - len(bad)} passaram e {len(bad)} falharam**. "
            f"{sum(i in vm for i in rows)} rodaram em VM Debian 13 e {sum(i not in vm for i in rows)} só em código.", "",
            "Em todas, o motor real do ARGOS aplica a configuração e pacotes reais atravessam o firewall. \"VM\" quer dizer dentro de uma VM Debian 13; "
            "\"código\" quer dizer o mesmo teste fora de VM. Os computadores, as operadoras e a internet são simulados.", "",
-           f"**Defeitos achados:** {len(fixed)} destes testes falhavam antes das correções e agora passam. Estão marcados com \"falhava antes\".", "",
+           f"**O que mudou no ARGOS:** {len(fixed)} destes testes falhavam antes e agora passam, {len(missing)} deles porque usam uma opção que ainda não existia "
+           "e os outros por defeito corrigido. Estão marcados com \"falhava antes\".", "",
            f"**Reclamações reais de outros firewalls cobertas:** {', '.join(f'R{n:02d}' for n in seen)}.", ""]
     notes = HERE / "nao_testado.md"
     out += [notes.read_text().strip(), ""]
