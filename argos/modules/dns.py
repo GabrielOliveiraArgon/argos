@@ -748,7 +748,12 @@ class DnsModule:
                 raise HTTPException(409, "o filtro de sites está desligado")
             if cfg.ha.enabled and ctx.state.get("ha_role") != "master":
                 raise HTTPException(409, "faça isso no firewall principal")
-            until = self.pause(ctx, minutes)
+            try:
+                until = self.pause(ctx, minutes)
+            except Exception as e:
+                log.exception("pause")
+                raise HTTPException(503, "Não foi possível " + ("pausar o filtro. Ele continua funcionando como antes." if minutes else
+                                    "religar o filtro agora. O ARGOS vai tentar de novo sozinho.") + " Se repetir, veja Registros, Acontecimentos.") from e
             ctx.store.event("info", "audit", f"{user} pausou o filtro de sites por {minutes} min" if minutes else f"{user} retomou o filtro de sites",
                             {"user": user, "until": until})
             return {"dns_paused_until": until}

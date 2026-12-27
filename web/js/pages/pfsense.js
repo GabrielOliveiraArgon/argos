@@ -1,13 +1,11 @@
 // Bring the configuration of a pfSense: choose the file, match the cards, read the report, apply.
 import { h, mount, panel, table, tag, note, kv, btn, form, icon, ask, busy, toast, empty } from "../ui.js";
 import { api } from "../api.js";
-import { S, changes, loadConfig, gatewayNote } from "../state.js";
+import { S, waiting, HOLD, loadConfig, gatewayNote } from "../state.js";
 import { V, isIp4, plural } from "../format.js";
 
 const v4 = (i) => Object.values(i.addresses || {})[0]?.find((a) => isIp4(a.split("/")[0]));
-const waiting = () => changes().length > 0 || !!S.pending;
 const SKIP = "-";      // in the list "" means not chosen yet; the server gets "" for a card that is not used
-const HOLD = "Aplique ou descarte antes as alterações que estão aguardando.";
 
 export function pfsense(body, ctx) {
   if (S.session.role !== "admin") return mount(body, panel(null, empty("Somente administradores", "O arquivo do pfSense contém senhas e chaves da rede.")));

@@ -642,6 +642,158 @@ def phase_flood(n):
     phase_memory()
 
 
+# ---------- a person who does it wrong ----------
+MARK = "/root/antes.json"
+
+
+def settled():
+    """Signed in, with the document of now; None while the panel does not answer or a change waits."""
+    a = Api()
+    if a.call("POST", "/api/login", {"username": "admin", "password": PASSWORD})[0] != 200:
+        return None
+    code, d = a.call("GET", "/api/config")
+    return (a, d) if code == 200 and not d.get("pending") else None
+
+
+def phase_cut(kind):
+    """Starts something that must not be interrupted, and leaves. The power goes right after."""
+    a = Api().signed(); d = a.call("GET", "/api/config")[1]
+    before = d["config"]
+    after = json.loads(json.dumps(before)); after["system"]["site_name"] = f"Corte {int(time.time())}"
+    if kind == "restaurar":
+        file = json.dumps(a.call("POST", "/api/backup", {"passphrase": "frase-de-teste-longa"})[1])
+        a.change(lambda c: c["system"].update(site_name="Depois do backup"))
+        after, before = before, a.call("GET", "/api/config")[1]["config"]
+    json.dump([before, after], open(MARK, "w"))
+    print(f"     {kind}: começa", flush=True)
+    if kind == "importar":
+        r = a.call("POST", "/api/import/pfsense", {"file": PAIR, "devices": {"em0": "wan0", "em1": "lan0", "em2": "sync0"},
+                   "peer": {"lan": "192.168.50.3/24", "wan": "10.10.1.3/24"}, "check": False}, timeout=90)
+    elif kind == "restaurar":
+        r = a.call("POST", "/api/backup/restore", {"file": file, "passphrase": "frase-de-teste-longa"}, timeout=90)
+    else:
+        r = a.call("POST", "/api/config/apply", {"config": after, "base_revision": d["revision"], "comment": "corte"}, timeout=90)
+    if kind == "confirmar" and r[0] == 200:
+        a.call("POST", "/api/config/confirm", {})
+
+
+def phase_sane(what, exact="1"):
+    """After the accident nobody typed anything: whole configuration, old or new, the internet and the names work."""
+    t = time.time(); got = until(200, settled)
+    if not check(f"{what}: o painel volta e não há nada pela metade", got):
+        return
+    print(f"MEASURED {what}: painel de volta em {time.time() - t:.0f} s")
+    now = got[1]["config"]
+    if exact == "1":
+        before, after = json.load(open(MARK))
+        check(f"{what}: a configuração é a de antes ou a nova, inteira", now in (before, after), now["system"]["site_name"])
+        print("     ficou a", "nova" if now == after else "de antes")
+    check(f"{what}: a internet sai", until(60, lambda: opens(WEB)))
+    check(f"{what}: os nomes resolvem", until(60, lambda: ask("www.gov.br") == [WEB]), ask("www.gov.br"))
+    check(f"{what}: a pessoa consegue salvar de novo", until(60, lambda: got[0].change(lambda c: c["system"].update(site_name="Teste"))[0] == 200))
+
+
+def phase_lockout():
+    """Rules and choices that would close the door of the panel."""
+    a = Api().signed(); d = a.call("GET", "/api/config")[1]; json.dump([d["config"], d["config"]], open(MARK, "w"))
+    code, x = a.change(lambda c: (c["firewall"].update(rules=[]), rule(c, id="tudo", action="drop"), rule(c, id="entra", action="drop", direction="input")))
+    check("apagar todas as regras e bloquear tudo da rede: aplica", code == 200, (code, x))
+    check("  e o painel continua abrindo", until(10, settled) and not opens(OTHER))
+    a = Api().signed(); a.change(lambda c: c.update(firewall=d["config"]["firewall"])); check("  e dá para desfazer pelo painel", until(20, lambda: opens(OTHER) or opens(WEB)))
+    for text, edit in (("painel só pela internet", lambda c: c["system"].update(web_interfaces=["wan1"])),
+                       ("placa da rede desligada", lambda c: next(i for i in c["interfaces"] if i["role"] == "lan").update(enabled=False)),
+                       ("IP da rede trocado por outro", lambda c: [i.update(addresses={"a": ["10.77.0.2/24"], "b": ["10.77.0.3/24"]}) for i in c["interfaces"] if i["role"] == "lan"]),
+                       ("porta do painel trocada", lambda c: c["system"].update(web_port=9443))):
+        a = Api().signed(); t = time.time(); code, x = a.change(edit, confirm=False)
+        if code in (0, 200):                         # 0: the network went before the answer
+            time.sleep(3); back = until(330, settled)
+            check(f"{text}: sem confirmação, volta sozinho", back and back[1]["config"] == d["config"], (code, x))
+            print(f"MEASURED {text}: painel de volta em {time.time() - t:.0f} s")
+        else:
+            check(f"{text}: é recusado com explicação", code == 422 and "Traceback" not in str(x), (code, x))
+            print("     ", str(x)[:260])
+    check("depois de tudo, a rede sai", until(60, lambda: opens(WEB)))
+
+
+def phase_waiting(kind, seconds="100"):
+    """The LAN address of the pair changes and nobody confirms yet. The computers of the office are still on the old network: who answers for their gateway?"""
+    subprocess.run("ip addr replace 10.77.0.50/24 dev lan0", shell=True)
+    new = {"mesma faixa": {"a": ["192.168.50.12/24"], "b": ["192.168.50.13/24"]}}.get(kind, {"a": ["10.77.0.2/24"], "b": ["10.77.0.3/24"]})
+    first = [new["a"][0].split("/")[0], "192.168.50.2"]
+
+    def edit(c):
+        lan = next(i for i in c["interfaces"] if i["role"] == "lan"); lan["addresses"] = new
+        if kind == "outra faixa com o IP virtual":
+            for v in c["ha"]["virtual_ips"]:
+                if v["interface"] == lan["id"]:
+                    v["address"] = "10.77.0.1/24"
+            c["dhcp"] = []
+
+    def role(addresses):
+        for a in addresses:
+            r = subprocess.run([*SSH, f"root@{a}", "cat /run/argos/ha.state"], capture_output=True, text=True)
+            if r.returncode == 0:
+                return r.stdout.strip()
+        return "?"
+    a = Api("https://192.168.50.2:8443").signed(); before = a.call("GET", "/api/config")[1]
+    open("/tmp/gap.reset", "w").close(); time.sleep(2)
+    t = time.time(); code, x = a.change(edit, confirm=False)
+    print(f"     {kind}: aplicar respondeu {code} em {time.time() - t:.0f} s: {str(x)[:200]}")
+    if not check(f"{kind}: a troca é aceita e fica em teste", code in (0, 200), x):
+        return
+    rows, t = [], time.time()
+    while time.time() - t < float(seconds):
+        out = subprocess.run(["arping", "-I", "lan0", "-c", "2", "-w", "2", "192.168.50.1"], capture_output=True, text=True).stdout
+        rows.append((round(time.time() - t), sorted(set(re.findall(r"\[([0-9A-Fa-f:]{17})\]", out))), role(first), role(["192.168.50.3"]), bool(opens(WEB)), ask("www.gov.br") == [WEB]))
+    last = None
+    for r in rows:
+        if r[1:] != last:
+            print(f"     {r[0]:3} s: respondem pelo gateway {len(r[1])} {r[1]}; firewall 1 {r[2]}, firewall 2 {r[3]}; internet {'sim' if r[4] else 'NÃO'}, nomes {'sim' if r[5] else 'NÃO'}")
+        last = r[1:]
+    n = len(rows); print(f"MEASURED {kind}: {n} medidas em {seconds} s; IP duplicado em {sum(len(r[1]) > 1 for r in rows)}, sem gateway em {sum(not r[1] for r in rows)}, "
+                         f"os dois no comando em {sum(r[2].upper() == r[3].upper() == 'MASTER' for r in rows)}, sem internet em {sum(not r[4] for r in rows)}, sem nomes em {sum(not r[5] for r in rows)}")
+    print(f"MEASURED {kind}: transferência em andamento:", open("/tmp/gap").read())
+    check(f"{kind}: um só firewall responde pelo gateway durante a espera", not any(len(r[1]) > 1 for r in rows[3:]))
+    check(f"{kind}: um só firewall no comando durante a espera", not any(r[2].upper() == r[3].upper() == "MASTER" for r in rows[3:]))
+    alone = kind == "outra faixa com o IP virtual"
+    if not alone:                                    # with another virtual address the old gateway is gone: the computers need a new address, and the panel says so before
+        check(f"{kind}: a internet dos computadores não para", sum(not r[4] for r in rows) <= 2)
+    for address in [] if alone else first:           # the person gives up: the button of the panel; in the last case nobody does anything
+        b = Api(f"https://{address}:8443")
+        if b.call("GET", "/api/session", timeout=5)[0]:
+            b.signed(); print("     desfazer:", b.call("POST", "/api/config/rollback", {}, timeout=60)[0]); break
+    check(f"{kind}: {'sem confirmar, volta sozinha' if alone else 'desfeito'}, a configuração é a de antes", until(330, lambda: Api("https://192.168.50.2:8443").signed().call("GET", "/api/config")[1] == before))
+    phase_role(1, "master"); phase_role(2, "backup"); check(f"{kind}: a internet sai", until(30, lambda: opens(WEB)))
+
+
+def phase_both():
+    """Two people, one on each firewall, at the same moment, ten times."""
+    fine = 0
+    for n in range(10):
+        two = [Api(f"https://192.168.50.{k}:8443").signed() for k in (2, 3)]
+        got = [None, None]
+
+        def press(k):
+            got[k] = two[k].change(lambda c: c["system"].update(site_name=f"Pessoa {k + 1} vez {n}"))
+        ts = [threading.Thread(target=press, args=(k,)) for k in (0, 1)]
+        [t.start() for t in ts]; [t.join() for t in ts]
+        fine += any(r[0] == 200 for r in got) and all(r[0] in (200, 403, 409, 422, 503) for r in got)
+        if n == 0 or fine <= n:
+            print("     respostas:", [(r[0], str(r[1])[:160]) for r in got])
+    check("os dois firewalls mexidos ao mesmo tempo, 10 vezes: um vale e o outro é avisado", fine == 10, fine)
+
+
+def phase_wrong_files():
+    """What people pick by mistake in the import and restore screens."""
+    a = Api().signed(); before = a.call("GET", "/api/config")[1]
+    for text, f in (("vazio", ""), ("foto", "\x89PNG\r\n" + "\0" * 3000), ("planilha", "nome;ip\na;1.1.1.1"), ("XML cortado", PF[:700]), ("outro XML", "<html><body/></html>"), ("JSON de outra coisa", '{"a": [1, 2]}')):
+        for path, body in (("import/pfsense", {"file": f, "devices": {}, "check": True}), ("backup/restore", {"file": f, "passphrase": "frase-de-teste-longa"})):
+            code, x = a.call("POST", "/api/" + path, body)
+            errors = x.get("errors") if isinstance(x, dict) else None
+            check(f"arquivo errado ({text}) em {path}: recusado com explicação", (code in (400, 409, 422) or code == 200 and errors) and "Traceback" not in str(x), (code, x))
+    check("e nada mudou", a.call("GET", "/api/config")[1] == before)
+
+
 PARTS = r"""free -m | awk 'NR==2 {print "total", $2, "usada", $3, "livre", $7}'
 for u in $(systemctl list-units --type=service --state=running --no-legend --plain 'argos*' unbound 'dnsmasq*' suricata | cut -d' ' -f1); do
   p=$(systemctl show -P MainPID $u); [ "$p" -gt 0 ] && awk -v u=${u%.service} '/VmHWM/ {h=int($2/1024)} /VmRSS/ {r=int($2/1024)} END {printf "%s %d (pico %d)  ", u, r, h}' /proc/$p/status; done

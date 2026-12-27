@@ -369,6 +369,21 @@ def test_pause_that_fails_is_undone(monkeypatch, tmp_path):
     assert D.paused_until() is None
 
 
+@pytest.mark.parametrize("method, says", [("POST", "continua funcionando como antes"), ("DELETE", "vai tentar de novo sozinho")])
+def test_a_pause_that_fails_says_so_in_words(monkeypatch, tmp_path, method, says):
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+    from argos import auth
+    monkeypatch.setattr(D, "PAUSE", tmp_path / "p.json")
+    monkeypatch.setattr(auth, "require_admin", lambda request: "admin")
+    m, ctx = D.DnsModule(), SimpleNamespace(state={}, get_config=config, store=None)
+    monkeypatch.setattr(m, "_sync", lambda ctx: (_ for _ in ()).throw(RuntimeError("DNS: unbound")))
+    app = FastAPI()
+    app.include_router(m.router(None, ctx))
+    r = TestClient(app).request(method, "/pause", json={"minutes": 5} if method == "POST" else None)
+    assert r.status_code == 503 and says in r.json()["detail"] and "unbound" not in r.text
+
+
 def test_services_data():
     ids = [s["id"] for s in D.module.services()]
     assert len(ids) == len(set(ids)) > 50

@@ -408,6 +408,23 @@ def test_totp_rfc6238():
     assert auth.totp(secret, 59 // 30) == "287082" and auth.totp(secret, 1111111109 // 30) == "081804"
     step = auth.totp_step(secret, auth.totp(secret, int(time.time()) // 30))
     assert step and auth.totp_step(secret, auth.totp(secret, step), after=step) is None
+    for drift, good in ((-60, False), (-30, True), (30, True), (60, False)):       # the clock of the phone
+        assert bool(auth.totp_step(secret, auth.totp(secret, (int(time.time()) + drift) // 30))) is good
+
+
+@pytest.mark.parametrize("word", ["ação é ótima", "a $HOME `id` $(id)", "aspas \"duplas\" e 'simples'", " espaço nas pontas ", "\\barra\\ %s 😀"])
+def test_any_password_from_the_terminal_opens_the_panel_and_keeps_the_rest(e, tmp_path, monkeypatch, word):
+    from argos import __main__ as main
+    e.apply(config("cartório"), "admin", "x", confirm=False)
+    before = eng.as_dict(e.current()[1])
+    user = before["system"]["users"][0]["username"]
+    monkeypatch.setattr(main.sys, "stdin", __import__("io").StringIO(word + "\n"))
+    main.cmd_passwd(e, types.SimpleNamespace(user=user))
+    after = eng.as_dict(e.current()[1])
+    auth.Auth(lambda: e.current()[1], tmp_path / "t").login("10.0.0.1", user, word)
+    for doc in (before, after):
+        doc["system"]["users"][0].pop("password_hash")
+    assert before == after                            # nothing else changed
 
 
 def test_throttle(tmp_path, monkeypatch):
