@@ -6,6 +6,7 @@ in a VM. A small nft table does what the firewall and devices modules do: NAT, c
 """
 import pathlib
 import socket
+import struct
 import subprocess
 import sys
 import threading
@@ -74,8 +75,12 @@ def serve():
 
 
 def client(way, source, dest, port, flows):
-    """Prints kbit/s, leaving the first second out."""
-    total, start = [0], time.time()
+    """Prints kbit/s, leaving the first second out. Upload is what the other side confirmed: send() also counts what
+    only went to the queue of this machine, and that hides or invents a ceiling."""
+    total, start, open_ = [0], time.time(), []
+
+    def confirmed():
+        return sum(struct.unpack_from("Q", s.getsockopt(socket.IPPROTO_TCP, socket.TCP_INFO, 128), 120)[0] for s in open_)
 
     def one():
         s = socket.socket()
@@ -83,6 +88,7 @@ def client(way, source, dest, port, flows):
         s.bind((source, 0))
         s.connect((dest, int(port)))
         s.sendall(way.encode())
+        open_.append(s)
         while time.time() < start + SECONDS + 1:
             n = len(s.recv(65536)) if way == "d" else s.send(bytes(8192))
             if time.time() > start + 1:
@@ -90,6 +96,12 @@ def client(way, source, dest, port, flows):
     threads = [threading.Thread(target=one, daemon=True) for _ in range(int(flows))]
     for t in threads:
         t.start()
+    if way == "u":
+        time.sleep(max(0, start + 1 - time.time()))
+        before = confirmed()
+        time.sleep(SECONDS)
+        print((confirmed() - before) * 8 // 1000 // SECONDS)
+        return
     for t in threads:
         t.join(SECONDS + 3)
     print(total[0] * 8 // 1000 // SECONDS)
