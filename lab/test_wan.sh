@@ -138,10 +138,10 @@ lab link "$LAB" fw1 wan1 on
 echo "== DHCP on wan1"
 lab ssh "$LAB" isp 'pkill dnsmasq; dnsmasq --port=0 --interface=wan1 --bind-interfaces --dhcp-range=10.10.2.100,10.10.2.120,2m --dhcp-option=3,10.10.2.1'
 r=$(apply dhcp); [ "$r" = ok ]; check "apply ($r)" $?
-fw 'for i in $(seq 100); do ip route show table 102 | grep -q "via 10.10.2.1 dev wan1" && break; sleep .2; done; ip -br a show wan1 | grep -q "10.10.2.1[01]" && ! ip -br a show wan1 | grep -q 10.10.2.2/ && ip route show table 102 | grep -q "via 10.10.2.1 dev wan1"'; check "address and gateway from the lease, old address gone" $?
+fw 'for i in $(seq 100); do ip route show table 102 | grep -q "via 10.10.2.1 dev wan1" && break; sleep .2; done; ip -br a show wan1 | grep -q "10.10.2.1[0-2]" && ! ip -br a show wan1 | grep -q 10.10.2.2/ && ip route show table 102 | grep -q "via 10.10.2.1 dev wan1"'; check "address and gateway from the lease, old address gone" $?
 fw 'for i in $(seq 100); do ip rule | grep -q "^1102:" && exit 0; sleep .1; done; exit 1'; check "DHCP link ready within 10 s of its lease" $?
 T0=$(now); lab link "$LAB" fw1 wan0 off; wait_event 'Link 1 caiu' 20 >/dev/null; sleep 1
-w=$(client 'python3 /root/c.py spread'); [[ "$w" == 10.10.2.1[01]? ]]; check "traffic leaves by the DHCP link ($w)" $?
+w=$(client 'python3 /root/c.py spread'); [[ "$w" == 10.10.2.1[0-2]? ]]; check "traffic leaves by the DHCP link ($w)" $?
 lab link "$LAB" fw1 wan0 on
 
 echo "== MAC address and link aggregation"
