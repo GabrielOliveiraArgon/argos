@@ -12,7 +12,7 @@ bad() { echo "FAIL $1"; FAILED=1; }
 is() { if [[ "$2" == $3 ]]; then ok "$1"; else bad "$1: got '$2', wanted '$3'"; fi; }
 [ -n "${KEEP:-}" ] || trap 'lab down "$N" >/dev/null 2>&1' EXIT
 
-lab up "$N" fw1 client isp || exit 2
+ARGOS_LAB_MEM=1024 lab up "$N" fw1 && lab up "$N" client isp || exit 2     # the smallest machine that holds the 200 thousand domains below
 lab ssh "$N" fw1 mkdir -p /opt/argos/argos
 lab push "$N" fw1 "$HERE/argos/" /opt/argos/argos/ || exit 2
 lab push "$N" fw1 "$HERE/packaging/units/argos-locked@.service" /etc/systemd/system/ && lab push "$N" fw1 "$HERE/packaging/units/argos-doh.service" /etc/systemd/system/ || exit 2
