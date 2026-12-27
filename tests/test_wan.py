@@ -314,6 +314,27 @@ def test_connections_of_a_lost_link_wait_for_another_one(monkeypatch):
     assert len(ran) == 2                             # the same link came back: its connections go on
 
 
+def test_main_link_takes_its_connections_back(monkeypatch):
+    ran = []
+    monkeypatch.setattr(wan, "cmd", lambda *a, **k: ran.append(a[5]) or "")
+    w, a, b = wan.Wan(), link(1), link(2)
+    w.links = [a, b]
+
+    def turn(first, second, up=True):
+        def sync():
+            a.active, b.active = second == a, second == b
+        monkeypatch.setattr(w, "_sync", sync)
+        a.active, b.active, a.up, b.up = first == a, first == b, True, up
+        w._change([])
+    turn(b, a)
+    assert not ran                                   # only when asked for
+    a.take_back = True
+    turn(b, a)
+    assert ran == ["0x2000102/0x2000fff"]            # what came by that link, or by a rule, has no such bit
+    turn(a, a), turn(a, b)
+    assert len(ran) == 1
+
+
 def test_ipv6_over_pppoe_uses_the_session_as_next_hop(tmp_path, monkeypatch):
     monkeypatch.setattr(wan, "SYS", tmp_path)
     for dev in "ppp_w1", "eth1":
@@ -321,7 +342,7 @@ def test_ipv6_over_pppoe_uses_the_session_as_next_hop(tmp_path, monkeypatch):
         (tmp_path / dev / "carrier").write_text("1\n")
         (tmp_path / dev / "flags").write_text("0x1091\n")
     gw = SimpleNamespace(id="g", address="ra", monitor="2001:4860:4860::8888", description="", interval_s=1,
-                         loss_down_pct=20, latency_down_ms=500, tier=1, weight=1)
+                         loss_down_pct=20, latency_down_ms=500, tier=1, weight=1, take_back=False)
     ppp, cable = wan.Link(1, gw, "ppp_w1"), wan.Link(2, gw, "eth1")
     ppp.look(), cable.look()
     assert (ppp.hop, ppp.via, cable.hop) == (wan.DIRECT, None, None)     # no router announced on the cable

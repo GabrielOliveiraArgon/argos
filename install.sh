@@ -76,7 +76,7 @@ uninstall() {
 }
 
 install_packages() {
-    local u p missing=""
+    local u p gone missing=""
     # Masked first, so that none of them starts with its default configuration during apt.
     for u in $DISTRO_UNITS; do systemctl mask --now "$u.service" >/dev/null 2>&1 || true; done
     for p in $PACKAGES; do
@@ -86,6 +86,10 @@ install_packages() {
     say "Instalando os pacotes do Debian:$missing"
     export DEBIAN_FRONTEND=noninteractive
     apt-get update -q
+    # Another program that keeps the clock would leave to make room for chrony. Only Debian's default may go.
+    # shellcheck disable=SC2086
+    gone=$(apt-get -s install --no-install-recommends $missing | awk '$1 == "Remv" && $2 != "systemd-timesyncd" { print $2 }' | xargs)
+    [ -z "$gone" ] || die "Para instalar o ARGOS, o Debian removeria: $gone. Remova você mesmo, se puder ficar sem, e rode de novo."
     # shellcheck disable=SC2086
     apt-get install -yq --no-install-recommends $missing </dev/null
 }
@@ -184,7 +188,27 @@ stop_network_manager() {
 }
 
 at_exit() {
+    set +e                                     # a closed terminal, or an impatient Ctrl+C, must not stop this half way
+    trap '' HUP INT TERM PIPE
     rm -rf "$WORK"
+    if [ -n "$FRESH" ]; then                   # a first installation that did not finish leaves nothing running
+        say "A instalação não terminou. Desfazendo, para a rede voltar ao que era"
+        uninstall "$FRESH_CONFIG" >/dev/null 2>&1 || true
+        sysctl -qw net.ipv4.ip_forward="$FORWARDED" || true
+        # Whoever kept the network before takes the cards back now, not at the next boot.
+        networkctl reload >/dev/null 2>&1 || true
+        if command -v ifup >/dev/null; then ifup -a >/dev/null 2>&1; ifup -a --allow=hotplug >/dev/null 2>&1; fi
+        # What somebody had typed in by hand is in no file. What is already there is left alone.
+        sleep 3
+        ip addr restore <"$ROUTES/addr" 2>/dev/null
+        ip route restore <"$ROUTES/route4" 2>/dev/null
+        ip -6 route restore <"$ROUTES/route6" 2>/dev/null
+        rm -rf "$ROUTES"
+        systemctl unmask --runtime $NM_UNITS >/dev/null 2>&1 || true
+        local u
+        for u in $WERE_ON; do systemctl enable --now "$u" >/dev/null 2>&1 || true; done
+        return 0
+    fi
     [ -n "$NM_STOPPED" ] || return 0           # not finished: the network goes back to how it was
     systemctl unmask --runtime $NM_UNITS >/dev/null 2>&1 || true
     systemctl start NetworkManager || true
@@ -240,17 +264,36 @@ main() {
     if [ -n "$answers" ] && [ ! -r "$answers" ]; then die "Não encontrei o arquivo $answers."; fi
     if [ -n "$source" ] && [ ! -e "$source" ]; then die "Não encontrei $source."; fi
     # The updater checks the release's signature; a plain download does not.
-    if [ -e /etc/argos/config.json ] && [ -z "$source" ]; then
+    # Without the program, the configuration is what an uninstall left: install again, and it is used.
+    if [ -e /etc/argos/config.json ] && [ -e "$DEST/current/argos/updater.py" ] && [ -z "$source" ]; then
         say "O ARGOS já está instalado. Procurando uma versão nova assinada"
         PYTHONPATH=$DEST/current exec /usr/bin/python3 -P -m argos.updater now
     fi
 
     WORK=$(mktemp -d)
     NM_STOPPED=""
+    FRESH="" WERE_ON="" FRESH_CONFIG="" FORWARDED=0 ROUTES=""
+    if [ ! -e "$DEST/current" ]; then
+        FRESH=1
+        # The answers of an attempt that failed go with it, or the next one would not listen to new ones.
+        [ -e /etc/argos/config.json ] || FRESH_CONFIG=1
+        FORWARDED=$(cat /proc/sys/net/ipv4/ip_forward)
+        ROUTES=$(mktemp -d)
+        ip addr save >"$ROUTES/addr" 2>/dev/null || true
+        ip -4 route save table main >"$ROUTES/route4" 2>/dev/null || true
+        ip -6 route save table main >"$ROUTES/route6" 2>/dev/null || true
+        local u
+        for u in $DISTRO_UNITS systemd-resolved NetworkManager; do
+            if systemctl is-active -q "$u"; then WERE_ON="$WERE_ON $u"; fi
+        done
+    fi
     trap at_exit EXIT
-    # 2 GB of RAM show up as a little less here.
-    if [ "$(awk '/^MemTotal/ { print $2 }' /proc/meminfo)" -lt 1800000 ]; then
-        say "Aviso: esta máquina tem menos de 2 GB de memória, o recomendado para o ARGOS. A instalação continua."
+    # 1 and 2 GB of RAM show up as a little less here.
+    local memory; memory=$(awk '/^MemTotal/ { print $2 }' /proc/meminfo)
+    if [ "$memory" -lt 900000 ]; then
+        say "Aviso: esta máquina tem menos de 1 GB de memória, o mínimo recomendado para o ARGOS. A instalação continua, mas as listas de bloqueio que não couberem ficam de fora, com um aviso no painel."
+    elif [ "$memory" -lt 1800000 ]; then
+        say "Esta máquina tem menos de 2 GB de memória. O ARGOS funciona, mas a detecção de invasões fica indisponível."
     fi
     umask 022                                 # the monitoring agent, not root, reads its checks in here
     install_packages
@@ -279,6 +322,8 @@ main() {
         for old in "$RELEASES"/*; do
             case $(basename "$old") in "$VERSION" | "$PREVIOUS") ;; *) rm -rf "$old" ;; esac
         done
+        FRESH=""
+        rm -rf "$ROUTES"
         say "ARGOS atualizado para a versão $VERSION."
         return
     fi
@@ -295,6 +340,8 @@ main() {
     systemctl start argos-firewall
     systemctl restart argos
     panel_answers || die "O painel não respondeu. Veja: journalctl -u argos"
+    FRESH=""
+    rm -rf "$ROUTES"
     if [ -e /etc/argos/setup.token ]; then
         say "Abra https://$(hostname -I | cut -d' ' -f1):8443 e use este código: $(cat /etc/argos/setup.token)"
     else

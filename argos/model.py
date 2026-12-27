@@ -11,10 +11,11 @@ import hashlib
 import ipaddress
 import json
 import re
-from typing import Dict, List, Literal, NamedTuple, Optional
+from datetime import datetime
+from typing import Dict, List, Literal, NamedTuple, Optional, Tuple
 
 # shortcut: pydantic 2 carries version 1 inside it, in Debian 13 too. Move to 2 when a base drops pydantic.v1.
-from pydantic.v1 import BaseModel, Extra, Field, root_validator, validator
+from pydantic.v1 import BaseModel, Extra, Field, constr, root_validator, validator
 
 from .unbound_filter import expression
 
@@ -217,6 +218,7 @@ class Gateway(Item):
     latency_down_ms: int = Field(800, ge=10, le=10000)
     tier: int = Field(1, ge=1, le=5)                 # lowest tier that is up carries traffic
     weight: int = Field(1, ge=1, le=100)             # share between gateways of the same tier
+    take_back: bool = False                          # when traffic returns to it, end what is still open on the link that stood in
 
     @validator("address", "monitor")
     def _ip(cls, v, field):
@@ -278,6 +280,15 @@ class Schedule(M):
     days: List[int] = Field([0, 1, 2, 3, 4, 5, 6], min_items=1)   # 0 = Monday
     start: str = Field("00:00", regex=r"^([01]\d|2[0-3]):[0-5]\d\Z")
     end: str = Field("23:59", regex=r"^([01]\d|2[0-3]):[0-5]\d\Z")  # end < start crosses midnight
+    also: List[constr(regex=r"^([01]\d|2[0-3]):[0-5]\d-([01]\d|2[0-3]):[0-5]\d\Z")] = Field([], max_items=8)   # more periods, same days
+
+    def spans(self) -> List[Tuple[str, str]]:
+        return [(self.start, self.end), *(tuple(s.split("-")) for s in self.also)]
+
+    def covers(self, now: datetime) -> bool:
+        t, day = now.strftime("%H:%M"), now.weekday()
+        return any(day in self.days and a <= t <= b if a <= b else
+                   (day in self.days and t >= a) or ((day - 1) % 7 in self.days and t <= b) for a, b in self.spans())
 
     @validator("days", each_item=True)
     def _d(cls, v):
@@ -445,7 +456,7 @@ class DnsPolicy(Item):
     """Filtering for a group of clients. The policy with id "default" covers everyone else."""
     name: str = Field(..., max_length=60)           # free text: never emit
     _name = validator("name", allow_reuse=True)(one_line)
-    clients: List[str] = []                          # addresses or networks; most specific wins
+    clients: List[str] = []                          # MACs, addresses or networks; a MAC wins, then the most specific
     filtering: bool = True
     blocklists: List[str] = []                       # Blocklist ids
     blocked_domains: List[str] = Field([], max_items=50000)   # a domain covers its subdomains
@@ -458,7 +469,11 @@ class DnsPolicy(Item):
     safe_search: bool = False
     schedule: Optional[Schedule] = None              # filter only in this period; None: always
 
-    @validator("clients", "allowed_addresses", each_item=True)
+    @validator("clients", each_item=True)
+    def _m(cls, v):
+        return v.lower() if re.match(MAC, v) else norm_net(v)
+
+    @validator("allowed_addresses", each_item=True)
     def _c(cls, v):
         return norm_net(v)
 

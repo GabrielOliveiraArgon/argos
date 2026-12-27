@@ -4,7 +4,7 @@ import { api, qs } from "../api.js";
 import { S, edit, typed, canEdit, newId, saveItem } from "../state.js";
 import { actions, addBtn, onOff, tryEdit } from "../crud.js";
 import { pauseButton } from "../pause.js";
-import { V, domainOf, isDomain, dateTime, plural, num } from "../format.js";
+import { V, hours, domainOf, isDomain, dateTime, plural, num } from "../format.js";
 
 const lists = (c) => c.dns.blocklists, recs = (c) => c.dns.records, zones = (c) => c.dns.forward_zones, pols = (c) => c.dns.policies;
 const DAYS = ["seg", "ter", "qua", "qui", "sex", "sáb", "dom"];
@@ -64,7 +64,8 @@ function sites(body, ctx, acts) {
     if (!isDomain(name) || !name) return mount(result, note("bad", "Informe um domínio, como exemplo.com.br."));
     if (c.value.trim() && V.ip(c.value.trim())) return mount(result, note("bad", V.ip(c.value.trim())));
     await load(result, () => api("dns/check" + qs({ domain: name, client: c.value.trim() })), (r) => note(r.status === "blocked" ? "warn" : "", h("strong", `${name} está ${r.status === "blocked" ? "bloqueado" : "liberado"}`), h("p", `${dnsReason(r) || "Nenhum bloqueio se aplica"}. Política: ${pols(S.base).find((p) => p.id === r.policy)?.name || r.policy}.`)), ctx.signal);
-  } }, h("div.inline", h("input.input", { placeholder: "exemplo.com.br", "aria-label": "Domínio para testar" }), h("input.input", { placeholder: "IP (opcional)", "aria-label": "IP do computador, opcional" })), h("div", btn("Testar", () => check.requestSubmit(), { ic: "search" })), result);
+  } }, h("div.inline", h("input.input", { placeholder: "exemplo.com.br", "aria-label": "Domínio para testar" }), h("input.input", { placeholder: "IP (opcional)", "aria-label": "IP do computador, opcional" })), h("div.row", btn("Testar", () => check.requestSubmit(), { ic: "search" }), S.session.role === "admin" && btn("Limpar da memória", (e) => forget(e.currentTarget), { kind: "ghost", k: "forget" })), result);
+  const forget = (el) => { const name = toDomain(check.querySelector("input").value); if (!isDomain(name) || !name) return mount(result, note("bad", "Informe um domínio, como exemplo.com.br.")); return busy(el, async () => { await api("dns/forget", { domain: name }); mount(result, note("", `O ARGOS esqueceu as respostas de ${name} e dos subdomínios. A próxima consulta busca de novo.`)); }); };
   const setMode = async (to) => {
     const p = pols(S.draft).find((x) => x.id === policy); let off = [];
     const ok = await ask(to === "deny" ? "Bloquear tudo, menos o liberado" : "Liberar tudo, menos o bloqueado", to === "deny" ? `Em ${p.name}, só vão abrir os sites liberados, que hoje são ${num(p.allowed_domains.length)}. Depois da troca, confira o Perfil de cartório: ele libera de uma vez o que o trabalho precisa.` : `Em ${p.name}, vai abrir todo site que não estiver bloqueado. As liberações amplas do perfil, como Google e Microsoft, saem da lista porque neste modo não são necessárias.`, "Trocar o modo", { danger: false });
@@ -130,7 +131,7 @@ function policyForm(x) {
   v.sched = !!v.schedule; v.schedule ??= { days: [0, 1, 2, 3, 4], start: "08:00", end: "18:00" };
   sheet(x ? `Política ${x.name}` : "Nova política", [
     { k: "name", label: "Nome", req: true, len: 60, ph: "Ex.: Recepção" },
-    ...(def ? [] : [{ k: "clients", label: "Computadores", type: "list", req: true, check: V.net, ph: "192.168.0.20\n192.168.0.64/27", help: "IPs ou redes. O mais específico vence." }]),
+    ...(def ? [] : [{ k: "clients", label: "Computadores", type: "list", req: true, check: V.who, ph: "192.168.0.20\n192.168.0.64/27\n3c:52:82:10:aa:01", help: "IPs, redes ou MACs. O MAC acompanha o aparelho mesmo quando o IP muda, desde que não haja um roteador entre ele e o ARGOS. Depois do MAC, o mais específico vence." }]),
     { k: "filtering", label: "Filtrar sites", type: "switch", help: "Desligado, o grupo fica isento e acessa tudo. Use para servidores." },
     { k: "default_action", label: "Modo", type: "seg", opts: [["deny", "Bloquear tudo, menos o liberado"], ["allow", "Liberar tudo, menos o bloqueado"]], if: (o) => o.filtering },
     { k: "only_resolved", label: "Barrar o acesso direto por IP", type: "switch", if: (o) => o.filtering && o.default_action === "deny", help: "Impede contornar o bloqueio digitando um IP ou usando um programa que não consulta nomes." },
@@ -139,12 +140,13 @@ function policyForm(x) {
     { k: "blocklists", label: "Listas", type: "checks", opts: lists(S.draft).map((l) => [l.id, l.name]), if: (o) => o.filtering }, { k: "safe_search", label: "Busca segura", type: "switch", if: (o) => o.filtering },
     { k: "sched", label: "Filtrar só em certos horários", type: "switch", if: (o) => o.filtering, off: false }, { k: "schedule.days", label: "Dias", type: "checks", req: true, opts: DAYS.map((d, i) => [i, d]), if: (o) => o.filtering && o.sched },
     { k: "schedule.start", label: "Das", type: "time", req: true, if: (o) => o.filtering && o.sched }, { k: "schedule.end", label: "Até", type: "time", req: true, if: (o) => o.filtering && o.sched },
+    { k: "schedule.also", label: "Outros horários no mesmo dia", type: "list", rows: 2, ph: "13:00-18:00", check: V.spans, help: "Um por linha, para pular o almoço, por exemplo.", if: (o) => o.filtering && o.sched },
   ], v, async (o) => { const off = leaving(x, o.default_action) ? await broad(x) : []; await edit((c) => { const { sched, ...p } = o; if (!sched) p.schedule = null; if (off.length) p.allowed_domains = pols(c).find((y) => y.id === x.id).allowed_domains.filter((d) => !off.includes(d)); saveItem(pols(c), { enabled: true, ...x, ...p, id: x?.id || newId("p") }); }); });
 }
 function policies(body, ctx) {
   ctx.draw(() => mount(body, panel("Políticas", table([
     { label: "Política", full: true, cell: (p) => [h("a", { href: `#/sites//${p.id}` }, h("strong", p.name)), h("span.sub", p.id === "default" ? "Vale para quem não está em outro grupo" : p.clients.join(", "))] },
-    { label: "Modo", cell: (p) => [!p.filtering ? tag("Isento", "warn") : p.default_action === "deny" ? tag("Restrito", "good", "shield") : tag("Comum", "info"), p.schedule && h("span.sub", `${p.schedule.start} às ${p.schedule.end}`)] }, { label: "Listas", cell: (p) => p.blocklists.map((id) => lists(S.draft).find((l) => l.id === id)?.name).join(", ") || "Nenhuma" },
+    { label: "Modo", cell: (p) => [!p.filtering ? tag("Isento", "warn") : p.default_action === "deny" ? tag("Restrito", "good", "shield") : tag("Comum", "info"), p.schedule && h("span.sub", hours(p.schedule))] }, { label: "Listas", cell: (p) => p.blocklists.map((id) => lists(S.draft).find((l) => l.id === id)?.name).join(", ") || "Nenhuma" },
     { label: "Sites próprios", cell: (p) => [`${num(p.blocked_domains.length)} bloqueados`, h("span.sub", plural(p.allowed_domains.length, "liberado", "liberados"), p.blocked_patterns.length > 0 && `, ${plural(p.blocked_patterns.length, "expressão", "expressões")}`)] }, { label: "Serviços", cell: (p) => (p.blocked_services.length ? plural(p.blocked_services.length, "bloqueado", "bloqueados") : "Nenhum") },
     { label: "", cls: "act", cell: (p) => (p.id === "default" ? canEdit() && iconBtn("edit", "Editar a política Todos", () => policyForm(p), { k: "e" + p.id }) : actions(p.name, pols, p, policyForm)) },
   ], pols(S.draft)), { flush: true, sub: "Regras diferentes para a diretoria, a recepção ou os visitantes.", actions: [addBtn("Nova política", () => policyForm())] })));
@@ -163,7 +165,7 @@ function blocklists(body, ctx) {
   const get = async () => { try { info = Object.fromEntries((await api("dns/lists")).map((l) => [l.id, l])); error = null; } catch (e) { error = e; } if (!ctx.signal.aborted) draw(); };
   const draw = () => mount(body, error && note("bad", `Não foi possível ver a situação das listas. ${error.message} `, btn("Tentar de novo", get, { kind: "sm" })), panel("Listas de sites", table([
     { label: "", cls: "keep", cell: (l) => onOff(l.name, lists, l) }, { label: "Lista", full: true, cell: (l) => [h("strong", l.name), " ", l.beats_allowed && tag("Perigo", "bad", "block"), l.allows && tag("Libera", "good", "check"), h("span.sub.break", l.url)] },
-    { label: "Domínios", cls: "r", cell: (l) => (info?.[l.id] ? num(info[l.id].entries) : info || error ? "–" : "…") }, { label: "Atualizada", cell: (l) => { const i = info?.[l.id]; return !i ? h("span.muted", "após aplicar") : i.error ? [tag("Falhou", "bad"), h("span.sub", i.error)] : dateTime(i.updated); } },
+    { label: "Domínios", cls: "r", cell: (l) => (info?.[l.id] ? [num(info[l.id].entries), info[l.id].unused > 0 && h("span.sub", plural(info[l.id].unused, "linha não usada", "linhas não usadas"))] : info || error ? "–" : "…") }, { label: "Atualizada", cell: (l) => { const i = info?.[l.id]; return !i ? h("span.muted", "após aplicar") : i.error ? [tag("Falhou", "bad"), h("span.sub", i.error)] : dateTime(i.updated); } },
     { label: "", cls: "act", cell: (l) => canEdit() && [iconBtn("edit", `Editar ${l.name}`, () => listForm(l), { k: "e" + l.id }), iconBtn("trash", `Remover ${l.name}`, () => removeList(l), { k: "x" + l.id })] },
   ], lists(S.draft), { rowProps: (l) => ({ class: l.enabled ? null : "off" }), empty: empty("Nenhuma lista cadastrada", "Listas trazem milhares de domínios para bloquear ou liberar, mantidas por terceiros e atualizadas sozinhas.", addBtn("Adicionar lista", () => listForm())) }),
   { flush: true, sub: `Atualizadas a cada ${S.draft.dns.list_update_hours} horas. Se um download falhar, a última cópia boa continua valendo.`, actions: [S.session.role === "admin" && lists(S.draft).length > 0 && btn("Atualizar agora", (e) => busy(e.currentTarget, async () => { await api("dns/lists/update", {}); toast("Atualização iniciada."); setTimeout(get, 3000); }), { ic: "refresh", kind: "sm", k: "upd" }), addBtn("Adicionar lista", () => listForm(), "primary sm")] }));
@@ -172,7 +174,7 @@ function blocklists(body, ctx) {
 
 // ---------- local names ----------
 const recForm = (x) => sheet(x ? "Editar nome" : "Novo nome local", [{ k: "name", label: "Nome", req: true, map: domainOf, check: V.domain, ph: "servidor.lan", help: "Um nome criado aqui passa na frente das listas de bloqueio: se estiver em uma delas, deixa de ser bloqueado." }, { k: "type", label: "Tipo", type: "seg", opts: [["A", "IPv4"], ["AAAA", "IPv6"], ["CNAME", "Outro nome"], ["TXT", "Texto (TXT)"], ["MX", "E-mail (MX)"], ["SRV", "Serviço (SRV)"]], help: "Um nome pode ter mais de um registro." },
-  { k: "value", label: "Destino", req: true, if: (o) => o.type !== "TXT", check: (v, o) => (o.type === "A" ? V.ip4(v) : o.type === "AAAA" ? V.ip(v) : v.startsWith("*.") ? "Não use asterisco aqui." : V.domain(v)), ph: "192.168.0.10", help: "Um IP ou, em nome, e-mail e serviço, o nome do servidor." },
+  { k: "value", label: "Destino", req: true, if: (o) => o.type !== "TXT", check: (v, o) => (o.type === "A" ? V.ip4(v) : o.type === "AAAA" ? V.ip(v) : v.startsWith("*.") ? "Não use asterisco aqui." : V.domain(v)), ph: "192.168.0.10", help: "Um IP ou, em nome, e-mail e serviço, o nome do servidor. Para um nome dentro de um curinga continuar com o endereço da internet, crie-o como Outro nome apontando para ele mesmo." },
   { k: "text", label: "Texto", req: true, len: 255, if: (o) => o.type === "TXT", check: (v) => (/^[ !#-\[\]-~]{1,255}$/.test(v) ? null : "Use só letras sem acento, números e sinais, sem aspas nem barra invertida.") },
   { k: "port", label: "Porta do serviço", type: "number", min: 1, max: 65535, req: true, if: (o) => o.type === "SRV", off: null },
   { k: "priority", label: "Prioridade", type: "number", min: 0, max: 65535, req: true, if: (o) => ["MX", "SRV"].includes(o.type), off: 10, help: "O menor número é tentado primeiro." }, { k: "weight", label: "Peso", type: "number", min: 0, max: 65535, req: true, if: (o) => o.type === "SRV", off: 0, help: "Divide o uso entre servidores de mesma prioridade." },

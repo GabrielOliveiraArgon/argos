@@ -4,7 +4,7 @@ Firewall, filtro de sites e alta disponibilidade para Debian 13, com painel web.
 
 ## Instalar
 
-Em um Debian 13 com pelo menos duas placas de rede e 2 GB de memória (de preferência sem área de trabalho; se houver, o ARGOS assume a rede no lugar do NetworkManager):
+Em um Debian 13 com pelo menos duas placas de rede e 1 GB de memória, ou 2 GB para usar a detecção de invasões (de preferência sem área de trabalho; se houver, o ARGOS assume a rede no lugar do NetworkManager):
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/GabrielOliveiraArgon/argos/main/install.sh | sudo bash
@@ -100,7 +100,9 @@ Se o arquivo de regras estiver corrompido, o ARGOS bloqueia tudo.
 
 - Memória: com a configuração básica, 100 mil conexões e 200 mil sites bloqueados, o firewall usou cerca de
   640 MB em uma máquina virtual. Os pacotes opcionais somam a isso. A detecção de intrusão chegou a 854 MB ao recarregar
-  as regras: com ela, a estimativa é de 2 GB no mínimo e 4 GB recomendados.
+  as regras: ela só liga em um firewall com 2 GB ou mais, e 4 GB são recomendados.
+- Listas de bloqueio que não cabem na memória ficam de fora, com um aviso no painel. Cabem cerca de 230 mil sites com
+  1 GB, 750 mil com 2 GB e 390 mil com 2 GB e a detecção de intrusão ligada. As listas de golpes entram primeiro.
 - Velocidade com a detecção de intrusão, em uma máquina virtual de 1 processador: 104 Mbit/s, contra 123 sem ela.
 - Quando um firewall cai, um site aberto pela primeira vez nos últimos segundos pode precisar de uma nova tentativa.
 - Em grupos restritos, sites que dividem o mesmo endereço (CDN) abrem juntos para quem forja o nome de propósito.
@@ -110,3 +112,9 @@ Se o arquivo de regras estiver corrompido, o ARGOS bloqueia tudo.
 - Quem tem o perfil de consulta não troca a própria senha: o administrador troca em Sistema, Usuários.
 - Trocar o MAC de uma placa em máquina virtual do VirtualBox com placa virtio só funciona com a placa em modo promíscuo
   dentro do Debian (`ip link set PLACA promisc on`).
+
+## Licença
+
+O ARGOS é livre para usar, mudar e distribuir, sob a licença [MIT](LICENSE). A fonte Commissioner, em `web/fonts`, segue a
+[SIL Open Font License 1.1](web/fonts/OFL.txt). As listas de bloqueio, as regras de detecção e os pacotes do Debian são
+baixados de quem os publica, na instalação ou depois, e cada um segue a sua própria licença.

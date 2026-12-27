@@ -44,6 +44,7 @@ PROTO, METRIC_DOWN = "242", 9999
 RULES = 1400
 SETTLE_S, STATUS_S = 3, 10
 HANDSHAKE_S = 180                                # WireGuard renews the session every 2 minutes while there is traffic
+SILENT_S = 45
 MODERN = "AES-256-GCM:AES-128-GCM:CHACHA20-POLY1305"
 DIGESTS, OLD_CIPHERS = (OvpnLink.__fields__[n].type_.__args__ for n in ("auth", "fallback_cipher"))
 
@@ -245,6 +246,7 @@ charon {
     install_routes = no
     install_virtual_ip = no
     retransmit_timeout = 2
+    retransmit_base = 1.4
     retransmit_tries = 4
     plugins {
         include strongswan.d/charon/*.conf
@@ -626,6 +628,7 @@ class Vpn:
     def __init__(self):
         self.cfg, self.state = None, {}
         self.dirty, self.live, self.problems = set(), {}, []
+        self.heard = {}                          # site called by name: (bytes received, when they last grew)
         self.serving = False
         self.clean = False                       # nothing of ours is left in the system
         self.lock = threading.Lock()             # apply runs in the engine's thread
@@ -868,10 +871,14 @@ class Vpn:
     def _resolve(self, t, rows):
         """A site called by name: WireGuard would resolve it only once, and the address behind it may change."""
         for p in peers(t):
-            if not p.endpoint or rows[p.id]["online"]:
+            host, port = host_port(p.endpoint) if p.endpoint else ("", "")
+            if not host or is_address(host):
                 continue
-            host, port = host_port(p.endpoint)
-            if is_address(host):
+            # A handshake stands for three minutes after the site is gone: what stopped arriving tells much sooner.
+            rx, now = rows[p.id]["rx"], time.monotonic()
+            if self.heard.get(p.public_key, (None,))[0] != rx:
+                self.heard[p.public_key] = (rx, now)
+            if rows[p.id]["online"] and now - self.heard[p.public_key][1] < SILENT_S:
                 continue
             try:
                 found = socket.getaddrinfo(host, int(port), type=socket.SOCK_DGRAM)[0][4][0]
@@ -889,8 +896,20 @@ class Vpn:
                 ctx.store.event("info", "vpn", f"VPN {id_} conectada.", {"vpn": id_})
         self.live = live
 
-    def _hurry(self):
+    def _hurry(self, again=False):
         """The internet moved to another link: call the servers again now instead of waiting for the timeout."""
+        # WireGuard answers from the address it was last reached at, so a site stays on the stand-in link for good.
+        for t in in_use(self.cfg)[0]:
+            seen = parse_wg(cmd("wg", "show", device("wg", t), "dump", check=False))
+            for p in peers(t):
+                at = seen.get(p.public_key, {}).get("endpoint")
+                if p.endpoint and at:                # the same endpoint again: it forgets which address of ours it used
+                    known = ("wg", "set", device("wg", t), "peer", p.public_key)
+                    cmd(*known, "endpoint", at, "persistent-keepalive", 0, check=False)
+                    if p.keepalive_s:                # turned on again: one goes out now, and the site learns the new address
+                        cmd(*known, "persistent-keepalive", p.keepalive_s, check=False)
+        if again:
+            return
         for t in in_use(self.cfg)[2]:
             cmd("systemctl", "kill", "--signal=USR1", UNIT.format(device("oc", t)), check=False)
 
@@ -903,8 +922,10 @@ class Vpn:
         active = {k for k, g in ctx.state.get("gateways", {}).items() if g.get("active")}
         moved = self.gateways and active and active != self.gateways
         self.gateways = active or self.gateways
-        if moved and self.serving:
-            await asyncio.to_thread(self._hurry)
+        if moved:
+            self.moving_until = now + 5             # a packet of the site already on its way undoes it: insist
+        if self.serving and now < self.moving_until:
+            await asyncio.to_thread(self._hurry, not moved)
         return settled
 
     async def _tick_status(self, ctx, now):
@@ -917,7 +938,7 @@ class Vpn:
 
     async def run(self, ctx):
         self.state = ctx.state
-        self.role, self.gateways, self.settle_at, self.look_at = None, set(), 0.0, 0.0
+        self.role, self.gateways, self.settle_at, self.look_at, self.moving_until = None, set(), 0.0, 0.0, 0.0
         failing = {}
         while True:
             for step in self._tick, self._tick_status:       # apart: one broken tunnel must not hide the others

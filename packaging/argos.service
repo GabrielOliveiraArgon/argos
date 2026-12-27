@@ -2,6 +2,7 @@
 Description=ARGOS: firewall, filtro de DNS e alta disponibilidade
 After=network.target argos-firewall.service
 Wants=network.target
+StartLimitIntervalSec=0
 
 [Service]
 # The kernel killing one nft for lack of memory must not take the whole service down.

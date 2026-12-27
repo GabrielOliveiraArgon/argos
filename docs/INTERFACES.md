@@ -40,7 +40,10 @@ Complements ARCHITECTURE.md and wins where they differ. Only the integrator edit
 
 ## Known limits (the panel or the README says them)
 - A new block only counts for new connections; pausing or blocking a device also cuts the open ones.
-- Counters and per-source limits go back to zero when the rules are reloaded.
+- Counters go on when the rules are reloaded; per-source limits go back to zero.
+- Open connections meet the user's blocking rules again after each load, when a rule's hours begin or end and when a list changes.
+  Bits 0xff000 of the connection mark hold the edition of the rules that last let the connection pass (1 to 254, chosen by apply()),
+  and 0xff a connection that a rule ended. Every other writer keeps them. Taking a permission away does not end what is open.
 - A rule that ties a computer to an IPv4 gateway does not tie its IPv6, which follows the default route.
 - The recursive DNS mode with DNSSEC needs TCP 53 open to the internet at the provider; without it the network has no DNS. Not tested here.
 - Intrusion detection sees only routed traffic, not what is sent to ARGOS itself.
@@ -60,6 +63,8 @@ Complements ARCHITECTURE.md and wins where they differ. Only the integrator edit
 - When the prefix changes or is lost, the old one is announced with preferred lifetime 0 for up to 2 hours (RFC 9096), together with the new one.
   A smaller prefix than the subnets asked for is a warning; the subnets that fit still work.
 - The firewall declares `pd6_<wan id>` (ipv6_addr, flags interval) for each auto WAN, and masquerades IPv6 that leaves by it from any other source.
+- With fixed IPv6 addresses nobody says whose prefix the computers have. In automatic mode it is taken to be the one of the first tier:
+  what leaves by an IPv6 gateway of a later tier is masqueraded. `outbound` entries with IPv6 count in automatic mode too, also on a WAN.
   network fills the set. So a computer with the address of WAN1 still goes out by WAN2 in a failover. It also accepts DHCPv6 replies
   (UDP 546, from fe80::/10) and the ICMPv6 a link needs on those WANs. Nothing else enters: a delegated address is not an open door.
 - Filter groups go by address, and an automatic IPv6 address is unknown: it falls in "default". So these networks do not announce a DNS server
@@ -69,6 +74,8 @@ Complements ARCHITECTURE.md and wins where they differ. Only the integrator edit
 ## Marks
 - The outgoing gateway mark is set only on routed (forwarded) connections, not on ARGOS's own traffic.
 - Mask 0xfff belongs to the firewall: a new connection gets 0x100+n for the gateway it leaves by, saved in the ct mark.
+- Bit 0x2000000 of the connection mark: the link came from the default route, not from a rule nor from the link the connection came in by.
+  When a gateway with `take_back` carries traffic again, wan ends the connections with this bit on the links that stood in.
 - The wan probe sets SO_MARK 0x10000+n, with its own `ip rule` that stays in place while the gateway is down.
   The firewall must let that mark through untouched and never copy it into the ct mark.
 - Mask 0xf00000 is the bandwidth class: n << 20 for class n (1-based index in cfg.qos.classes). The firewall sets it from
@@ -128,6 +135,15 @@ Complements ARCHITECTURE.md and wins where they differ. Only the integrator edit
     a connection does: hence 1 hour against 60 s of TTL, and at worst a site idle for exactly an hour fails until the next lookup.
   - Limit: sites that share an address (CDNs) open together for someone who forges the name on purpose.
 - Policies have a schedule: outside it a group is not filtered, in the DNS and in the firewall alike.
+  `schedule.also` holds up to eight more "HH:MM-HH:MM" periods of the same days; ask `schedule.covers(moment)`, never `start` and `end`.
+- `clients` of a policy takes IPs, networks and MACs. The MAC wins over the address. dns learns the addresses of a MAC from the kernel's
+  neighbours every 5 s and from the DHCP reservations; the firewall matches `ether saddr`. Limits: up to 5 s after a new address, and no
+  MAC of a computer behind another router.
+- An exception inside a list (`@@||name^`) opens the name and everything under it, unless a policy blocks it by hand or a danger list has it.
+- `POST /api/dns/forget {"domain"}` drops a name and what is under it from the memory of unbound, through `/run/unbound.ctl`.
+- `GET /api/dns/lists` also says `unused`: how many lines were no site and were skipped.
+- A CNAME record to itself is the exception to an own wildcard: that name keeps its outside answer.
+- unbound is asked every 5 s; three looks without an answer restart it (systemd only sees one that died).
 
 ## Second stage: modules
 - Order in engine.MODULES: network, feeds, firewall, devices, wan, qos, dns, dhcp, vpn, ids, portal, services, extras, ha.
@@ -156,7 +172,7 @@ Based on the design in the project files (`controle-dispositivos/projeto.md`); t
   /api/devices/{id}/pause` ({"minutes": n} or {"until": unix}) changes the kernel set at once and is kept in `shared/pauses.json`.
 - Effective limits: the device's `limits`, else the group's (`group_limits`), else none. The service works out block, quota and time, and
   writes one verdict per device. On block or pause, also drop its connections (conntrack), both ways.
-- Group of a device: the DNS policy whose `clients` cover its address, most specific first. To move a device to a group the panel gives it a
+- Group of a device: the DNS policy whose `clients` have its MAC, else cover its address, most specific first. To move a device to a group the panel gives it a
   DHCP reservation and puts that address in the policy. An unknown address falls in "default".
 - Speed: qos owns the HTB classes. Device n (1-based index in cfg.devices.known, disabled ones included) has class minor 0x1000 + n, with its effective
   limits. devices sets `meta priority` for the download only; qos limits the upload itself. n fits: 5000 at most.
@@ -290,7 +306,8 @@ The fields are in model.py. Everything is off by default, except the rebinding p
 - `DnsPolicy.blocked_patterns`: RE2 expressions, answered inside unbound by argos/unbound_filter.py (`module-config: "python ..."`, restart instead of
   reload). A name that any group blocks this way is never cached. The TXT `expressions.argos.arpa` answers NOERROR only while they are in force.
 - `Blocklist.allows`: a list of sites that are let through. `danger_domains` still wins.
-- `Dns.rate_limit` (questions per second from one address, 1000 by default, 0 = off) and `rate_limit_exempt`: nftables, before "established", counter `r_dns_limit`.
+- `Dns.rate_limit` (questions per second from one address, 1000 by default, 0 = off) and `rate_limit_exempt`: nftables, before "established", counter `r_dns_limit`. Who passes it lands in the sets
+  `asked4`/`asked6`, which the DNS part reads to warn the administrator once a day per address.
 - `Dns.upstream_mode = "forward_https"` needs the package `doh`: dnscrypt-proxy on 127.0.0.1:5053 (argos-doh), `ip#name/path` per server.
 - `DhcpScope.known_only`: only registered, not blocked devices get an address. `Config.dhcp_relays`: a network with a relay cannot have a scope.
 - `User.role = "editor"` with `areas` (api.AREAS maps them to sections). The API compares the documents and refuses any other difference; an editor

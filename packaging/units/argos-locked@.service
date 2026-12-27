@@ -2,6 +2,7 @@
 Description=ARGOS: DNS do grupo restrito %i
 After=network.target argos-firewall.service argos-unbound.service
 ConditionPathExists=/etc/argos/rendered/locked-%i.conf
+StartLimitIntervalSec=0
 
 [Service]
 ExecStart=/usr/sbin/dnsmasq -k -C /etc/argos/rendered/locked-%i.conf

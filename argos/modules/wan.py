@@ -80,7 +80,7 @@ class Link:
         if not self.name.lower().startswith("link"):
             self.name = "Link " + self.name
         self.interval, self.loss_down, self.limit = gw.interval_s, gw.loss_down_pct, gw.latency_down_ms
-        self.tier, self.weight = gw.tier, gw.weight
+        self.tier, self.weight, self.take_back = gw.tier, gw.weight, gw.take_back
 
     def look(self):
         """Refresh carrier and next hop from the system."""
@@ -294,13 +294,23 @@ class Wan:
 
     def _change(self, down):
         with self.lock:
+            was = {l for l in self.links if l.active}
             self._sync()
+            now = {l for l in self.links if l.active}
+        # Only what followed the default route: a connection that came in by that link, or that a rule sent there, stays.
+        for l in was - now:
+            if l.up and any(x.take_back and x.v6 == l.v6 for x in now - was):
+                self._drop(l, 0x2000100 + l.n, 0x2000fff)
         # Packets of a lost link need a fresh route and a fresh NAT, once there is another link to take them. Until then
         # its connections stay: dropping them here also drops the other firewall's copy, right before it takes over.
         self.stale = {l for l in self.stale.union(down) if not l.up}
         for l in [l for l in self.stale if any(x.up and x.hop and x.v6 == l.v6 for x in self.links)]:
             self.stale.remove(l)
-            cmd("conntrack", "-D", "-f", "ipv6" if l.v6 else "ipv4", "--mark", f"{0x100 + l.n:#x}/0xfff", check=False)
+            self._drop(l, 0x100 + l.n, 0xfff)
+
+    @staticmethod
+    def _drop(l, mark, mask):
+        cmd("conntrack", "-D", "-f", "ipv6" if l.v6 else "ipv4", "--mark", f"{mark:#x}/{mask:#x}", check=False)
 
     # ---------- probes ----------
     def _read(self, link, sock):

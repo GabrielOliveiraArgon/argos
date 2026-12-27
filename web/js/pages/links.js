@@ -15,6 +15,7 @@ const open = (x) => sheet(x ? "Editar link" : "Novo link", [
   { k: "monitor", label: "IP usado para testar o link", req: true, check: (v, o) => V.ip(v) || (o.auto === "ra" && !v.includes(":") ? "Use um endereço IPv6, como 2606:4700:4700::1111." : null), ph: "1.1.1.1", help: "Escolha um IP estável fora da operadora, diferente para cada link." },
   { k: "tier", label: "Prioridade", type: "select", opts: [1, 2, 3, 4, 5].map((n) => [n, TIER[n]]), help: "A menor prioridade no ar leva o tráfego. Links iguais dividem a carga." },
   { k: "weight", label: "Peso na divisão", type: "number", min: 1, max: 100, req: true, more: true, help: "Entre links da mesma prioridade: peso 2 recebe o dobro de peso 1." },
+  { k: "take_back", label: "Quando este link voltar, trazer também as conexões abertas", type: "switch", help: "O que foi para o reserva é encerrado e recomeça por este link. Útil para telefonia, que pode ficar horas no reserva. Downloads e chamadas em andamento são interrompidos." },
   { k: "loss_down_pct", label: "Considerar fora do ar com perda de (%)", type: "number", min: 5, max: 100, req: true, more: true }, { k: "latency_down_ms", label: "Ou com atraso acima de (ms)", type: "number", min: 10, max: 10000, req: true, more: true },
   { k: "interval_s", label: "Testar a cada (segundos)", type: "number", min: 0.5, max: 60, step: "any", req: true, more: true },
 ], x ? { ...x, auto: ["dhcp", "ra"].includes(x.address) ? x.address : "" } : { interface: ifOpts(["wan"])[0]?.[0], auto: "dhcp", tier: Math.min(5, S.draft.gateways.length + 1), weight: 1, loss_down_pct: 40, latency_down_ms: 800, interval_s: 1 },
@@ -31,7 +32,7 @@ export default function (root, ctx) {
   };
   ctx.draw(() => {
     const all = [...S.draft.gateways].sort((a, b) => a.tier - b.tier);
-    mount(top, head("Links de internet", "O ARGOS testa cada link o tempo todo e troca sozinho quando um cai. As conexões voltam ao principal quando ele se recupera.", addBtn("Novo link", () => open())));
+    mount(top, head("Links de internet", "O ARGOS testa cada link o tempo todo e troca sozinho quando um cai. Quando o principal se recupera, as conexões novas voltam a ele.", addBtn("Novo link", () => open())));
     if (!all.length) return mount(box, panel(null, empty("Nenhum link cadastrado", "Cadastre cada conexão com a internet. Com dois ou mais, um cobre o outro.", ifOpts(["wan"]).length ? addBtn("Novo link", () => open()) : h("a.btn", { href: "#/rede" }, "Cadastrar uma porta de internet primeiro"))));
     mount(box, all.map((g) => {
       live[g.id] = h("div", skeleton(2)); const same = all.filter((x) => x.tier === g.tier && x.enabled && v6(x) === v6(g)), share = same.reduce((n, x) => n + x.weight, 0);

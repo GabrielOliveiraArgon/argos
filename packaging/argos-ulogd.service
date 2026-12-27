@@ -2,6 +2,7 @@
 Description=ARGOS: registro do firewall
 After=network.target argos-firewall.service
 ConditionPathExists=/etc/argos/rendered/ulogd.conf
+StartLimitIntervalSec=0
 
 [Service]
 ExecStart=/usr/sbin/ulogd -c /etc/argos/rendered/ulogd.conf

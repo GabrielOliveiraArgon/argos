@@ -24,6 +24,8 @@ from typing import Any, Dict, Iterable, List, Optional, Tuple
 
 from fastapi import APIRouter, HTTPException, Request
 
+from .contracts import memory_mb
+from .modules.ids import MACHINE_MB
 from .engine import ApplyError, as_dict, write_atomic
 from .model import Config
 
@@ -133,6 +135,8 @@ class Packages:
         from .updater import busy as updating
         if updating():
             raise HTTPException(409, "o ARGOS está sendo atualizado, tente de novo em alguns minutos")
+        if action == "install" and id_ == "ids" and memory_mb() < MACHINE_MB:
+            raise HTTPException(409, f"este pacote precisa de um firewall com 2 GB de memória, e este tem {memory_mb()} MB")
         if not self._one.acquire(blocking=False):
             raise HTTPException(409, "já há um pacote sendo instalado ou removido, aguarde")
         job = {"id": secrets.token_hex(8), "package": id_, "action": action, "state": "running", "started": time.time(), "error": None}

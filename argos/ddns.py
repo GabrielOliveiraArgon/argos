@@ -73,7 +73,9 @@ def seen_address(device=None):
     status, text = fetch("GET", *WHATISMYIP, device=device)
     found = dict(l.split("=", 1) for l in text.splitlines() if "=" in l).get("ip", "")
     try:
-        return str(ipaddress.IPv4Address(found))
+        if not ipaddress.IPv4Address(found).is_global:           # something on the way answered: never publish it
+            raise ValueError
+        return found
     except ValueError:
         raise OSError(f"resposta inesperada ao consultar o IP externo ({status})") from None
 

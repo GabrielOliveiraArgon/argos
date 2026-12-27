@@ -3,6 +3,7 @@ import datetime as dt
 import json
 import re
 import subprocess
+from types import SimpleNamespace
 
 import pytest
 
@@ -234,6 +235,43 @@ def test_outbound_nat():
     assert "10.10.1.9" not in c["text"] and lines(c["nat_out"], 'oifname "wan0"') and lines(c["nat_out"], 'oifname "oc_mon"')[0].endswith("masquerade")
 
 
+def test_fixed_ipv6_leaves_by_the_second_link_with_the_address_of_it():
+    six = [{"id": f"six{n}", "interface": f"wan{n}", "address": f"2001:db8:{n}::1", "monitor": f"2600:{n}::1", "tier": n} for n in (1, 2)]
+    ifs = [dict(i, mode="static") if i["id"] == "wan2" else i for i in BASE["interfaces"]]
+    auto = [x for x in chains(gateways=six, interfaces=ifs)["nat_out"] if "nfproto ipv6" in x]
+    assert auto == ['oifname "wan1" meta nfproto ipv6 fib saddr type != local masquerade']
+    assert not [x for x in chains({"outbound_mode": "manual"}, gateways=six, interfaces=ifs)["nat_out"] if "ipv6" in x]
+    # An IPv6 entry of the user counts in automatic mode, and the IPv4 of the same entry does not.
+    own = chains({"outbound": [{"id": "o", "interface": "wan1", "source": ["fd00::/64", "192.168.50.0/24"]}]})["nat_out"]
+    assert 'oifname "wan0" meta nfproto ipv6 fib saddr type != local ip6 saddr { fd00::/64 } masquerade' in own
+    assert not [x for x in own if "192.168.50.0" in x]
+
+
+def test_a_link_without_a_public_address_is_explained(monkeypatch):
+    """Behind another router, or with an address the provider shares, a redirect is right and still gets nothing."""
+    import argos.modules.firewall as fw
+    m, live = fw.FirewallModule(), {}
+    monkeypatch.setattr(fw, "_nft", lambda *a, **k: SimpleNamespace(returncode=0, stdout="", stderr=""))
+    monkeypatch.setattr(fw, "FORWARDING", []), monkeypatch.setattr(fw, "TRACKED", [])
+    monkeypatch.setattr(fw, "_addresses", lambda dev: live.get(dev, []))
+
+    def warned(doc=None, **k):
+        m.apply(Config.parse_obj({**BASE, "firewall": doc or {}, **k}), "a", [])
+        return [w.split()[2] for w in m.status()["warnings"] if "IP público" in w]
+    pf = {"port_forwards": [{"id": "s", "interface": "wan2", "external_port": "80", "target": "192.168.50.20"}]}
+    for address, want in (("100.70.1.2", ["wan2"]), ("192.168.1.7", ["wan2"]), ("177.10.0.5", [])):
+        live["wan1"] = [address]
+        assert warned(pf) == want
+    live["wan1"] = ["192.168.1.7"]
+    assert warned() == []                                    # nothing published: nothing to say
+    live["wan1"] = []
+    assert warned(pf) == []                                  # no lease yet: another notice covers it
+    live["wan0"] = ["10.10.1.2"]
+    public = {**HA, "virtual_ips": [{"id": "v1", "interface": "wan1", "address": "177.10.0.9/24", "vrid": 1}]}
+    pf["port_forwards"][0]["interface"] = "wan1"
+    assert warned(pf) == ["wan1"] and warned(pf, ha=public) == []
+
+
 def test_ha_accepts_only_the_peer():
     text = "\n".join(chains(ha=HA)["input"])
     # The other node may already be on an address this one does not know: it goes by what the announcement carries.
@@ -249,7 +287,7 @@ def test_gateway_marks():
                           rule(id="pin", action="allow", interfaces=["lan"], gateway="gw2"),
                           rule(id="after", action="allow")]})
     assert 'iifname "wan0" ct state new ct mark set ct mark & 0xfffff000 | 0x101' in c["mark_in"]
-    assert 'oifname "wan1" ct state new ct mark & 0xfff == 0 fib saddr type != local ct mark set ct mark & 0xfffff000 | 0x102' in c["mark_pin"]
+    assert 'oifname "wan1" ct state new ct mark & 0xfff != 0x102 fib saddr type != local ct mark set ct mark & 0xfffff000 | 0x2000102' in c["mark_pin"]
     assert c["route_by_rule"][-1] == 'iifname { "lan0" } ct mark set ct mark & 0xfffff000 | 0x102 meta mark set 0x102 accept'
     assert 'fib daddr oifname { "wan0" }' in c["route_by_rule"][-2] and c["route_by_rule"][-2].endswith("accept")
     # A disabled gateway keeps its number but is not used.
@@ -327,11 +365,21 @@ class Nft:
     def __init__(self, fail=()):
         self.calls, self.fail = [], fail
 
-    def __call__(self, *args):
+    def __call__(self, *args, text=""):
         self.calls.append(args)
+        self.text = text or getattr(self, "text", "")
         return type("R", (), {"returncode": int(args[0] in self.fail), "stderr": "boom", "stdout":
                     '{"nftables": [{"metainfo": {}}, {"counter": {"name": "r_x", "packets": 3, "bytes": 9}}, '
                     '{"counter": {"name": "pf_y", "packets": 1, "bytes": 2}}]}'})()
+
+
+@pytest.fixture(autouse=True)
+def rendered(monkeypatch, tmp_path):
+    """The file apply() reads. The path in the renderer's answer stays the real one."""
+    file = tmp_path / "argos.nft"
+    file.write_text("table inet argos {\n\tcounter r_x { }\n\tcounter r_new { }\n}\n")
+    real = firewall.Path
+    monkeypatch.setattr(firewall, "Path", lambda p: file if p == PATH else real(p))
 
 
 def test_apply_loads_only_what_changed(monkeypatch, tmp_path):
@@ -344,10 +392,12 @@ def test_apply_loads_only_what_changed(monkeypatch, tmp_path):
     nft = Nft()
     monkeypatch.setattr(firewall, "_nft", nft)
     module.apply(Config.parse_obj(BASE), "a", [])
-    assert ("-f", PATH) not in nft.calls and switch.read_text() == "1"
+    assert ("-f", "-") not in nft.calls and switch.read_text() == "1"
     assert int(buckets.read_text()) > 8192 and most.read_text() == "99999999"        # raised, never lowered
     module.apply(Config.parse_obj(BASE), "a", [PATH])
-    assert ("-f", PATH) in nft.calls
+    assert ("-f", "-") in nft.calls
+    # The counters go on from where they were.
+    assert "counter r_x { packets 3 bytes 9 }" in nft.text and "counter r_new { }" in nft.text
     # Rules refused: routing stays off.
     switch.write_text("0")
     monkeypatch.setattr(firewall, "_nft", Nft(fail=("-f",)))
@@ -363,10 +413,10 @@ def test_unload_stops_routing_before_removing_the_rules(monkeypatch, tmp_path):
     seen = []
 
     class Watch(Nft):
-        def __call__(self, *args):
+        def __call__(self, *args, text=""):
             if args[0] == "delete":
                 seen.append(was_off.read_text())
-            return super().__call__(*args)
+            return super().__call__(*args, text=text)
     monkeypatch.setattr(firewall, "_nft", Watch())
     m = firewall.FirewallModule()
     m.apply(Config.parse_obj(BASE), "a", [PATH])
@@ -408,11 +458,14 @@ def test_inverted_fed_alias_waits_for_its_list(monkeypatch, tmp_path):
     for action in ("drop", "allow"):
         # The test for the list stands alone in its rule, or nftables 1.1 (Debian 13) refuses the whole ruleset.
         got = [name for name in c if name.startswith("wait_") and lines(c[name], f"counter name r_{action} ")]
-        assert len(got) == 2 and all(f"meta nfproto @ready_br jump {name}" in c["forward"] and "@alias" in c[name][0] for name in got)
+        # By family, and a rule that blocks once more for the open connections.
+        assert len(got) == (4 if action == "drop" else 2) and all(any(f"meta nfproto @ready_br jump {name}" in c[x] for x in ("forward", "recheck_forward")) and "@alias" in c[name][0]
+                                     for name in got)
     two = {"aliases": [fw["aliases"][0], {"id": "ar", "kind": "country", "values": ["AR"]}],
            "rules": [rule(family="ipv4", source={"address_aliases": ["br", "ar"], "invert": True})]}
     c = chains(two)
-    assert c["wait_1"] == ["meta nfproto @ready_ar jump wait_0"] and "meta nfproto @ready_br jump wait_1" in c["forward"]
+    first = next(x for x in c["forward"] if x.startswith("meta nfproto @ready_br jump")).split()[-1]
+    assert re.match(r"meta nfproto @ready_ar jump wait_\d+$", c[first][0])
     assert not [x for x in c["text"].splitlines() if "@ready_" in x and "@alias" in x]
     # A plain use needs no marker: an empty list matches nothing.
     assert not lines(chains({**fw, "rules": [rule(source={"address_aliases": ["br"]})]})["forward"], "@ready_br")
@@ -521,8 +574,9 @@ def test_reload_keeps_what_was_filled_live(monkeypatch):
     monkeypatch.setattr(firewall, "FORWARDING", [])
     cfg = Config.parse_obj({**BASE, **AUTO6, "dns": LOCK})
     firewall.FirewallModule().apply(cfg, "a", [PATH])
-    assert calls[-1] == (("-f", "-"), f'include "{PATH}"\nadd element inet argos pd6_wan1 {{ 2001:db8::/56 }}\n'
-                         "add element inet argos ok4_caixa { 203.0.113.5 expires 100s, 203.0.113.6 expires 1s }\n")
+    assert calls[-1][0] == ("-f", "-") and (
+        "}\nadd element inet argos pd6_wan1 { 2001:db8::/56 }\n"
+        "add element inet argos ok4_caixa { 203.0.113.5 expires 100s, 203.0.113.6 expires 1s }\nflush chain inet argos known\n") in calls[-1][1]
     broken.append(1)                                        # the content may not keep the rules from loading
     firewall.FirewallModule().apply(cfg, "a", [PATH])
     assert calls[-1][0] == ("-f", PATH)
@@ -552,7 +606,7 @@ def test_extras_open_only_what_the_contract_says():
     assert "0x1000000" not in off and "224.0.0.0/4" not in off
     # Whoever else writes the connection mark keeps the bit.
     marks = [x for name in c if name != "text" for x in c[name] if "ct mark set" in x]
-    assert marks and all("ct mark & 0xfffff000 |" in x for x in marks)
+    assert marks and all(re.search(r"ct mark & 0xfff(ff000|00fff) \||ct mark \| 0xff000$", x) for x in marks)
 
 
 def test_service_inputs(monkeypatch):
@@ -613,3 +667,76 @@ def test_dns_question_limit():
     assert len(asks) == 2 and rules.index(asks[-1]) < next(n for n, r in enumerate(rules) if "established" in r)
     assert "ip saddr != { 192.168.50.10/32 } add @asks4 { ip saddr limit rate over 50/second burst 250 packets }" in asks[0]
     assert not lines(chains(dns=dict(rate_limit=0))["input"], "@asks")
+
+
+# ---------- open connections ----------
+def test_open_connections_meet_the_blocking_rules_again():
+    rules = [rule(id="ok", action="allow", destination={"ports": ["80"]}, protocol="tcp"), rule(id="no", interfaces=["lan"]), rule(id="out", action="allow")]
+    c = chains({"rules": rules})
+    again = c["recheck_forward"]
+    assert c["forward"][1] == "ct state established goto recheck_forward" and again[0] == "jump known" and again[-1] == "accept"
+    # In their order, and nothing after the last one that blocks.
+    assert again.index("meta l4proto tcp th dport { 80 } accept") < again.index(lines(again, "r_no")[0]) == len(again) - 2
+    assert lines(again, "r_no")[0].endswith("goto cut_drop") and c["cut_drop"] == ["ct mark set ct mark | 0xff000", "drop"]
+    assert c["recheck_input"] == ["accept"] and c["mark_pin"][-1] == "jump stamp"
+    # A limit of connections only blocks above it, so one that is open is not touched.
+    assert chains({"rules": [rule(max_conn_per_source=3)]})["recheck_forward"][-2:] == ["ct direction reply accept", "accept"]
+
+
+def test_open_connections_when_the_hours_of_a_permission_end():
+    c = chains({"rules": [rule(id="t", action="allow", interfaces=["lan"], schedule={"start": "08:00", "end": "18:00"}), rule(id="z", action="allow")]})["recheck_forward"]
+    end = c.index('iifname { "lan0" } goto cut_drop')
+    # What any other rule or a port forward still lets pass goes on.
+    assert c.index("accept") < end and c.index("ct status dnat accept") < end
+
+
+def test_block_on_input_keeps_the_way_in_of_who_manages():
+    c = chains({"rules": [rule(id="all", direction="input")]})["recheck_input"]
+    assert c.index(lines(c, "tcp dport { 22, 8443 } accept")[0]) < c.index(lines(c, "r_all")[0])
+
+
+@pytest.mark.parametrize("start,end,days,when,want", [
+    ("08:00", "18:00", [0], "2026-12-21 08:00", True), ("08:00", "18:00", [0], "2026-12-21 18:00", True),
+    ("08:00", "18:00", [0], "2026-12-21 18:01", False), ("08:00", "18:00", [1], "2026-12-21 12:00", False),
+    ("22:00", "06:00", [0], "2026-12-21 23:00", True), ("22:00", "06:00", [0], "2026-12-22 05:59", True),
+    ("22:00", "06:00", [0], "2026-12-21 05:59", False), ("22:00", "06:00", [6], "2026-12-21 05:59", True)])
+def test_schedule_now(start, end, days, when, want):
+    assert Schedule(days=days, start=start, end=end).covers(dt.datetime.fromisoformat(when)) is want
+
+
+def test_open_connections_are_checked_again_at_each_period_of_the_day(monkeypatch):
+    cfg = Config.parse_obj({**BASE, "firewall": {"rules": [rule(id="t", action="allow", schedule={"start": "08:00", "end": "12:00", "also": ["13:00-18:00"]})]}})
+    hours, turns = iter(["11:59", "12:01", "12:30", "13:00"]), []
+
+    class Clock(dt.datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return dt.datetime.fromisoformat("2026-12-21T" + next(hours))
+
+    async def rest(_):
+        turns.append(1)
+        if len(turns) == 4:
+            raise KeyboardInterrupt
+    checked = []
+    monkeypatch.setattr(firewall, "datetime", Clock)
+    monkeypatch.setattr(firewall, "again", lambda: checked.append(len(turns)) or "x")
+    monkeypatch.setattr(firewall, "_nft", lambda *a, **k: SimpleNamespace(returncode=0))
+    monkeypatch.setattr(firewall.asyncio, "sleep", rest)
+    with pytest.raises(KeyboardInterrupt):
+        firewall.asyncio.run(module.run(SimpleNamespace(get_config=lambda: cfg)))
+    assert checked == [1, 3]                             # when the first period ends and when the second begins
+
+
+def test_each_edition_is_another_number(monkeypatch):
+    live = [""]
+    monkeypatch.setattr(firewall, "_nft", lambda *a: subprocess.CompletedProcess(a, 0, live[0], ""))
+    assert firewall.again() == ""                           # rules of an older version: nothing to renew
+    for now, after in ((1, 2), (254, 1), (255, 2)):         # 255 stands for a connection that was cut
+        live[0] = f"ct mark & 0x000ff000 == 0x{now << 12:08x} accept"
+        assert f"== {after << 12:#x} accept" in firewall.again()
+
+
+def test_one_sided_connections_pass_only_inside_one_network():
+    c = chains({"rules": [rule(id="no", interfaces=["lan"])]})["forward"]
+    loose = lines(c, "ct state invalid goto recheck_forward")
+    assert loose == ['iifname "lan0" oifname "lan0" ct state invalid goto recheck_forward'] and c.index(loose[0]) < c.index("ct state invalid drop")
