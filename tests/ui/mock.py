@@ -19,7 +19,7 @@ ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT))
 
 import uvicorn
-from fastapi import FastAPI, Request
+from fastapi import Body, FastAPI, Request
 from fastapi.responses import JSONResponse, Response, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic.v1 import BaseModel, ValidationError
@@ -588,6 +588,11 @@ def lists():
 @app.post("/api/dns/lists/update")
 def lists_update():
     return {}
+
+
+@app.post("/api/dns/forget")
+def dns_forget(b: dict = Body(...)):
+    return {"ok": bool(b["domain"])}
 
 
 @app.get("/api/dns/check")

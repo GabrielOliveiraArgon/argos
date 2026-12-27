@@ -38,13 +38,18 @@ export function domainOf(v) {
 }
 export const isDomain = (v) => v.length <= 253 && DOMAIN.test(v);
 
+const isMac = (v) => /^([0-9a-f]{2}:){5}[0-9a-f]{2}$/i.test(v);
 const each = (test, msg) => (v) => { const bad = [].concat(v).find((x) => x && !test(x)); return bad ? `“${bad}” ${msg}` : null; };
+/** "08:00 às 12:00 e 13:00 às 18:00" */
+export const hours = (s) => [`${s.start}-${s.end}`, ...(s.also || [])].map((x) => x.replace("-", " às ")).join(" e ");
 export const V = {
   ip: each(isIp, "não é um endereço IP."),
   ip4: each(isIp4, "não é um endereço IPv4."),
   net: each((v) => isIp(v) || isPrefixed(v), "não é um IP nem uma rede (ex.: 192.168.0.0/24)."),
+  who: each((v) => isIp(v) || isPrefixed(v) || isMac(v), "não é um IP, uma rede nem um MAC (ex.: 3c:52:82:10:aa:01)."),
+  spans: each((v) => /^([01]\d|2[0-3]):[0-5]\d-([01]\d|2[0-3]):[0-5]\d$/.test(v), "não é um horário (ex.: 13:00-18:00)."),
   cidr: each(isPrefixed, "precisa do prefixo (ex.: 192.168.0.1/24)."),
   port: each(isPort, "não é uma porta nem uma faixa (ex.: 443 ou 5000-5100)."),
   domain: each((v) => isDomain(domainOf(v)), "não é um domínio válido."),
-  mac: each((v) => /^([0-9a-f]{2}:){5}[0-9a-f]{2}$/i.test(v), "não é um endereço MAC (ex.: 3c:52:82:10:aa:01)."),
+  mac: each(isMac, "não é um endereço MAC (ex.: 3c:52:82:10:aa:01)."),
 };

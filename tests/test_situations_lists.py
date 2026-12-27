@@ -101,7 +101,7 @@ def tmp_lists(tmp_path, monkeypatch):
     case("comentário com ponto e vírgula", "ignorado", "; ads.com\nb.com", ["b.com"]),
 )
 def test_format(text, want):
-    assert lists.parse(text.split("\n")) == want
+    assert lists.parse(text.split("\n"))[0] == want
 
 
 # ---------- a real web server of lists ----------
