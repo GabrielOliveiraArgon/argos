@@ -307,7 +307,8 @@ def _():
 @caso("RG", "Arquivo de regras danificado no disco quando o firewall liga", "nada passa e nada entra pela internet, em vez de ficar aberto")
 def _():
     no.aplica(conf())
-    no.sh("mount -t tmpfs t /opt && mkdir -p /opt/argos/current && ln -s " + str(HERE.parents[1] / "packaging") + " /opt/argos/current/packaging; "
+    no.sh(f"cp -r {HERE.parents[1]}/packaging /run/pk")      # before /opt is covered: in the VM the tree is there
+    no.sh("mount -t tmpfs t /opt && mkdir -p /opt/argos/current && cp -r /run/pk /opt/argos/current/packaging; "
           "cp /etc/argos/rendered/argos.nft /run/bom; nft delete table inet argos; echo 'isto nao e regra {' >/etc/argos/rendered/argos.nft")
     code = no.pede("sh", command="sh /opt/argos/current/packaging/argos-firewall-load")["code"]
     bad = confere_todas({f"tcp pc>{X}:80": "nega", f"tcp net>{W1}:22": "barra", f"tcp net>{W1}:8443": "barra"})

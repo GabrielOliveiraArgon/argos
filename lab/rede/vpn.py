@@ -25,6 +25,7 @@ def V(area, situacao, esperado):
             for n in (1, 2):
                 isp(n, True)
             no.sh("sed -i /filial.example/d /etc/hosts")
+            no.aplica(conf(gateways=FAST))           # or a tunnel of the case before, now without its other end, would be reused
             try:
                 return f()
             finally:
@@ -776,7 +777,7 @@ def _():
 
 @I("WireGuard, OpenVPN e IPsec ao mesmo tempo", "os três funcionam juntos")
 def _():
-    doc = vpn_doc(ipsec=[xf()], wireguard=[wg(("ana",))], openvpn=[ov()], gateways=FAST)
+    doc = vpn_doc(ipsec=[xf()], wireguard=[wg(("ana",))], openvpn=[ov(push_networks=[MATRIZ_NET, "10.99.0.0/24"])], gateways=FAST)
     lado_longe()
     no.aplica(doc)
     liga_wg("ana", allowed="192.168.50.0/24,10.99.0.0/24,10.98.0.0/24"), liga_ov("bia", doc)
