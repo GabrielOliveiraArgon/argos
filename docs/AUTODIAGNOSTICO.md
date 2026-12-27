@@ -36,9 +36,9 @@ São três contagens separadas.
 
 | Contagem | Quantidade |
 | --- | --- |
-| Situações distintas escritas à mão | 199: 57 defeitos de configuração, 133 casos de rede, correção, caminho, relatório e quebras de propósito, 9 da tela |
-| Casos gerados por programa | 51.629, nenhuma falha |
-| Verificações em máquina virtual, com tráfego de verdade | 123 na última rodada (72 com um firewall, 51 no par), nenhuma falha |
+| Situações distintas escritas à mão | 203: 57 defeitos de configuração, 137 casos de rede, correção, caminho, relatório e quebras de propósito, 9 da tela |
+| Casos gerados por programa | 56.229, nenhuma falha |
+| Verificações em máquina virtual, com tráfego de verdade | 139: 123 na última rodada completa (72 com um firewall, 51 no par) e 16 das melhorias seguintes, nenhuma falha |
 
 ### Casos gerados
 
@@ -46,10 +46,10 @@ Um gerador monta escritórios inteiros ao acaso (1 a 3 links, várias redes, DHC
 
 | Família | O que faz | Resultado esperado | Casos | Falhas |
 | --- | --- | --- | --- | --- |
-| Sadios | escritório sem defeito, visto pelos dois firewalls | nenhum aviso | 7.930 | 0 |
-| Um defeito | cada um dos 57 defeitos, sozinho | o aviso certo, e nenhum outro | 18.237 | 0 |
-| Defeitos juntos | de 2 a 5 defeitos, quase todas misturas diferentes | exatamente os avisos daqueles defeitos | 9.921 | 0 |
-| Regras | 2 a 9 regras que se escondem de todo jeito, comparadas com uma leitura simples escrita à parte | regra dita sem efeito não tem efeito, e a decisão de cada conexão é a mesma | 11.744 | 0 |
+| Sadios | escritório sem defeito, visto pelos dois firewalls | nenhum aviso | 9.737 | 0 |
+| Um defeito | cada um dos 57 defeitos, sozinho | o aviso certo, e nenhum outro | 19.474 | 0 |
+| Defeitos juntos | de 2 a 5 defeitos, quase todas misturas diferentes | exatamente os avisos daqueles defeitos | 10.611 | 0 |
+| Regras | 2 a 9 regras que se escondem de todo jeito, comparadas com uma leitura simples escrita à parte | regra dita sem efeito não tem efeito, e a decisão de cada conexão é a mesma | 12.610 | 0 |
 | Caminho | 1.500 misturas de aparelho bloqueado, site bloqueado, regra, link e destino | aponta o primeiro defeito do caminho | 1.500 | 0 |
 | Agrupamento | 2.000 misturas de avisos | nenhum aviso se perde ao juntar | 2.000 | 0 |
 | Botão no navegador | a correção feita pela tela e pelo programa de teste | resultados iguais, e apertar duas vezes não muda nada | 297 | 0 |
@@ -100,11 +100,13 @@ Debian 13 instalado do zero, firewall com 1 GB, dois provedores de teste, dois c
 | Regras trocadas sem parar durante 150 segundos, com conferências ao mesmo tempo: 279 trocas com um firewall, 327 no par | ninguém é acusado de mexer nas regras, nem durante, nem depois | passou |
 | Reiniciar o ARGOS depois de ele desistir de um serviço | não ganha tentativas novas | passou |
 | Teste do DNS de cada minuto | não aparece em Registros | passou |
+| Arquivos do Autodiagnóstico estragados, um de cada vez (3) | o ARGOS sobe, internet e DNS funcionam, uma alteração entra, o painel avisa, e tudo volta com o arquivo certo | passou |
+| Cada verificação repetida sem parar por 25 s, com um computador perguntando 40 nomes por segundo, e as mais pesadas também com perto de 300 | nenhum nome sem resposta | passou: a pior resposta levou 30 ms, contra 22 ms sem verificação nenhuma |
 | Ignorar no principal | vale no reserva, que não deixa mudar a escolha | passou |
 
 Uma conferência completa leva 5 s com um firewall e 7 s no par. O serviço inteiro do ARGOS usou de 127 a 142 MB no firewall de 1 GB, e de 1,5% a 3% de um processador.
 
-Todas as partes rodaram de novo na versão final do código, depois de todas as correções.
+A rodada completa foi feita depois das correções da revisão. Depois dela, a comparação de regras ficou mais rápida e o ARGOS passou a subir sem o Autodiagnóstico: essas duas mudanças têm os testes próprios acima e a suíte inteira, e a rodada completa não foi repetida.
 
 Para repetir: `PART=diag1` (um firewall) e `PART=diag` (dois) com `ARGOS_LAB_LIMIT=3600 lab/lab.py turn NOME lab/test_all.sh NOME`.
 

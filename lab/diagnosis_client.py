@@ -310,9 +310,10 @@ import sys, time
 from argos import api, diagnosis as D
 from argos.contracts import Context
 from argos.engine import Engine, load_modules
-class No:
-    def __getattr__(self, _): return lambda *a, **k: []
-e = Engine(load_modules(), None); x = Context(e.node, e.running_config, No()); me = D.Diagnosis(e, x); me.full = True; me.units = api.services()
+import sqlite3
+from argos.store import Store
+a, b = sqlite3.connect("/var/lib/argos/argos.db"), sqlite3.connect("/root/hammer.db"); a.backup(b); a.close(); b.close()
+e = Engine(load_modules(), None); x = Context(e.node, e.running_config, Store("/root/hammer.db")); x.state["gateways"] = {g.id: {"up": n > 0, "active": n > 0, "loss_pct": 0} for n, g in enumerate(e.running_config().gateways)}; me = D.Diagnosis(e, x); me.full = True; me.units = api.services()
 me._remember = me._heal = me._tell = me._close = lambda *a: None
 what = sys.argv[1]; cfg = e.running_config(); n, slow, end = 0, 0, time.time() + 25
 def go():
@@ -329,20 +330,21 @@ print(n, "vezes, a mais longa", round(slow, 2), "s")
 """
 
 
-def names():
+def names(only=""):
     """Can a look hold the DNS? The computer asks 40 names a second, half of them new, while each check runs without a pause on the firewall."""
     import socket, struct
     a = Api().signed(); keys = ["nada", "links", "cards", "dns", "units", "rules", "machine", "addresses", "files", "pool", "targets", "dhcp", "análise", "avisos", "tudo", "nada"]
+    keys = [k for k in keys if not only or k in only.split(",")]; fast = [k for k in ("nada", "machine", "files", "tudo", "nada") if k in keys]
     fw("cat >/root/hammer.py <<'P'\n" + HAMMER + "\nP"); worst = {}
 
-    def asks(stop, late):
+    def asks(stop, late, rate):
         s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM); s.settimeout(0); sent, n = {}, 0
         while not stop.is_set() or any(time.time() - t < 3 for t in sent.values()):
             if not stop.is_set():
                 n += 1; name = f"n{n}-{random.randrange(10 ** 9)}.example.com" if n % 2 else "loja.example.com"
                 q = struct.pack("!HHHHHH", n % 65536, 256, 1, 0, 0, 0) + b"".join(bytes([len(p)]) + p.encode() for p in name.split(".")) + b"\0\0\1\0\1"
                 sent[n % 65536] = time.time(); s.sendto(q, ("192.168.50.1", 53))
-            end = time.time() + .025
+            end = time.time() + 1 / rate
             while time.time() < end:
                 try:
                     r = s.recv(2048); t = sent.pop(struct.unpack("!H", r[:2])[0], None)
@@ -351,12 +353,12 @@ def names():
                 except OSError:
                     time.sleep(.001)
         late.extend([None] * len(sent))
-    for k in keys:
-        stop, late = threading.Event(), []; t = threading.Thread(target=asks, args=(stop, late)); t.start()
+    for k, rate in [(k, 40) for k in keys] + [(k, 400) for k in fast]:
+        stop, late = threading.Event(), []; t = threading.Thread(target=asks, args=(stop, late, rate)); t.start()
         said = fw(f"cd /; PYTHONPATH=/opt/argos/current nice -n 0 python3 -P /root/hammer.py {k}" if k != "nada" else "sleep 25").strip()
         stop.set(); t.join(); ok = sorted(x for x in late if x is not None); lost = len(late) - len(ok)
-        print(f"MEASURED {k}: {len(late)} perguntas, {lost} sem resposta, metade em {ok[len(ok) // 2] * 1000:.1f} ms, 99% em {ok[len(ok) * 99 // 100] * 1000:.1f} ms, a pior em {ok[-1] * 1000:.0f} ms | {said[-200:]}")
-        worst[k] = lost
+        print(f"MEASURED {k}, {rate} por segundo: {len(late)} perguntas, {lost} sem resposta, metade em {ok[len(ok) // 2] * 1000:.1f} ms, 99% em {ok[len(ok) * 99 // 100] * 1000:.1f} ms, a pior em {ok[-1] * 1000:.0f} ms | {said[-200:]}")
+        worst[f"{k} {rate}"] = lost; check(f"  {k} rodou mesmo", "erro" not in said and "Traceback" not in said, said[-300:])
     check("nenhuma verificação, repetida sem parar, deixa nome sem resposta", not any(worst.values()), worst)
 
 
