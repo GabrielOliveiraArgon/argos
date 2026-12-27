@@ -698,6 +698,54 @@ def phase_lockout():
     check("depois de tudo, a rede sai", until(60, lambda: opens(WEB)))
 
 
+def phase_waiting(kind, seconds="100"):
+    """The LAN address of the pair changes and nobody confirms yet. The computers of the office are still on the old network: who answers for their gateway?"""
+    subprocess.run("ip addr replace 10.77.0.50/24 dev lan0", shell=True)
+    new = {"mesma faixa": {"a": ["192.168.50.12/24"], "b": ["192.168.50.13/24"]}}.get(kind, {"a": ["10.77.0.2/24"], "b": ["10.77.0.3/24"]})
+    first = [new["a"][0].split("/")[0], "192.168.50.2"]
+
+    def edit(c):
+        lan = next(i for i in c["interfaces"] if i["role"] == "lan"); lan["addresses"] = new
+        if kind == "outra faixa com o IP virtual":
+            for v in c["ha"]["virtual_ips"]:
+                if v["interface"] == lan["id"]:
+                    v["address"] = "10.77.0.1/24"
+            c["dhcp"] = []
+
+    def role(addresses):
+        for a in addresses:
+            r = subprocess.run([*SSH, f"root@{a}", "cat /run/argos/ha.state"], capture_output=True, text=True)
+            if r.returncode == 0:
+                return r.stdout.strip()
+        return "?"
+    a = Api("https://192.168.50.2:8443").signed(); before = a.call("GET", "/api/config")[1]
+    open("/tmp/gap.reset", "w").close(); time.sleep(2)
+    t = time.time(); code, x = a.change(edit, confirm=False)
+    print(f"     {kind}: aplicar respondeu {code} em {time.time() - t:.0f} s: {str(x)[:200]}")
+    if not check(f"{kind}: a troca é aceita e fica em teste", code in (0, 200), x):
+        return
+    rows, t = [], time.time()
+    while time.time() - t < float(seconds):
+        out = subprocess.run(["arping", "-I", "lan0", "-c", "2", "-w", "2", "192.168.50.1"], capture_output=True, text=True).stdout
+        rows.append((round(time.time() - t), sorted(set(re.findall(r"\[([0-9A-Fa-f:]{17})\]", out))), role(first), role(["192.168.50.3"]), bool(opens(WEB)), ask("www.gov.br") == [WEB]))
+    last = None
+    for r in rows:
+        if r[1:] != last:
+            print(f"     {r[0]:3} s: respondem pelo gateway {len(r[1])} {r[1]}; firewall 1 {r[2]}, firewall 2 {r[3]}; internet {'sim' if r[4] else 'NÃO'}, nomes {'sim' if r[5] else 'NÃO'}")
+        last = r[1:]
+    n = len(rows); print(f"MEASURED {kind}: {n} medidas em {seconds} s; IP duplicado em {sum(len(r[1]) > 1 for r in rows)}, sem gateway em {sum(not r[1] for r in rows)}, "
+                         f"os dois no comando em {sum(r[2].upper() == r[3].upper() == 'MASTER' for r in rows)}, sem internet em {sum(not r[4] for r in rows)}, sem nomes em {sum(not r[5] for r in rows)}")
+    print(f"MEASURED {kind}: transferência em andamento:", open("/tmp/gap").read())
+    check(f"{kind}: um só firewall responde pelo gateway durante a espera", not any(len(r[1]) > 1 for r in rows[3:]))
+    check(f"{kind}: a internet dos computadores não para", sum(not r[4] for r in rows) <= 2)
+    for address in first:                            # the person gives up: the button of the panel
+        b = Api(f"https://{address}:8443")
+        if b.call("GET", "/api/session", timeout=5)[0]:
+            b.signed(); print("     desfazer:", b.call("POST", "/api/config/rollback", {}, timeout=60)[0]); break
+    check(f"{kind}: desfeito, a configuração é a de antes", until(330, lambda: Api("https://192.168.50.2:8443").signed().call("GET", "/api/config")[1] == before))
+    phase_role(1, "master"); phase_role(2, "backup"); check(f"{kind}: a internet sai", until(30, lambda: opens(WEB)))
+
+
 def phase_both():
     """Two people, one on each firewall, at the same moment, ten times."""
     fine = 0

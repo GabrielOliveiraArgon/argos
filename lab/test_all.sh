@@ -161,6 +161,15 @@ if [ "$PART" = humano ]; then                        # a person who presses the 
     cut aplicar 1 fw1; phase role 1 master; phase state
     echo "== $FAILS falha(s)"; [ "$FAILS" = 0 ]; exit
 fi
+if [ "$PART" = espera ]; then                        # the LAN address changed and not confirmed yet, with computers on the network
+    phase role 1 master; phase filter; phase role 2 backup
+    for kind in "mesma faixa" "outra faixa" "outra faixa com o IP virtual"; do
+        lab ssh "$L" client 'systemctl stop stream 2>/dev/null; rm -f /tmp/gap; systemd-run -q --collect --unit=stream python3 /root/all_client.py stream; sleep 4'
+        phase waiting "$kind"
+        for n in 1 2; do echo "  acontecimentos do firewall $n:"; fw $n "python3 -c 'import sqlite3, time; [print(\"    \", time.strftime(\"%T\", time.gmtime(t)), m) for t, m in sqlite3.connect(\"file:/var/lib/argos/argos.db?mode=ro\", uri=True).execute(\"select ts, message from events order by ts desc limit 12\")]'"; done
+    done
+    echo "== $FAILS falha(s)"; [ "$FAILS" = 0 ]; exit
+fi
 if [ "$PART" = humano2 ]; then                       # cables in the wrong card, and the power cut in the middle of an update
     phase role 1 master; phase filter
     swap() { lab cable "$L" fw1 "$1" "$2"; lab cable "$L" fw1 "$2" "$1"; }      # and the same call puts them back
