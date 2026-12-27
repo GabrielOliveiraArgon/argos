@@ -41,6 +41,7 @@ loads the last ruleset before the network comes up, without waiting for the daem
 | qos | argos/modules/qos.py, tests/test_qos.py, lab/test_qos.sh |
 | devices | argos/modules/devices.py, tests/test_devices.py, lab/test_devices.sh, web/pages/devices.js and its UI test |
 | packages + updates | argos/packages.py, updater.py, migrate.py, data/packages.json, packaging/release.sh, packaging/update/**, tests/test_packages.py, test_updater.py, lab/test_update.sh |
+| self-diagnosis | argos/analysis.py (pure), diagnosis.py, why.py, web/js/pages/diagnosis.js, tests/test_analysis.py, test_diagnosis.py, test_why.py, planted.py, lab/diagnosis_client.py, docs/AUTODIAGNOSTICO.md |
 | services | argos/modules/services.py, argos/notify.py, tests/test_services.py, lab/test_services.sh, units |
 | ids | argos/modules/ids.py, tests/test_ids.py, lab/test_ids.sh, units |
 | portal | argos/modules/portal.py, argos/portal_app.py, web_portal/**, tests/test_portal.py, lab/test_portal.sh, units |
@@ -108,7 +109,7 @@ gw_latency_ms/gw_loss_pct (label gateway id), dns_qps, dns_blocked_pct, fw_drops
     POST /api/setup/preview {token, answers}   {ok, errors, config}
     POST /api/login {username,password,totp?}  POST /api/logout
     GET  /api/config                           {revision, config, pending: null|{revision, expires_at}, writable, writable_reason}
-    POST /api/config/validate {config}         {ok, errors:[{path,message}]}
+    POST /api/config/validate {config}         {ok, errors:[{path,message}], warnings:[finding]}   warnings: conflicts this change brings, advice only
     POST /api/config/apply {base_revision, config, comment}   409 if base_revision is stale; {revision, confirm_by}
     POST /api/config/confirm   POST /api/config/rollback
     GET  /api/revisions                        [{revision, ts, user, comment}]
@@ -129,6 +130,10 @@ gw_latency_ms/gw_loss_pct (label gateway id), dns_qps, dns_blocked_pct, fw_drops
     GET  /api/dhcp/leases                      [{mac,address,hostname,expires,static}]
     GET  /api/system/devices                   [{device,mac,up,addresses}]  for the setup wizard
     POST /api/tools/{ping|traceroute|dns|connections} {target,...}   strict argument validation, no shell
+    GET  /api/diagnosis                        {at, auto, items:[finding], areas, checked, skipped}   GET /api/diagnosis/history
+    POST /api/diagnosis/run                    looks at everything now    POST /api/diagnosis/ignore {id, ignore}, /auto {on}
+    POST /api/diagnosis/why {device, target, port?} or {redirect}   {ok, title, how, link, steps}
+    GET  /api/diagnosis/report                 for support, administrators only, everything typed by a person hidden
     POST /api/ha/pair {address, token}         join an existing node      GET /api/ha/token   short-lived pairing token
     POST /api/ha/role {action: release|resume} planned switchover
     POST /ha/sync, GET /ha/state               peer to peer, HMAC-SHA256 with ha.secret + timestamp + nonce

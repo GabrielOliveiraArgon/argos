@@ -235,6 +235,15 @@ Based on the design in the project files (`controle-dispositivos/projeto.md`); t
 - The XML has secrets: handled in memory only, never logged or stored. The result goes to the panel for review, then a normal apply.
   Tests use invented files only.
 
+## Self-diagnosis (an extra: ARGOS starts and protects without it)
+- `argos/analysis.py`: `findings(cfg, node)`, pure. A finding: {id, kind, level, title, effect, how, link, change}. `change` is a proposal the
+  panel puts in the draft. It never applies anything.
+- `argos/diagnosis.py` looks every minute, and at everything every ten. Alone it only calls `engine.repair()`, which loads the confirmed
+  configuration again: after 45 s, three times an hour at most (`/var/lib/argos/diagnosis.json`), never with a change waiting, an update or
+  apt under way. Files somebody changed are kept in `/var/lib/argos/altered`. Choices of the panel: `shared/diagnosis.json`, copied to the peer.
+- A new sentence in a module's `status()["warnings"]` needs its line in `EXPLAIN` of diagnosis.py; a test fails without it.
+- `engine.still()` holds the engine's lock for a look at files and kernel together: keep it short. `engine.worked()`: when the last change ended.
+
 ## Packages
 - `argos/data/packages.json`: [{id, name, description (pt-BR), debs, units, memory_mb}]. A closed catalog: only Debian packages by
   fixed name, from Debian's signed repositories, and code already in ARGOS. Nothing from third parties runs.
