@@ -305,6 +305,74 @@ def changing():
     check("o teste do DNS não aparece em Registros", isinstance(rows, list) and not [r for r in rows if "google.com" in str(r)], rows[:2] if isinstance(rows, list) else rows)
 
 
+HAMMER = r"""
+import sys, time
+from argos import api, diagnosis as D
+from argos.contracts import Context
+from argos.engine import Engine, load_modules
+class No:
+    def __getattr__(self, _): return lambda *a, **k: []
+e = Engine(load_modules(), None); x = Context(e.node, e.running_config, No()); me = D.Diagnosis(e, x); me.full = True; me.units = api.services()
+me._remember = me._heal = me._tell = me._close = lambda *a: None
+what = sys.argv[1]; cfg = e.running_config(); n, slow, end = 0, 0, time.time() + 25
+def go():
+    if what == "tudo": return me.look(True, True)
+    if what == "análise": return D.analysis.findings(cfg, e.node)
+    if what == "avisos": return api.health(e, x, me.units)
+    return dict((k, f) for k, _, _, f in D.CHECKS)[what](me, cfg, True)
+while time.time() < end:
+    t = time.time()
+    try: go()
+    except Exception as err: print("erro", repr(err)[:200])
+    n += 1; slow = max(slow, time.time() - t)
+print(n, "vezes, a mais longa", round(slow, 2), "s")
+"""
+
+
+def names():
+    """Can a look hold the DNS? The computer asks 40 names a second, half of them new, while each check runs without a pause on the firewall."""
+    import socket, struct
+    a = Api().signed(); keys = ["nada", "links", "cards", "dns", "units", "rules", "machine", "addresses", "files", "pool", "targets", "dhcp", "análise", "avisos", "tudo", "nada"]
+    fw("cat >/root/hammer.py <<'P'\n" + HAMMER + "\nP"); worst = {}
+
+    def asks(stop, late):
+        s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM); s.settimeout(0); sent, n = {}, 0
+        while not stop.is_set() or any(time.time() - t < 3 for t in sent.values()):
+            if not stop.is_set():
+                n += 1; name = f"n{n}-{random.randrange(10 ** 9)}.example.com" if n % 2 else "loja.example.com"
+                q = struct.pack("!HHHHHH", n % 65536, 256, 1, 0, 0, 0) + b"".join(bytes([len(p)]) + p.encode() for p in name.split(".")) + b"\0\0\1\0\1"
+                sent[n % 65536] = time.time(); s.sendto(q, ("192.168.50.1", 53))
+            end = time.time() + .025
+            while time.time() < end:
+                try:
+                    r = s.recv(2048); t = sent.pop(struct.unpack("!H", r[:2])[0], None)
+                    if t:
+                        late.append(time.time() - t)
+                except OSError:
+                    time.sleep(.001)
+        late.extend([None] * len(sent))
+    for k in keys:
+        stop, late = threading.Event(), []; t = threading.Thread(target=asks, args=(stop, late)); t.start()
+        said = fw(f"cd /; PYTHONPATH=/opt/argos/current nice -n 0 python3 -P /root/hammer.py {k}" if k != "nada" else "sleep 25").strip()
+        stop.set(); t.join(); ok = sorted(x for x in late if x is not None); lost = len(late) - len(ok)
+        print(f"MEASURED {k}: {len(late)} perguntas, {lost} sem resposta, metade em {ok[len(ok) // 2] * 1000:.1f} ms, 99% em {ok[len(ok) * 99 // 100] * 1000:.1f} ms, a pior em {ok[-1] * 1000:.0f} ms | {said[-200:]}")
+        worst[k] = lost
+    check("nenhuma verificação, repetida sem parar, deixa nome sem resposta", not any(worst.values()), worst)
+
+
+def absent():
+    """The files of the diagnosis damaged: ARGOS starts, protects, edits, and says what is missing."""
+    a = Api().signed(); f = "/opt/argos/current/argos/"
+    for file in ("diagnosis.py", "analysis.py", "why.py"):
+        fw(f"cp -p {f}{file} /root/kept.py; echo 'isto nao e python (' >{f}{file}; systemctl restart argos"); time.sleep(3)
+        check(f"{file} estragado: o painel abre", until(60, lambda: a.login()[0] == 200))
+        check("  a internet e o DNS funcionam", until(20, lambda: opens(OTHER) and ask("loja.example.com")))
+        apply(a, "  uma alteração ainda entra", lambda c: c["system"].update(site_name=f"Sem {file}"))
+        w = a.call("GET", "/api/status")[1].get("warnings", []); check("  o painel avisa", any("Autodiagnóstico não carregou" in x for x in w), w)
+        fw(f"cp -p /root/kept.py {f}{file}; systemctl restart argos"); time.sleep(3)
+        check("  inteiro de novo, volta a conferir", until(60, lambda: a.login()[0] == 200) and "?" not in items(a))
+
+
 def cost():
     print("MEASURED memória do serviço ARGOS (KB):", fw("grep -E 'VmRSS|VmHWM' /proc/$(systemctl show -P MainPID argos)/status").split())
     print("MEASURED processador do ARGOS em 55 s de conferências sozinhas (ms):", fw("p=$(systemctl show -P MainPID argos); a=$(awk '{print $14+$15}' /proc/$p/stat); sleep 55; b=$(awk '{print $14+$15}' /proc/$p/stat); echo $(((b-a)*10))").strip())

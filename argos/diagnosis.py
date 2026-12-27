@@ -68,6 +68,7 @@ EXPLAIN: List[Tuple[str, str, str, str, str, str, Tuple[str, ...]]] = [
     (r"(O link .+ recebeu da operadora um endereço na rede \S+, que se repete na interface .+)\. Mude .*", "net.overlap", "error", "A internet por esse link não funciona: o ARGOS não sabe de que lado está cada endereço.", "Mude a rede do modem da operadora, ou a rede interna.", "rede", ()),
     (r"(O link .+ recebeu o prefixo IPv6 .+)", "net.prefix", "warn", "Parte das redes internas fica sem IPv6. O IPv4 continua normal.", "Peça à operadora um prefixo maior, como /56.", "rede", ()),
     (r"(.*(?:LACP|agregação|agregad).*)", "card.bond", "warn", "A agregação funciona com menos cabos do que deveria.", "Confira o cabo e se a porta do switch está no mesmo grupo LACP.", "rede", ()),
+    (r"(O Autodiagnóstico não carregou): .*", "install.diagnosis", "error", "A proteção continua, mas nada é conferido nem corrigido sozinho.", "Atualize ou instale de novo a mesma versão do ARGOS.", "sistema", ()),
     (r"(Sem informações do módulo \S+)", "module.silent", "warn", "Parte do ARGOS não respondeu à conferência.", "Se continuar, reinicie o ARGOS em Sistema e baixe o relatório para o suporte.", "sistema", ()),
     # two firewalls
     (r"(O outro firewall não responde)", "peer.silent", "error", "Se este firewall cair agora, ninguém assume.", "Confira se o outro está ligado e o cabo de sincronização entre os dois.", "ha", ()),

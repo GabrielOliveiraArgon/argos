@@ -120,6 +120,8 @@ class Flat:
                 self.families = self.families & {n.version for n in s.nets}
         for s in (self.source, self.destination):
             s.nets = [n for n in s.nets if n.version in self.families]
+        ports = self.destination.ports
+        self.low, self.high = (0, 65536) if ports is None else (ports[0][0], ports[-1][1]) if ports else (1, 0)
 
     def covers(self, b: "Flat") -> bool:
         a = self
@@ -129,6 +131,37 @@ class Flat:
                 and (a.protocol is None or b.protocol is not None and a.protocol >= b.protocol)
                 and (a.rule.schedule is None or a.rule.schedule == b.rule.schedule)
                 and a.source.holds(b.source) and a.destination.holds(b.destination))
+
+
+class Before:
+    """The rules above, found by address. A rule can only hide another if it takes the first network of each side of it, so
+    each rule is compared with the few that do and not with all of them: a thousand rules are half a million pairs."""
+
+    def __init__(self) -> None:
+        self.rules: List[Flat] = []
+        self.sides: Tuple[dict, dict] = ({}, {})     # source, destination: (version, prefix, network) -> positions
+        self.wide: Tuple[List[int], List[int]] = ([], [])
+
+    def add(self, f: Flat) -> None:
+        for s, table, wide in zip((f.source, f.destination), self.sides, self.wide):
+            if s.any or s.invert or s.fed:
+                wide.append(len(self.rules))
+            else:
+                for net in {(n.version, n.prefixlen, int(n.network_address)) for n in s.nets}:
+                    table.setdefault(net, []).append(len(self.rules))
+        self.rules.append(f)
+
+    def cover(self, b: Flat) -> Optional[Flat]:
+        """The first rule above that takes everything b takes."""
+        near = []
+        for s, table, wide in zip((b.source, b.destination), self.sides, self.wide):
+            if s.any or s.invert or not s.nets:
+                near.append(wide)
+            else:
+                n, size, at = s.nets[0], s.nets[0].max_prefixlen, int(s.nets[0].network_address)
+                near.append(wide + [k for p in range(n.prefixlen + 1) for k in table.get((n.version, p, at >> size - p << size - p), ())])
+        rules, low, high = self.rules, b.low, b.high
+        return next((a for a in map(rules.__getitem__, sorted(min(near, key=len))) if a.low <= low and high <= a.high and a.covers(b)), None)
 
 
 def _same_effect(a: Rule, b: Rule) -> bool:
@@ -154,8 +187,10 @@ def rule_findings(cfg: Config, node: str) -> List[Finding]:
                            "Ligue ou preencha o grupo usado pela regra, ou desligue a regra." if off else "Corrija a origem ou o destino da regra.",
                            "grupos" if off else link(r)))
     first: Dict[str, Flat] = {}
-    for n, b in enumerate(live):
-        a = next((x for x in live[:n] if x.covers(b)), None)
+    above = Before()
+    for b in live:
+        a = above.cover(b)
+        above.add(b)
         if not a:
             continue
         first[b.rule.id] = a

@@ -844,3 +844,65 @@ def test_people_waiting_for_the_answer_do_not_hold_the_panel(ready, monkeypatch,
             assert {r.status_code for r in await asyncio.gather(*presses)} == {200}
             return took
     assert asyncio.run(go()) < .5 and len(looks) <= 3
+
+
+# ---------- without the diagnosis ----------
+def test_argos_opens_without_the_diagnosis(ready, monkeypatch):
+    """The part does not even start: the panel opens, edits, applies, and says what is missing."""
+    monkeypatch.setattr(metrics, "snapshot", lambda ctx: {})
+    monkeypatch.setattr(D, "router", boom)
+    monkeypatch.setitem(__import__("sys").modules, "argos.analysis", None)       # and the analysis cannot be imported either
+    monkeypatch.delattr(__import__("argos"), "analysis")
+    parts = dict(metrics=metrics, wizard=None, setup_cli=None, sync=SimpleNamespace(router=lambda *a: __import__("fastapi").APIRouter(), writable=lambda c: (True, ""), peer=None))
+    app = api.create_app(ready.engine, ready.ctx, routers=[D], **parts)
+    ready.admin.app = ready.admin._transport.app = app
+    assert ready.admin.post("/api/login", json={"username": "admin", "password": "senha-de-teste-1"}).status_code == 200
+    assert any("Autodiagnóstico não carregou" in w for w in api.health(ready.engine, ready.ctx, {})[0])
+    assert any(s == "diagnostico" and level == "error" for level, s, *_ in ready.engine.store.log)
+    assert ready.admin.get("/api/diagnosis").status_code == 404
+    doc = ready.admin.get("/api/config").json()
+    doc["config"]["system"]["site_name"] = "Sem ele"
+    r = ready.admin.post("/api/config/validate", json={"config": doc["config"]})
+    assert r.json() == {"ok": True, "errors": [], "warnings": []}
+    assert ready.admin.post("/api/config/apply", json={"config": doc["config"], "base_revision": doc["revision"], "comment": ""}).status_code == 200
+    assert ready.admin.post("/api/config/confirm", json={}).status_code == 200
+    with pytest.raises(RuntimeError):                # any other part is not an extra
+        api.create_app(ready.engine, ready.ctx, routers=[SimpleNamespace(__name__="argos.updater", router=boom)], **parts)
+
+
+@pytest.mark.parametrize("what", ["argos.diagnosis", "argos.analysis"])
+def test_the_daemon_starts_without_the_diagnosis(monkeypatch, tmp_path, what):
+    """The real daemon(), with the file of the part damaged as a bad disk or a cut update leaves it."""
+    import asyncio
+    import sys
+    from argos import __main__ as main, contracts, sync
+    seen = {}
+    monkeypatch.setitem(sys.modules, "argos.diagnosis", None) if what == "argos.diagnosis" else monkeypatch.delitem(sys.modules, "argos.diagnosis")
+    monkeypatch.setitem(sys.modules, what, None)
+    monkeypatch.delattr(__import__("argos"), what.partition(".")[2])
+
+    class Stop(Exception):
+        pass
+
+    def app(engine, ctx, *, routers, **k):
+        seen.update(ctx=ctx, names=[p.__name__ for p in routers])
+        raise Stop
+    monkeypatch.setattr(contracts, "VAR", tmp_path)
+    monkeypatch.setattr(main, "Engine", lambda modules, store: SimpleNamespace(node="a", running_config=lambda: None, store=store, modules=modules, etc=tmp_path))
+    monkeypatch.setattr(main, "load_modules", lambda: [])
+    monkeypatch.setattr(api, "create_app", app)
+    with pytest.raises(Stop):
+        asyncio.run(main.daemon())
+    assert seen["ctx"].state["diagnosis_off"] and seen["names"] == ["argos.packages", "argos.updater", "argos.pfsense"]
+
+
+def test_the_configuration_in_force_is_read_once(ready, monkeypatch):
+    read = []
+    real = analysis.findings
+    monkeypatch.setattr(analysis, "findings", lambda cfg, node: read.append(cfg.system.site_name) or real(cfg, node))
+    doc = ready.admin.get("/api/config").json()["config"]
+    here = doc["system"]["site_name"]
+    for n in range(5):
+        doc["system"]["site_name"] = f"edição {n}"
+        assert ready.admin.post("/api/config/validate", json={"config": doc}).json()["ok"]
+    assert read.count(here) == 1 and len(read) == 6

@@ -268,6 +268,28 @@ def test_offices_of_the_panel():
     assert ids(json.loads(wizard.build(FULL).json())) == {"notify.nobody"}
 
 
+def test_the_index_finds_the_same_rule_as_comparing_all():
+    """Before.cover() against the plain comparison of each rule with every one above it."""
+    hidden = 0
+    for seed in range(600):
+        rng = random.Random(70_000 + seed)
+        doc = crowded(rng)
+        for part in "abc":                           # deeper than the other tests need
+            doc["firewall"]["rules"] += [{**r, "id": part + r["id"]} for r in crowded(rng)["firewall"]["rules"]]
+        cfg = Config.parse_obj(doc)
+        rs = analysis._Ruleset(cfg, "a")
+        above, flats = analysis.Before(), []
+        for r in cfg.firewall.rules:
+            if r.enabled and rs.match(r):
+                b = analysis.Flat(r, rs)
+                want = next((x for x in flats if x.covers(b)), None)
+                assert above.cover(b) is want, f"seed {seed}: {r.id}"
+                hidden += want is not None
+                above.add(b)
+                flats.append(b)
+    assert hidden > 200
+
+
 def test_a_big_office_is_read_quickly():
     doc = planted.office(random.Random(1))
     doc["firewall"]["rules"][:0] = [planted.rule(f"x{n}", "drop", source={"addresses": [f"10.{n >> 8}.{n & 255}.10"]}, destination={"ports": [str(2000 + n)]}) for n in range(600)]

@@ -20,7 +20,7 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Extra, Field
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
-from . import __version__, analysis
+from . import __version__
 from .auth import SESSION_S, Auth, Denied, hash_password, keep_identity, keep_pairing, mask, seal, unmask, unresolved, unseal
 from .contracts import Context
 from .engine import ApplyError, Engine, as_dict, explain, load_document
@@ -379,6 +379,13 @@ def services() -> Dict[str, str]:
     return dict(zip(UNITS, out)) if len(out) == len(UNITS) else {}
 
 
+def without_diagnosis(ctx: Context) -> None:
+    """Called while handling the error. The self-diagnosis is an extra: the firewall protects without it, and says that it is off."""
+    log.exception("diagnosis")
+    ctx.state["diagnosis_off"] = True
+    ctx.store.event("error", "diagnostico", "O Autodiagnóstico não carregou neste firewall. A proteção continua funcionando.")
+
+
 def health(engine: Engine, ctx: Context, units: Dict[str, str]) -> Tuple[List[str], Dict[str, Dict[str, Any]]]:
     """Everything the parts of ARGOS complain about, one sentence each, and the status() they came from. argos/diagnosis.py
     explains each sentence: a new one here or in a module needs a line there."""
@@ -390,6 +397,8 @@ def health(engine: Engine, ctx: Context, units: Dict[str, str]) -> Tuple[List[st
         warnings.append("O outro firewall não responde")
     elif pair and not peer.get("in_sync", True):
         warnings.append("A configuração dos dois firewalls está diferente")
+    if state.get("diagnosis_off"):
+        warnings.append("O Autodiagnóstico não carregou: a proteção continua. Atualize ou instale de novo a mesma versão do ARGOS.")
     for m in engine.modules:
         try:
             status[m.name] = m.status()
@@ -594,6 +603,8 @@ def create_app(engine: Engine, ctx: Context, *, metrics, wizard, setup_cli, sync
         return {"revision": rev, "config": mask(cfg), "pending": engine.pending(),
                 "writable": ok, "writable_reason": None if ok else reason}
 
+    known: Dict[str, Any] = {"of": None, "ids": set()}       # the findings of the configuration in force, looked for once
+
     @app.post("/api/config/validate")
     def validate(x: ConfigIn, request: Request):
         try:
@@ -605,8 +616,11 @@ def create_app(engine: Engine, ctx: Context, *, metrics, wizard, setup_cli, sync
         news = []
         if not errors:
             try:                                     # what this change brings, not what was already there: that is in the self-diagnosis
-                known = {f["id"] for f in analysis.findings(engine.current()[1], engine.node)}
-                news = [f for f in analysis.findings(cfg, engine.node) if f["id"] not in known]
+                from . import analysis
+                now = engine.current()[1]
+                if known["of"] is not now:
+                    known.update(ids={f["id"] for f in analysis.findings(now, engine.node)}, of=now)
+                news = [f for f in analysis.findings(cfg, engine.node) if f["id"] not in known["ids"]]
             except Exception:                        # advice only: it must never stop the editing
                 log.exception("analysis")
         return {"ok": not errors, "errors": errors, "warnings": news}
@@ -865,7 +879,12 @@ def create_app(engine: Engine, ctx: Context, *, metrics, wizard, setup_cli, sync
         return out
 
     for part in (sync, *routers):                    # these bring their full paths
-        app.include_router(part.router(engine, ctx))
+        try:
+            app.include_router(part.router(engine, ctx))
+        except Exception:
+            if part.__name__ != "argos.diagnosis":
+                raise
+            without_diagnosis(ctx)
     for m in engine.modules:
         if hasattr(m, "router"):
             app.include_router(m.router(engine, ctx), prefix=f"/api/{m.name}")

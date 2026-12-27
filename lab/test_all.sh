@@ -125,7 +125,7 @@ wait_install 1 >"$T/out" 2>&1; r=$?; ok $r "instala o firewall 1 com as resposta
 echo "MEASURED instalação do firewall 1: $((SECONDS - start)) s"
 if [ "$PART" = small ]; then phase small; echo "== $FAILS falha(s)"; [ "$FAILS" = 0 ]; exit; fi
 if [ "$PART" = diag1 ]; then                         # the self-diagnosis, one firewall: DIAG=... picks the phases
-    for p in ${DIAG:-start changing truth causes network links fixes heals cost insists}; do
+    for p in ${DIAG:-start changing truth causes network links fixes heals names cost absent insists}; do
         [ "$p" = links ] || { phase diag $p; continue; }
         lab link "$L" fw1 wan0 off; phase diag link link.down "cabo está desconectado"; lab link "$L" fw1 wan0 on; phase diag fine
         isp 'nft "add table ip stop; add chain ip stop i { type filter hook input priority 0; }; add rule ip stop i iifname wan0 ip daddr 1.1.1.1 drop"'
