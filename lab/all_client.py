@@ -342,6 +342,23 @@ def phase_role(n, want):
     check(f"firewall {n} fica {want}", until(120, lambda: fw(int(n), "cat /run/argos/ha.state").strip().lower() == want), fw(int(n), "cat /run/argos/ha.state"))
 
 
+def phase_one_gateway(what, seconds):
+    """Who answers for the gateway, all the time, and does the internet open?"""
+    rows, end = [], time.time() + float(seconds)
+    while time.time() < end:
+        out = subprocess.run(["arping", "-I", "lan0", "-c", "2", "-w", "2", "192.168.50.1"], capture_output=True, text=True).stdout
+        macs = sorted(set(re.findall(r"\[([0-9A-Fa-f:]{17})\]", out)))
+        roles = [fw(n, "cat /run/argos/ha.state").strip() for n in (1, 2)]
+        rows.append((len(macs), roles.count("MASTER"), opens(WEB)))
+        if len(macs) > 1 or roles.count("MASTER") > 1:
+            print("     dois ao mesmo tempo:", time.strftime("%T"), macs, roles)
+    # Two in a row: a single look may fall in the middle of a normal change of command.
+    twice = [a for a, b in zip(rows, rows[1:]) if min(a[0], b[0]) > 1 or min(a[1], b[1]) > 1]
+    print(f"MEASURED {what}: {len(rows)} medidas, dois no comando em {sum(max(r[:2]) > 1 for r in rows)}, sem internet em {sum(not r[2] for r in rows)}")
+    check(f"{what}: um só firewall no comando", len(rows) > 10 and not twice, rows)
+    check(f"{what}: a internet abre", sum(not r[2] for r in rows) <= 3, rows)
+
+
 def phase_link(want):
     check(f"sai pelo link {want}", until(40, lambda: (opens(OTHER) or opens(WEB)).startswith(want)), (opens(OTHER), opens(WEB)))
 
@@ -775,6 +792,83 @@ def phase_wrong_files():
             errors = x.get("errors") if isinstance(x, dict) else None
             check(f"arquivo errado ({text}) em {path}: recusado com explicação", (code in (400, 409, 422) or code == 200 and errors) and "Traceback" not in str(x), (code, x))
     check("e nada mudou", a.call("GET", "/api/config")[1] == before)
+
+
+PARTS = r"""free -m | awk 'NR==2 {print "total", $2, "usada", $3, "livre", $7}'
+for u in $(systemctl list-units --type=service --state=running --no-legend --plain 'argos*' unbound 'dnsmasq*' suricata | cut -d' ' -f1); do
+  p=$(systemctl show -P MainPID $u); [ "$p" -gt 0 ] && awk -v u=${u%.service} '/VmHWM/ {h=int($2/1024)} /VmRSS/ {r=int($2/1024)} END {printf "%s %d (pico %d)  ", u, r, h}' /proc/$p/status; done
+echo; journalctl -k --no-pager | grep -o 'Out of memory: Killed process [0-9]* ([^)]*)' | tail -5"""
+
+
+class Names:
+    """One name a tenth of a second, always a new one, as an office at work: how many got no answer in 2 s."""
+    def __enter__(self):
+        self.sent = self.lost = 0; self.worst = 0.0; self.on = True
+        self.t = [threading.Thread(target=self.run, args=(k,)) for k in range(4)]
+        [t.start() for t in self.t]
+        return self
+
+    def run(self, k):
+        n = 0
+        while self.on:
+            n += 1; name = f"n{k}x{n}t{int(time.time())}.example.com"; t = time.time()
+            q = os.urandom(2) + struct.pack(">5H", 256, 1, 0, 0, 0) + b"".join(bytes([len(p)]) + p.encode() for p in name.split(".")) + b"\0\0\1\0\1"
+            with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
+                s.settimeout(2)
+                try:
+                    s.sendto(q, ("192.168.50.1", 53)); s.recv(512)
+                except OSError:
+                    self.lost += 1
+            self.sent += 1; self.worst = max(self.worst, time.time() - t); time.sleep(max(0, 0.4 - (time.time() - t)))
+
+    def __exit__(self, *x):
+        self.on = False; [t.join() for t in self.t]
+
+
+def phase_small():
+    """What each part costs, and what an office feels meanwhile."""
+    def ssh(command):
+        return subprocess.run([*SSH, "root@192.168.50.1", command], capture_output=True, text=True, timeout=120).stdout.strip()
+    until(150, lambda: Api().call("GET", "/api/session", timeout=3)[0] == 200)
+    a = Api(); a.login()
+
+    def step(text, act):
+        t = time.time()
+        with Names() as n:
+            good = act()
+            time.sleep(10)
+        check(text, good)
+        print(f"MEASURED {text}: {time.time() - t:.0f} s, nomes sem resposta {n.lost} de {n.sent}, a mais lenta {n.worst:.1f} s\n  " + ssh(PARTS).replace("\n", "\n  "), flush=True)
+
+    def listed(name, n):
+        def edit(c):
+            c["dns"]["blocklists"] = [{"id": "grande", "name": "Grande", "url": f"http://203.0.113.82:8088/{name}.txt"}]
+            policy(c).update(default_action="allow", blocklists=["grande"])
+        def act():
+            r = a.change(edit); a.call("POST", "/api/dns/lists/update", {}, timeout=60)
+            return r[0] == 200 and until(240, lambda: not ask(f"host{n - 1:07d}.blocked{(n - 1) % 977}.example") and bool(ask(f"livre{time.time():.0f}.example.com")))
+        return act
+
+    def ids():
+        def edit(c):
+            c["packages"] = sorted({*c["packages"], "ids"}); c["ids"] = {"mode": "block", "rule_urls": ["http://203.0.113.82:8088/rules.tar.gz"]}
+        r = a.change(edit)
+        if r[0] != 200:
+            print(r); return False
+        def on():
+            x = a.call("GET", "/api/ids/status")[1]
+            return isinstance(x, dict) and x.get("state") == "on" and x.get("rules", 0) > 20000
+        good = until(300, on); print("    ", str(a.call("GET", "/api/ids/status")[1])[:300])
+        return good
+    disk = lambda: ssh("timeout 40 sh -c 'while :; do dd if=/dev/zero of=/var/tmp/enche bs=1M count=600 conv=fsync 2>/dev/null; done'; rm -f /var/tmp/enche") is not None
+    step("recém-instalado", lambda: time.sleep(20) or True)
+    step("disco ocupado por 40 s", disk)
+    step("lista de 200 mil sites", listed("big", 200000))
+    step("disco ocupado, com 200 mil sites", disk)
+    step("detecção de intrusão com as regras reais", ids)
+    step("tudo ligado e a lista baixada de novo", listed("big", 200000))
+    step("tudo ligado e disco ocupado", disk)
+    step("lista de 1 milhão de sites", listed("huge", 1000000))
 
 
 globals()["phase_" + sys.argv[1]](*sys.argv[2:])

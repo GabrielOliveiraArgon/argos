@@ -36,4 +36,43 @@ O painel de teste usa a API e o motor de verdade, com a rede simulada. Só os ca
 | Lista de bloqueio repetida (U26) | era aceita | recusa e diz o nome da que já existe |
 | Usuário de consulta (U28) | via o botão Editar como texto | não vê |
 | Celular, com alteração em teste (U21) | a barra cobria o último botão | sobra espaço para rolar |
+| Dupla: trocar a rede local e esquecer o IP virtual na antiga | nenhum aviso | avisa na revisão, antes de aplicar |
+| Dupla: desligar a última rede local | erro sem explicação | diz que uma rede local precisa ficar ligada |
+| Conexões de um aparelho, quando o sistema não responde | erro interno | diz para tentar de novo |
+| "Carregar versão atual" com a sessão vencida | nada acontecia | diz o motivo |
 
+Cada correção tem um teste que falha sem ela.
+
+## Robô: quantidade e resultado
+
+Cada sequência tem de 5 a 30 passos sorteados: uso normal, cliques repetidos, sair sem salvar, voltar no navegador, falta de energia, sessão vencida, duas abas, celular, dupla ou um firewall só, primeiro acesso, conta de consulta.
+A semente repete a mesma sequência.
+
+| Sementes | Versão testada | Sequências | Acusaram | Depois da análise |
+| --- | --- | --- | --- | --- |
+| 400001 a 401000, 500001 a 501000, 600001 a 601000 | f5ce2e0 | 3.000 | 51 | 4 defeitos do ARGOS, corrigidos; o resto era erro do robô ou do painel de teste. As 51 repetidas em 7c56885: 49 passam, 2 eram pressa do robô |
+| 700001 a 700450 | 7c56885 | 450 | 3 | passam ao repetir: o computador estava carregado e a tela demorou |
+| 800001 a 800450, só nas telas de sites, DHCP, sistema, serviços e pacotes | 7c56885 | 450 | 1 | passa ao repetir, mesmo motivo |
+
+## Reclamações de usuários de outros produtos (U01 a U29)
+
+| Item | Resultado | Onde é testado |
+| --- | --- | --- |
+| U01, U02, U04 a U19, U21, U22, U24 a U28 | passam | `tests/ui/humano.mjs`, com o número no nome |
+| U03 senha esquecida | passa: um comando, sem perder configuração | `lab/test_core.sh`, em VM |
+| U20 navegadores | Chrome e Firefox 162 passam; Safari e Edge não foram testados | `tests/ui/firefox.mjs` |
+| U23 ordem dos IPs | passa | `tests/test_devices.py` |
+| U29 segundo fator | passa | testes da API |
+
+@@U15@@
+
+## Casos pesados em VMs
+
+@@VM@@
+
+## O que não foi testado
+
+- Safari e Edge.
+- Painel aberto por 48 horas seguidas. A conexão que morre em silêncio foi simulada.
+- Suspensão de um computador de verdade.
+- Uma pessoa leiga de verdade usando o painel. Os cliques foram contados pelo teste.

@@ -16,6 +16,7 @@ from typing import Any, Dict, List
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from ..contracts import RENDERED, Context, File
+from .ha import ADVERTISED
 from ..model import PROTOCOLS, Alias, Config, Endpoint, OneToOneNat, PortForward, Rule, Schedule, locked_policies
 
 log = logging.getLogger("argos.firewall")
@@ -306,18 +307,12 @@ class _Ruleset:
 
     def ha_input(self) -> List[str]:
         cfg, peer = self.cfg, "b" if self.node == "a" else "a"
-        sync, out = cfg.ha.sync_interface, []
-        # keepalived announces on LAN and SYNC only, never on a WAN.
-        for id_ in sorted({i.id for i in cfg.by_role("lan", "opt", "sync")} | ({sync} - {None})):
-            known = [a.split("/")[0] for a in cfg.iface(id_).addresses.get(peer, [])]
-            if id_ == sync:
-                known.append(cfg.ha.nodes[peer].sync_address)
-            # VRRP never crosses a router: TTL 255 proves the sender is on this segment.
-            for version, near in ((4, "ip ttl 255"), (6, "ip6 hoplimit 255")):
-                nets = _nets(known, version)
-                if nets or not known:
-                    source = f"{FAMILIES[version][1]} saddr {_set(nets)} " if nets else ""
-                    out.append(f'iifname "{self.device[id_]}" {source}{near} meta l4proto 112 accept')
+        sync = cfg.ha.sync_interface
+        # keepalived announces on LAN and SYNC only, never on a WAN. Told by what it carries, the constant address of ha.py, not
+        # by who sent it: a new address of the other node, still waiting for confirmation, is unknown here, and refusing it
+        # makes both serve. VRRP never crosses a router: TTL 255 proves the sender is on this segment.
+        near = _names(sorted(self.devices({i.id for i in cfg.by_role("lan", "opt", "sync")} | ({sync} - {None}))))
+        out = [f"iifname {near} ip ttl 255 meta l4proto 112 @th,64,32 {int(ipaddress.ip_address(ADVERTISED)):#x} accept"]
         address = _net(cfg.ha.nodes[peer].sync_address)
         where = f'iifname "{self.device[sync]}" ' if sync else ""
         source = f"{where}{FAMILIES[address.version][1]} saddr {address.network_address}"

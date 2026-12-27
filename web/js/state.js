@@ -60,7 +60,7 @@ export function movesTo(a = S.base, b = S.draft) {
   const old = all(a).find((x) => x.ips.includes(here)); if (!old || all(b).some((x) => x.ips.includes(here))) return null;
   return all(b).find((x) => x.id === old.id)?.ips[0] || "";
 }
-/** Virtual IPs of the pair left out of the network of their own port. While such a change is in test, both firewalls answer for that address. */
+/** Virtual IPs of the pair left out of the network of their own port. Computers with an address of the new network would find no way out. */
 export function strayVips(c = S.draft) {
   const num = (a) => a.split(".").reduce((n, x) => n * 256 + Number(x), 0), v4 = (a) => !a.includes(":");
   return !c.ha.enabled ? [] : c.ha.virtual_ips.filter((v) => {
