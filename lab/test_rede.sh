@@ -31,5 +31,5 @@ for spec in $areas; do
     unshare -nm --pid --fork --kill-child --mount-proc python3 lab/rede/rodar.py $area '$only' /root/r/$area-\$i.json >/root/r/$area-\$i.log 2>&1 & done; wait
     cat /root/r/$area-*.log | grep -v '^==' | sort -k2; cat /root/r/$area-*.log | grep '^=='" || failed=1
 done
-lab ssh "$L" fw1 'tar c -C /root r; rm -r /root/r' | tar x -C "$out" --strip-components=1
+lab ssh "$L" fw1 'tar c -C /root r; rm -r /root/r' | { run=$out/$(date +%m%d-%H%M%S); mkdir -p "$run"; tar x -C "$run" --strip-components=1; }      # a round of a few cases must not erase the others
 finish

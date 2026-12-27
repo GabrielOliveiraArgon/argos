@@ -14,8 +14,9 @@ AREAS = {"RG": "Regras", "RD": "Redirecionamentos e NAT", "RT": "Roteamento", "L
 
 
 def le(folder):
+    """The cases in the folder and in its rounds, which are the subfolders named by date."""
     rows = {}
-    for f in sorted(folder.glob("*.json"), key=lambda p: p.stat().st_mtime):
+    for f in sorted([*folder.glob("*.json"), *folder.glob("[0-9]*/*.json")], key=lambda p: p.stat().st_mtime):
         rows.update({r["id"]: r for r in json.loads(f.read_text())})
     return rows
 
