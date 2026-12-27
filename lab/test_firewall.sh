@@ -14,6 +14,8 @@ finish() { [ -n "${KEEP:-}" ] || lab down "$LAB"; rm -rf "$TMP"; }
 trap finish EXIT
 ok() { echo "PASS  $1"; }
 bad() { echo "FAIL  $1 -- got: ${2:0:300}"; FAILED=1; }
+# marked MASK VALUE: a filter for conntrack -L. The other bits, such as the edition of the rules, change with each apply.
+marked() { echo "grep -o 'mark=[0-9]*' | cut -d= -f2 | while read -r m; do [ \$((m & $1)) = $2 ] && echo yes; done | sort -u"; }
 is() { if [[ "$3" == $2 ]]; then ok "$1"; else bad "$1" "$3"; fi; }        # name, glob, actual
 # try NAME GLOB COMMAND...: like `is`, in the background; `gather` waits and prints in order.
 N=0
@@ -269,7 +271,7 @@ on fw1 "nft 'flush set inet argos pd6_wan1; add element inet argos pd6_wan1 { fd
 is "with the prefix: the computer's own address" "fd00:50::100 on 80" "$(client fd00:1::1 80)"
 is "a reload" "applied in*" "$(apply "$AUTO")"
 is "does not forget the prefix" "fd00:50::100 on 80" "$(client fd00:1::1 80)"
-is "IPv6 carries the mark of the IPv6 gateway" "0" "$(on fw1 'conntrack -L -f ipv6 -p tcp --dport 80 2>/dev/null | grep -q mark=259; echo $?')"
+is "IPv6 carries the mark of the IPv6 gateway" "yes" "$(on fw1 "conntrack -L -f ipv6 -p tcp --dport 80 2>/dev/null | $(marked 0xfff 259)")"
 u6() { on isp "python3 -c 'import socket
 s = socket.socket(socket.AF_INET6, socket.SOCK_DGRAM); s.settimeout(1.5); s.connect((\"$1\", $2, 0, socket.if_nametoindex(\"wan0\"))); s.send(b\"x\"); s.recv(9)' 2>&1 | tail -1"; }
 # Nobody listens on fw1: "refused" means the packet got in, a timeout that it was dropped.
@@ -344,7 +346,7 @@ on fw1 "nft add table inet spy; nft 'add chain inet spy c { type filter hook pos
 client 203.0.113.10 9000 stream 20 >/dev/null
 spy=$(on fw1 "nft list chain inet spy c | grep -o 'packets [0-9]*' | tr '\n' ' '; nft delete table inet spy")
 isnt "the class marks both directions ($spy)" "*packets 0 *" "$spy"
-is "the class and the link share the connection mark" "1" "$(on fw1 'conntrack -L -p tcp --dport 9000 2>/dev/null | grep -c mark=2097409')"
+is "the class and the link share the connection mark" "yes" "$(on fw1 "conntrack -L -p tcp --dport 9000 2>/dev/null | $(marked 0xf00fff 2097409)")"
 is "service ports are open as listed" "2" "$(on fw1 "nft list chain inet argos input | grep -c -E 'ospf|l4proto 89|dport 179'")"
 
 echo "# DNS"

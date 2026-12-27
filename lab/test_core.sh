@@ -10,7 +10,7 @@ vm() { $PY lab/lab.py ssh $LAB fw1 "$@"; }
 is() { if [ "$2" = "$3" ]; then echo "PASS $1"; else echo "FAIL $1: got '$2', want '$3'"; bad=1; fi; }
 vm mkdir -p /opt/argos
 mkdir -p "$tmp/argos/modules" "$tmp/web"
-cp argos/{__init__,__main__,api,auth,contracts,engine,migrate,model,power}.py "$tmp/argos/"; sed -n "s/^CapabilityBoundingSet=//p" packaging/argos.service > "$tmp/caps"; cp -r tests lab/core_ldap.py "$tmp/"
+cp argos/{__init__,__main__,analysis,api,auth,contracts,engine,migrate,model,power,unbound_filter}.py "$tmp/argos/"; sed -n "s/^CapabilityBoundingSet=//p" packaging/argos.service > "$tmp/caps"; cp -r tests lab/core_ldap.py "$tmp/"
 echo '<p>argos' > "$tmp/web/index.html"
 cat > "$tmp/argos/modules/fake.py" <<'EOF'
 import subprocess
