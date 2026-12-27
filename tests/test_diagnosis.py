@@ -1,5 +1,6 @@
 """The self-diagnosis at work: what it finds on the machine, what it repairs alone and when it stops, on a clock of the test."""
 import ast
+import contextlib
 import copy
 import ipaddress
 import json
@@ -39,6 +40,11 @@ class Log(FakeStore):
 
     def said(self, text):
         return [m for _, s, m, _ in self.log if s == D.SOURCE and text in m]
+
+
+@pytest.fixture(autouse=True)
+def tried(tmp_path, monkeypatch):
+    monkeypatch.setattr(D, "TRIED", tmp_path / "tried.json")
 
 
 @pytest.fixture
@@ -330,7 +336,7 @@ def office(**k):
 def look(check, doc, state=None, full=True, modules=(), **k):
     ctx = Context("a", lambda: None, Log())
     ctx.state.update({"ha_role": "standalone", **(state or {})})
-    x = D.Diagnosis(SimpleNamespace(modules=list(modules)), ctx)
+    x = D.Diagnosis(SimpleNamespace(modules=list(modules), still=contextlib.nullcontext), ctx)
     x.full = full
     x.__dict__.update(k)
     x.again = lambda: check(x, Config.parse_obj(doc), True)
@@ -614,3 +620,226 @@ def test_the_round_after_a_repair_looks_at_everything(monkeypatch):
     with pytest.raises(asyncio.CancelledError):
         asyncio.run(D.run(None))
     assert seen == [False, False, True, False] and waits == [20, 60, 10, 60, 60]
+
+
+# ---------- a look in the middle of something else ----------
+class Slow(Quiet):
+    """Loads its file into the "kernel" some time after the engine wrote it, as the real modules do."""
+    loaded = ""
+
+    def apply(self, cfg, node, changed):
+        time.sleep(.004)
+        super().apply(cfg, node, changed)
+        self.loaded = cfg.system.site_name
+
+
+def test_a_look_never_sees_half_of_a_change(monkeypatch, tmp_path):
+    """Rules and files are looked at without a pause while somebody applies, confirms, undoes, repairs and fails."""
+    monkeypatch.setattr(D, "RENDERED", Path("/etc/argos/rendered"))
+    monkeypatch.setattr(D, "PROC", tmp_path)
+    engine = eng.Engine([Slow(n, []) for n in ("network", "firewall", "dns")], Log(), tmp_path / "root")
+    monkeypatch.setattr(D, "RULES", engine.etc / "rendered/firewall.conf")
+    engine.apply(config("s0"), "admin", "x")
+    wall = engine.modules[1]
+    dump = lambda *a, **k: SimpleNamespace(returncode=0, stdout=json.dumps({"nftables": [{"rule": {"chain": "f"}}] * int(wall.loaded[1:] or 0)}).encode())
+    monkeypatch.setattr(subprocess, "run", dump)
+    x, wrong, stop, looks = D.Diagnosis(engine, Context("a", engine.running_config, engine.store)), [], threading.Event(), [0]
+
+    def watch():
+        while not stop.is_set():
+            for check in (D.check_rules, D.check_files):
+                try:
+                    wrong.extend(check(x, engine.running_config(), False))
+                except eng.ApplyError:
+                    pass
+                looks[0] += 1
+            time.sleep(.001)
+    t = threading.Thread(target=watch)
+    t.start()
+    try:
+        for n in range(1, 60):
+            wall.fail["apply"] = int(n % 7 == 0)
+            try:
+                engine.apply(config(f"s{n % 9}"), "admin", "")
+                engine.rollback() if n % 3 == 0 else engine.confirm()
+            except eng.ApplyError as e:
+                assert e.code == "failed", e
+            wall.fail["apply"] = 0
+            if n % 5 == 0:
+                engine.repair(("firewall",), (str(D.RULES),))
+    finally:
+        stop.set()
+        t.join()
+    assert not wrong and looks[0] > 50, (wrong[:2], looks)
+
+
+def test_the_reference_is_taken_again_after_a_repair(me, monkeypatch, tmp_path):
+    """Even a wrong reference costs one repair at most, never the three, the notice and a warning that stays."""
+    rules = me.engine.etc / "rendered/firewall.conf"
+    monkeypatch.setattr(D, "RULES", str(rules))
+    monkeypatch.setattr(D, "PROC", tmp_path)
+    monkeypatch.setattr(D, "CHECKS", [("rules", "Regras", False, D.check_rules)])
+    monkeypatch.setattr(subprocess, "run", lambda *a, **k: SimpleNamespace(returncode=0, stdout=b'{"nftables": [{"rule": {"chain": "f"}}]}'))
+    me.rules = rules.read_text(), {"f": 7}
+    me.rounds(20)
+    assert not [f for f in me.found if f["kind"] == "rules.changed"] and me.calls.count(("firewall", "apply")) == 1
+    assert not me.engine.store.said("Não consegui")
+
+
+def test_after_a_change_everything_has_to_last_again(me):
+    me.now_units["argos-unbound"] = "failed"
+    me.rounds()
+    me.clock.t -= 10
+    me.engine.apply(config("dois"), "admin", "y", confirm=False)
+    me.calls.clear()
+    me.clock.t += 10
+    me.rounds()                                      # 60 s old, but only 10 s since the change
+    assert me.applied() == 0
+    me.rounds()
+    assert me.applied() == 1
+
+
+def test_a_look_that_crosses_a_change_starts_over(me, monkeypatch):
+    seen = []
+
+    def check(x, cfg, probe):
+        seen.append(cfg.system.site_name)
+        if len(seen) == 1:
+            me.clock.t += 1
+            me.engine.apply(config("dois"), "admin", "y", confirm=False)
+            return [D.finding("dns.silent", "", "error", "t", "", "", "")]
+        return []
+    monkeypatch.setattr(D, "CHECKS", [("dns", "DNS", False, check)])
+    me.look()
+    assert seen == ["um", "dois"] and not [f for f in me.found if f["kind"] == "dns.silent"]
+
+
+def test_nothing_is_told_in_the_middle_of_an_update(me, monkeypatch):
+    monkeypatch.setattr(D, "CHECKS", [("dns", "DNS", False, lambda *_: [{**D.finding("dns.silent", "", "error", "DNS mudo", "", "", ""), "news": True}])])
+    me.busy = lambda: True
+    me.rounds(5)
+    assert not me.engine.store.said("DNS mudo")
+    me.busy = lambda: False
+    me.rounds(5)
+    assert len(me.engine.store.said("DNS mudo")) == 1
+
+
+def test_what_could_not_be_looked_at_was_not_solved(me, monkeypatch):
+    broken = [False]
+    check = lambda *_: 1 / 0 if broken[0] else [{**D.finding("unit.dns", "", "error", "DNS parou", "", "", ""), "heal": ("dns",)}]
+    monkeypatch.setattr(D, "CHECKS", [("units", "Serviços", False, check)])
+    me.rounds(2)
+    assert me.applied() == 1
+    broken[0] = True
+    me.rounds(3)
+    assert not me.engine.store.said("Corrigido sozinho")
+
+
+# ---------- a restart does not give new attempts ----------
+def reborn(me, down=0):
+    """The same firewall after ARGOS started again."""
+    me.clock.t += down
+    x = D.Diagnosis(me.engine, me.ctx)
+    x.busy = lambda: False
+    return x
+
+
+def test_restarting_does_not_start_the_count_again(me, monkeypatch):
+    date = SimpleNamespace(add=5e8)
+    monkeypatch.setattr(D.time, "time", lambda: me.clock.t + date.add)
+    me.now_units["argos-unbound"] = "failed"
+    x = me
+    for _ in range(55):                              # each repair brings the daemon down
+        before = me.applied()
+        x.look(full=True)
+        me.clock.t += 60
+        if me.applied() > before:
+            x = reborn(me)
+    assert me.applied() == D.TRIES and len(me.engine.store.said("Não consegui")) == 1
+    for add in (5e8 - 1e7, 5e8 + 1e7):               # the clock was wrong before, or is wrong now: at most what one hour allows
+        date.add, before = add, me.applied()
+        x = reborn(me)
+        for _ in range(55):
+            x.look(full=True)
+            me.clock.t += 60
+        assert me.applied() - before <= D.TRIES
+
+
+def test_damaged_memory_of_attempts(me):
+    for text in ("", "{", "[]", "null", '{"tries": 1}', '{"tries": {"a": ["x"]}, "recent": [], "told": {}, "gave_up": [], "titles": {}}', '{"tries": {}, "recent": [1], "told": {}, "gave_up": [], "titles": {}}'):
+        D.TRIED.write_text(text)
+        x = reborn(me)
+        assert (x.tries, x.recent, x.told, x.gave_up) == ({}, [], {}, set()), text
+        x.look()
+    D.TRIED.unlink()
+    D.TRIED.mkdir()                                  # it cannot be written: the round goes on
+    me.now_units["argos-unbound"] = "failed"
+    me.rounds(10)
+    assert me.applied() == D.TRIES or me.applied() == 2
+
+
+# ---------- the diagnosis breaks, ARGOS does not ----------
+def boom(*a, **k):
+    raise RuntimeError("quebrado de propósito")
+
+
+PARTS_OF_A_ROUND = [(analysis, "findings"), (api, "services"), (api, "health"), (D, "explain"), (D, "group"), (D, "write_atomic"),
+                    *((D.Diagnosis, n) for n in ("settings", "_tell", "_close", "_heal", "busy")), *((D, c[3].__name__) for c in D.CHECKS)]
+
+
+@pytest.mark.parametrize("where, what", PARTS_OF_A_ROUND, ids=lambda x: x if isinstance(x, str) else "")
+def test_each_part_broken_on_purpose(ready, monkeypatch, tmp_path, where, what):
+    """Whatever breaks inside the diagnosis, the round ends, the other checks run, and the panel still edits, applies and confirms."""
+    monkeypatch.setattr(D, "SETTINGS", tmp_path / "x.json")
+    monkeypatch.setattr(metrics, "snapshot", lambda ctx: {})
+    monkeypatch.setattr(type(ready.engine.store), "events", lambda self, **k: [])
+    ran = []
+    fake = lambda key: lambda *_: ran.append(key) or []
+    sick = {**D.finding("unit.dns", "", "error", "DNS parou", "", "", ""), "heal": ("dns",), "news": True}
+    checks = [(k, l, o, boom if f.__name__ == what else fake(k)) for k, l, o, f in D.CHECKS]
+    monkeypatch.setattr(D, "CHECKS", [*checks, ("sick", "Doente", False, lambda *_: [dict(sick)])])
+    app = api.create_app(ready.engine, ready.ctx, metrics=metrics, wizard=None, setup_cli=None, routers=[D],
+                         sync=SimpleNamespace(router=lambda *a: __import__("fastapi").APIRouter(), writable=lambda c: (True, ""), peer=None))
+    ready.admin.app = ready.admin._transport.app = app
+    assert ready.admin.post("/api/login", json={"username": "admin", "password": "senha-de-teste-1"}).status_code == 200
+    if not what.startswith("check_"):
+        monkeypatch.setattr(where, what, boom)
+    if what != "settings":
+        assert ready.admin.post("/api/diagnosis/run", json={}).status_code == 200
+        assert "unit.dns" in [f["kind"] for f in ready.admin.get("/api/diagnosis").json()["items"]]
+    else:
+        D.service.look(full=True)
+    assert len(ran) == len(checks) - what.startswith("check_")
+    if what.startswith("check_") or what in ("findings", "health", "services"):
+        assert D.service.skipped
+    doc = ready.admin.get("/api/config").json()
+    doc["config"]["system"]["site_name"] = "Depois da quebra"
+    r = ready.admin.post("/api/config/validate", json={"config": doc["config"]})
+    assert r.status_code == 200 and r.json()["ok"] and r.json()["warnings"] == [], r.text
+    r = ready.admin.post("/api/config/apply", json={"config": doc["config"], "base_revision": doc["revision"], "comment": ""})
+    assert r.status_code == 200, r.text
+    assert ready.admin.post("/api/config/confirm", json={}).status_code == 200
+    assert ready.engine.current()[1].system.site_name == "Depois da quebra"
+
+
+def test_people_waiting_for_the_answer_do_not_hold_the_panel(ready, monkeypatch, tmp_path):
+    """Two hundred presses during a slow round, more than the panel has threads: another screen still opens at once."""
+    import asyncio
+    import httpx
+    monkeypatch.setattr(D, "SETTINGS", tmp_path / "x.json")
+    looks = []
+    monkeypatch.setattr(D, "CHECKS", [("links", "Links", False, lambda *_: looks.append(1) or time.sleep(1) or [])])
+    app = api.create_app(ready.engine, ready.ctx, metrics=None, wizard=None, setup_cli=None, routers=[D],
+                         sync=SimpleNamespace(router=lambda *a: __import__("fastapi").APIRouter(), writable=lambda c: (True, ""), peer=None))
+
+    async def go():
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app), base_url="https://argos", headers={"X-Argos": "1"}, timeout=60) as c:
+            assert (await c.post("/api/login", json={"username": "admin", "password": "senha-de-teste-1"})).status_code == 200
+            presses = [asyncio.create_task(c.post("/api/diagnosis/run", json={})) for _ in range(200)]
+            await asyncio.sleep(.5)
+            t = time.monotonic()
+            assert (await c.get("/api/config")).status_code == 200
+            took = time.monotonic() - t
+            assert {r.status_code for r in await asyncio.gather(*presses)} == {200}
+            return took
+    assert asyncio.run(go()) < .5 and len(looks) <= 3

@@ -700,7 +700,7 @@ def network():
 def diagnosis_state():
     d = S.setdefault("diagnosis", {"auto": True, "ignored": []})
     items = diagnosis.group(network() + analysis.findings(S["cfg"], "a"))
-    return {"at": time.time() - 25, "auto": d["auto"], "areas": [{"id": a, "label": l} for a, l, _ in diagnosis.AREAS], "checked": ["Configuração: regras, redes, DHCP, DNS, links, VPN e par", *(l for _, l, *_ in diagnosis.CHECKS)], "skipped": [],
+    return {"at": time.time() - 25, "auto": d["auto"], "areas": [{"id": a, "label": l} for a, l, _ in diagnosis.AREAS], "checked": [diagnosis.CONFIG, diagnosis.PARTS, *(l for _, l, *_ in diagnosis.CHECKS)], "skipped": [],
             "items": [{**{k: v for k, v in f.items() if k != "heal"}, "auto": f.get("auto"), "area": diagnosis.area(f["kind"]), "ignored": f["id"] in d["ignored"]} for f in items]}
 
 

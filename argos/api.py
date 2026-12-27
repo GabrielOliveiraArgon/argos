@@ -602,9 +602,13 @@ def create_app(engine: Engine, ctx: Context, *, metrics, wizard, setup_cli, sync
             errors = engine.validate(cfg)
         except ApplyError as e:
             errors = e.errors
-        # What this change brings, not what was already there: that is in the self-diagnosis.
-        known = {f["id"] for f in analysis.findings(engine.current()[1], engine.node)} if not errors else set()
-        news = [f for f in analysis.findings(cfg, engine.node) if f["id"] not in known] if not errors else []
+        news = []
+        if not errors:
+            try:                                     # what this change brings, not what was already there: that is in the self-diagnosis
+                known = {f["id"] for f in analysis.findings(engine.current()[1], engine.node)}
+                news = [f for f in analysis.findings(cfg, engine.node) if f["id"] not in known]
+            except Exception:                        # advice only: it must never stop the editing
+                log.exception("analysis")
         return {"ok": not errors, "errors": errors, "warnings": news}
 
     @app.post("/api/config/apply")

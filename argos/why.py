@@ -228,7 +228,7 @@ class Path:
                      "O problema está no site, fora do ARGOS. Tente mais tarde ou fale com o responsável por ele." if outside else
                      "Confira se o aparelho de destino está ligado, com o serviço aberto e sem bloqueio no firewall dele.")]
 
-    def evidence(self, ip: str, site: str, found: List[str], port: Optional[int]) -> List[Step]:
+    def evidence(self, ip: str, site: str, found: List[str], port: Optional[int], group: Any) -> List[Step]:
         """What the records say about this device and this destination in the last ten minutes, under the configuration in force.
         With a port asked for, the others do not matter."""
         applied = max((r["ts"] for r in self.me.engine.revisions()), default=0)
@@ -239,7 +239,8 @@ class Path:
                 out.append(step(None, "Registros", f"Às {time.strftime('%H:%M', time.localtime(r['ts']))}, {rule} bloqueou este aparelho na porta {r['dport']} de {r['dst']}.",
                                 "O site pode usar mais de uma porta. Veja o bloqueio em Registros.", "registros/fw"))
                 break
-        if site and self.cfg.dns.enabled and self.cfg.dns.log_queries and not self.cfg.dns.anonymize_clients and not self.ctx.store.dns(client=ip, q=site, since=since, limit=1):
+        recorded = self.cfg.dns.enabled and self.cfg.dns.log_queries and not self.cfg.dns.anonymize_clients and not (group and group.id in self.cfg.devices.unrecorded_policies)
+        if site and recorded and not self.ctx.store.dns(client=ip, q=site, since=since, limit=1):
             out.append(step(None, "Registros", "Este aparelho não perguntou por esse site ao ARGOS nos últimos 10 minutos. Ele pode estar com uma resposta antiga guardada, ou usando outro DNS."))
         return out
 
@@ -276,7 +277,7 @@ class Path:
             steps += self.links(wanted)
         if steps[-1]["ok"] is not False:
             steps += self.reach(found, port, not out)
-        return verdict(steps + self.evidence(ip, "" if literal else site, found, port),
+        return verdict(steps + self.evidence(ip, "" if literal else site, found, port, group),
                        "O caminho está livre: o ARGOS libera e o destino responde. O problema está no aparelho. Feche o navegador, abra de novo e teste.")
 
     # ----- a redirect, seen from outside -----

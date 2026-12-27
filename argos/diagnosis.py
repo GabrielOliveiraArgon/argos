@@ -8,6 +8,7 @@ itself can open or close anything that the administrator did not ask for. The re
 draft, and it goes through the usual review and the 60 seconds.
 """
 import asyncio
+import copy
 import ipaddress
 import json
 import logging
@@ -32,11 +33,13 @@ from .contracts import RENDERED, VAR, Context
 from .engine import ApplyError, write_atomic
 from .model import Config
 from .modules.dhcp import relays, scopes
+from .modules.dns import PROBE
 from .modules.firewall import PATH as RULES
 from .modules.wan import DIRECT
 
 log = logging.getLogger("argos.diagnosis")
 SETTINGS = VAR / "shared" / "diagnosis.json"         # {"auto": bool, "ignored": [finding id, ...]}, copied to the other node by ha
+TRIED = VAR / "diagnosis.json"                       # what this firewall already tried and told: a restart must not start the count again
 SYS, PROC = Path("/sys/class/net"), Path("/proc")
 QUICK_S, FULL_S, DAY_S = 60, 600, 86400
 START_S = 120                                        # a daemon that has just started is still putting things in place
@@ -271,7 +274,7 @@ def check_cards(me: "Diagnosis", cfg: Config, probe: bool) -> List[Finding]:
 def resolves() -> bool:
     """A name that nobody asked for before, so that no cache can answer it: that it does not exist is an answer too.
     The zone is one without DNSSEC, whose denials unbound cannot make up from what it already knows."""
-    out = api._run("dig", "+time=4", "+tries=1", "@127.0.0.1", f"argos-{secrets.token_hex(6)}.google.com", "A", timeout=6)["output"]
+    out = api._run("dig", "+time=4", "+tries=1", "@127.0.0.1", PROBE.format(secrets.token_hex(6)), "A", timeout=6)["output"]
     return "status: NXDOMAIN" in out or "status: NOERROR" in out
 
 
@@ -308,7 +311,9 @@ def check_rules(me: "Diagnosis", cfg: Config, probe: bool) -> List[Finding]:
     if _read(PROC / "sys/net/ipv4/ip_forward") == "0" and cfg.by_role("wan"):
         out.append({**finding("rules.forward", "", "error", "O Linux parou de repassar o tráfego entre as redes", "Os computadores ficam sem internet, mesmo com o link funcionando.",
                               "O ARGOS religa sozinho. Outro programa instalado neste servidor pode ter desligado.", "sistema"), "heal": ("firewall",), "news": True})
-    r = subprocess.run(["nft", "-j", "-t", "list", "table", "inet", "argos"], capture_output=True, timeout=20)
+    with me.engine.still():                          # in the middle of an apply, the file is already new and the rules are not
+        text = _read(Path(RULES))
+        r = subprocess.run(["nft", "-j", "-t", "list", "table", "inet", "argos"], capture_output=True, timeout=20)
     if r.returncode:
         return out                                   # the firewall module says that it is missing
     count: Dict[str, int] = {}
@@ -317,21 +322,22 @@ def check_rules(me: "Diagnosis", cfg: Config, probe: bool) -> List[Finding]:
             count[x["rule"]["chain"]] = count.get(x["rule"]["chain"], 0) + 1
         elif "chain" in x:
             count.setdefault(x["chain"]["name"], 0)
-    text = _read(Path(RULES))
     if me.rules is None or me.rules[0] != text:
         me.rules = text, count
     elif me.rules[1] != count:
         chains = sorted(c for c in {*count, *me.rules[1]} if count.get(c) != me.rules[1].get(c))
         out.append({**finding("rules.changed", "", "error", "As regras em uso não são mais as do ARGOS", f"Alguém ou algum programa mexeu nelas direto no Linux ({', '.join(chains[:3])}).",
-                              "O ARGOS carrega as regras certas de novo sozinho.", "regras"), "heal": ("firewall",), "reload": (str(RULES),), "news": True})
+                              "O ARGOS carrega as regras certas de novo sozinho.", "regras"), "heal": ("firewall",), "reload": (RULES,), "news": True})
     return out
 
 
 def check_files(me: "Diagnosis", cfg: Config, probe: bool) -> List[Finding]:
-    if me.engine.pending():
-        return []
+    with me.engine.still():
+        if me.engine.pending():
+            return me.kept.get("files", [])          # nothing is repaired now, and nothing was solved either
+        altered = me.engine.altered()
     found: Dict[str, List[str]] = {}
-    for module, path in me.engine.altered():
+    for module, path in altered:
         found.setdefault(module, []).append(Path(path).relative_to(RENDERED).as_posix())
     return [{**finding(f"files.{m}", "", "warn", f"Arquivo do ARGOS alterado por fora: {', '.join(paths[:3])}",
                        "Na próxima vez que o serviço reiniciar, ele pode não funcionar como o painel mostra.",
@@ -488,6 +494,9 @@ CHECKS: List[Tuple[str, str, bool, Callable]] = [
     ("targets", "Aparelhos dos redirecionamentos", True, check_targets), ("dhcp", "Outro DHCP na rede", True, check_other_dhcp)]
 
 
+CONFIG, PARTS = "Configuração: regras, redes, DHCP, DNS, links, VPN e par", "Avisos das partes do ARGOS"
+
+
 class Diagnosis:
     def __init__(self, engine: Any, ctx: Context):
         self.engine, self.ctx = engine, ctx
@@ -510,6 +519,8 @@ class Diagnosis:
         self.crc: Dict[str, Tuple[float, int]] = {}
         self.crc_bad: Dict[str, bool] = {}
         self._pure: Tuple[Optional[Config], List[Finding]] = (None, [])
+        self._saved: Any = None
+        self._recall()
 
     # ----- settings, the same in both firewalls -----
     def settings(self) -> Dict[str, Any]:
@@ -522,35 +533,74 @@ class Diagnosis:
     def save(self, **new: Any) -> None:
         write_atomic(SETTINGS, json.dumps({**self.settings(), **new}).encode(), 0o600)
 
+    def _recall(self) -> None:
+        """Clock times on disk, monotonic ones here. A date from the future, after the clock was wrong, counts as now."""
+        try:
+            doc, now, date = json.loads(TRIED.read_text()), time.monotonic(), time.time()
+            here = lambda t: now - max(0.0, date - float(t))
+            read = ({str(i): [here(t) for t in ts] for i, ts in doc["tries"].items()}, [(str(i), here(t)) for i, t in doc["recent"]],
+                    {str(i): here(t) for i, t in doc["told"].items()}, {str(i) for i in doc["gave_up"]}, {str(i): str(t) for i, t in doc["titles"].items()})
+        except (OSError, ValueError, KeyError, TypeError, AttributeError):
+            return
+        self.tries, self.recent, self.told, self.gave_up, self.titles = read
+
+    def _remember(self) -> None:
+        there = lambda t: round(time.time() - time.monotonic() + t)
+        doc = {"tries": {i: [there(t) for t in ts] for i, ts in self.tries.items()}, "recent": [[i, there(t)] for i, t in self.recent],
+               "told": {i: there(t) for i, t in self.told.items()}, "gave_up": sorted(self.gave_up), "titles": {i: self.titles.get(i, i) for i in self.tries}}
+        now = copy.deepcopy((self.tries, self.recent, self.told, self.gave_up))
+        if now != self._saved:                       # not the dates: the clock is always being adjusted
+            try:
+                write_atomic(TRIED, json.dumps(doc).encode(), 0o600)
+                self._saved = now
+            except Exception as e:                   # a full disk: the count of this process still holds
+                log.warning("%s: %r", TRIED, e)
+
     # ----- a round -----
+    def _part(self, label: str, broken: List[str], do: Callable[[], Any], otherwise: Any) -> Any:
+        """One part of the round. If it breaks, the others go on and the screen says that this one was not done."""
+        try:
+            return do()
+        except Exception as e:
+            log.warning("diagnosis, %s: %r", label, e, exc_info=not isinstance(e, ApplyError))
+            broken.append(label)
+            return otherwise
+
+    def _said(self) -> List[Finding]:
+        self.units = api.services()
+        return [explain(w) for w in api.health(self.engine, self.ctx, self.units)[0] if not re.fullmatch(r"O link \S+ está fora do ar", w)]     # check_links knows why
+
+    def _see(self, full: bool, probe: bool) -> List[Finding]:
+        cfg, broken = self.engine.running_config(), []
+        if self._pure[0] is not cfg:
+            pure = self._part(CONFIG, broken, lambda: analysis.findings(cfg, self.ctx.node), None)
+            self._pure = (None, []) if pure is None else (cfg, pure)
+        said = self._part(PARTS, broken, self._said, [])
+        for key, label, only_full, check in CHECKS:
+            if full or not only_full or any(f.get("heal") for f in self.kept.get(key, [])):      # about to be repaired: it must still be there
+                self.kept[key] = self._part(label, broken, lambda: check(self, cfg, probe), [])
+        self.skipped = broken if full else sorted({*broken, *(s for s in self.skipped if any(l == s and o for _, l, o, _ in CHECKS))})
+        live = [*said, *(f for k, *_ in CHECKS for f in self.kept.get(k, []))]
+        return list({f["id"]: f for f in [*reversed(self._pure[1]), *reversed(live)]}.values())[::-1]
+
     def look(self, full: bool = False, probe: bool = False) -> None:
         with self.lock:
-            self.full, cfg, skipped = full, self.engine.running_config(), []
-            if self._pure[0] is not cfg:
-                self._pure = cfg, analysis.findings(cfg, self.ctx.node)
-            self.units = api.services()
-            said = [explain(w) for w in api.health(self.engine, self.ctx, self.units)[0] if not re.fullmatch(r"O link \S+ está fora do ar", w)]     # check_links knows why
-            for key, label, only_full, check in CHECKS:
-                if only_full and not full:
-                    continue
-                try:
-                    self.kept[key] = check(self, cfg, probe)
-                except Exception as e:
-                    log.warning("check %s: %r", key, e)
-                    self.kept[key] = []
-                    skipped.append(label)
-            self.skipped = skipped if full else sorted({*skipped, *(s for s in self.skipped if any(l == s and o for _, l, o, _ in CHECKS))})
-            live = [*said, *(f for k, *_ in CHECKS for f in self.kept.get(k, []))]
-            every = list({f["id"]: f for f in [*reversed(self._pure[1]), *reversed(live)]}.values())[::-1]
-            now = time.monotonic()
-            self.first = {f["id"]: self.first.get(f["id"], now) for f in every}
-            every = [f for f in every if f["kind"] != "peer.different" or now - self.first[f["id"]] >= SURE_S]        # the copy takes some seconds after each change
+            self.full, began = full, time.monotonic()
+            every = self._see(full, probe)
+            if self.engine.worked() > began:         # half of it saw the system from before the change
+                every = self._see(full, probe)
+            now, broken = time.monotonic(), []
+            # After a change, everything has to last again: services and the other firewall take some seconds.
+            self.first = {f["id"]: max(self.first.get(f["id"], now), min(now, self.engine.worked())) for f in every}
+            every = [f for f in every if f["kind"] != "peer.different" or now - self.first[f["id"]] >= SURE_S]
             self.titles.update((f["id"], f["title"]) for f in every)
             self.titles = {i: t for i, t in self.titles.items() if i in self.first or i in self.tries}
-            self._tell(every, now)
-            self._close(now)
-            self._heal(every, now)
-            self.found, self.at = group(every), time.time()
+            self._part("avisos", broken, lambda: self._tell(every, now), None)
+            if not self.skipped and not self.engine.pending():       # what could not be looked at was not solved
+                self._part("histórico", broken, lambda: self._close(now), None)
+            self._part("correção", broken, lambda: self._heal(every, now), None)
+            self._remember()
+            self.found, self.at = self._part("resumo", broken, lambda: group(every), [dict(f, symptoms=[]) for f in every]), time.time()
             if full:
                 self.full_at = now
 
@@ -558,6 +608,8 @@ class Diagnosis:
         """Only what no other part of ARGOS reports, once a day each: this is also what sends the notices."""
         self.told = {i: t for i, t in self.told.items() if now - t < DAY_S}
         ignored = self.settings()["ignored"]
+        if any(f.get("news") for f in every) and self.busy():        # an update or a change being tried explains it
+            return
         for f in every:
             if f.get("news") and f["id"] not in self.told and f["id"] not in ignored and now - self.first[f["id"]] >= SURE_S:
                 self.told[f["id"]] = now
@@ -596,8 +648,11 @@ class Diagnosis:
                     continue
                 self.tries.setdefault(i, []).append(now)
                 self.soon = True
+                self._remember()                     # before: the repair itself may bring this process down
                 try:
                     self.engine.repair(f["heal"], f.get("reload", ()))
+                    if RULES in f.get("reload", ()):
+                        self.rules = None            # loaded just now: what is there is right
                 except ApplyError as e:              # somebody began a change in this instant: it does not count
                     if e.code in ("pending", "busy"):
                         self.tries[i].pop()
@@ -610,7 +665,7 @@ class Diagnosis:
         items = [{**{k: v for k, v in f.items() if k not in ("heal", "reload", "news", "cause")}, "auto": f.get("auto"), "area": area(f["kind"]),
                   "ignored": f["id"] in s["ignored"]} for f in list(self.found)]
         return {"at": self.at, "auto": s["auto"], "items": items, "areas": [{"id": a, "label": l} for a, l, _ in AREAS],
-                "checked": ["Configuração: regras, redes, DHCP, DNS, links, VPN e par", *(l for _, l, *_ in CHECKS if l not in self.skipped)], "skipped": self.skipped}
+                "checked": [l for l in (CONFIG, PARTS, *(l for _, l, *_ in CHECKS)) if l not in self.skipped], "skipped": self.skipped}
 
     def history(self) -> List[Dict[str, Any]]:
         mine = [{"ts": e["ts"], "level": e["level"], "text": e["message"], "how": "auto" if (e["data"] or {}).get("fixed") else "note"}
@@ -650,11 +705,15 @@ def router(engine: Any, ctx: Context) -> APIRouter:
         return me.report()
 
     @r.post("/api/diagnosis/run")
-    def now():
+    async def now():
         asked = time.monotonic()
-        with one:                                    # several people pressing at once share the answer
+        while not one.acquire(blocking=False):       # several people pressing at once share the answer, and none holds a thread of the panel
+            await asyncio.sleep(.1)
+        try:
             if me.full_at < asked:
-                me.look(full=True, probe=True)
+                await asyncio.to_thread(me.look, True, True)
+        finally:
+            one.release()
         return me.report()
 
     @r.get("/api/diagnosis/history")

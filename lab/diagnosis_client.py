@@ -232,6 +232,9 @@ def insists():
     count = lambda: fw("journalctl -u argos-ulogd -b -o cat --no-pager | grep -c Starting").strip()
     before = count(); time.sleep(100)
     check("depois de desistir, não tenta mais", count() == before, (before, count()))
+    tried = lambda: fw("python3 -c 'import json; print(json.load(open(\"/var/lib/argos/diagnosis.json\"))[\"tries\"])'").strip()
+    was = tried(); fw("systemctl restart argos"); time.sleep(3); until(60, lambda: a.login()[0] == 200); time.sleep(100)
+    check("reiniciar o ARGOS não dá tentativas novas", "unit.log" in was and tried().count(",") == was.count(","), (was, tried()))
     fw("rm -r /run/systemd/system/argos-ulogd.service.d; systemctl daemon-reload; systemctl restart argos-ulogd")
     check("consertado por uma pessoa, o aviso some", until(90, lambda: "unit.log" not in kinds(items(a))), short(items(a)))
 
@@ -269,6 +272,37 @@ def fixes():
     check("desfazer volta exatamente à configuração de antes", code == 200 and a.call("GET", "/api/config")[1]["config"] == planted["config"], r)
     check("e o tráfego também", look() == now)
     apply(a, "volta", lambda c: c.update(firewall=first["firewall"]))
+
+
+def changing():
+    """Rules applied, confirmed and undone without a pause while every firewall looks at itself: nobody touched anything by hand, so nothing may say so."""
+    a = Api().signed(); nodes = [a] + ([] if ALONE else [Api("https://192.168.50.3:8443").signed()])
+    wrong, looks, stop, before = [], [0] * len(nodes), threading.Event(), a.call("GET", "/api/config")[1]["config"]
+
+    def watch(n):
+        while not stop.is_set():
+            found = items(nodes[n]); looks[n] += "?" not in found
+            wrong.extend((n, i, f["title"]) for i, f in found.items() if f["kind"].startswith(("rules", "files")) or i == "?")
+    threads = [threading.Thread(target=watch, args=(n,)) for n in range(len(nodes))]
+    [t.start() for t in threads]
+    done, refused, end = 0, [], time.time() + 150
+    while time.time() < end:
+        d = a.call("GET", "/api/config")[1]
+        d["config"]["firewall"]["rules"] = [{"id": f"troca{k}", "action": "drop", "interfaces": ["lan"], "protocol": "tcp", "destination": {"addresses": ["198.51.100.7"], "ports": [str(7000 + k)]}} for k in range(done % 5)] + before["firewall"]["rules"]
+        code, r = a.call("POST", "/api/config/apply", {"config": d["config"], "base_revision": d["revision"], "comment": "troca"}, timeout=60)
+        if code != 200:
+            refused.append((code, r)); time.sleep(1); continue
+        a.call("POST", "/api/config/" + ("rollback" if done % 3 == 2 else "confirm"), {}, timeout=60); done += 1
+    stop.set(); [t.join() for t in threads]
+    print("INFO", done, "trocas de regras,", looks, "conferências ao mesmo tempo,", len(refused), "recusas", refused[:2])
+    check("trocando regras sem parar: ninguém é acusado de mexer nelas", not wrong and done > 10 and min(looks) > 5, (wrong[:3], done, looks))
+    apply(a, "volta", lambda c: c.update(firewall=before["firewall"]))
+    time.sleep(150)                                  # two rounds alone: a wrong reference would show now
+    for n, x in enumerate(nodes, 1):
+        check(f"depois, nada é acusado no firewall {n}", not any(k.startswith(("rules", "files")) for k in kinds(items(x))), short(items(x)))
+        check(f"e nada foi 'corrigido' à toa no firewall {n}", "regras em uso" not in str(x.call("GET", "/api/diagnosis/history")[1][:8]), x.call("GET", "/api/diagnosis/history")[1][:4])
+    rows = a.call("GET", "/api/logs/dns?q=argos-&limit=100")[1]
+    check("o teste do DNS não aparece em Registros", isinstance(rows, list) and not [r for r in rows if "google.com" in str(r)], rows[:2] if isinstance(rows, list) else rows)
 
 
 def cost():

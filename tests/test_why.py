@@ -192,3 +192,10 @@ def test_records_only_count_when_they_are_about_the_question(way):
     assert way.ask(port=443)["ok"] is None
     way.applied = time.time() - 20                   # blocked by the rules of before
     assert way.ask(port=443)["ok"] is True
+
+
+def test_a_group_without_records_is_not_said_to_have_asked_nothing(way):
+    way.asked = []
+    assert "não perguntou" in str(way.ask())
+    way.doc["devices"]["unrecorded_policies"] = ["default"]
+    assert "não perguntou" not in str(way.ask()) and way.ask()["ok"] is True

@@ -328,6 +328,7 @@ class Engine:
         self._callbacks: List[Callable[[int, Config, str], None]] = []
         self._deadline = 0.0                         # monotonic: a clock step must not stretch the timer
         self._notify_lock = threading.Lock()
+        self._working, self._worked = 0, float("-inf")
         self._live: Optional[Config] = None          # what the modules of this process hold; None until they are given one
         for d, mode in ((self.etc, 0o755), (self.var, 0o755), (self.run_dir, 0o755), (self._revisions, 0o700)):
             d.mkdir(mode=mode, parents=True, exist_ok=True)
@@ -381,7 +382,7 @@ class Engine:
 
     # ---------- the pieces of an apply ----------
     @contextlib.contextmanager
-    def _lock(self):
+    def _lock(self, work: bool = True):
         with open(self.run_dir / "engine.lock", "w") as f:
             end = time.monotonic() + LOCK_WAIT_S
             while True:
@@ -392,7 +393,21 @@ class Engine:
                     if time.monotonic() > end:
                         raise ApplyError([_err("", "outra alteração está em andamento, tente de novo")], "busy")
                     time.sleep(0.1)
-            yield
+            self._working += work
+            try:
+                yield
+            finally:
+                self._working -= work
+                if work:
+                    self._worked = time.monotonic()
+
+    def still(self):
+        """Nothing is applied, undone or copied while this is held, in any process: files and kernel belong together. Keep it short."""
+        return self._lock(work=False)
+
+    def worked(self) -> float:
+        """When the last change of the running system ended: now, if one is under way."""
+        return time.monotonic() if self._working else self._worked
 
     def render(self, cfg: Config) -> Tuple[Dict[str, Dict[str, File]], List[Dict[str, str]]]:
         """{module: {path: File}} and the errors found."""
