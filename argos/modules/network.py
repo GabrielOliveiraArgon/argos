@@ -35,6 +35,12 @@ PROTO = "240"                       # marks our static routes in the kernel
 DROPIN_TEXT = "[Network]\nManageForeignRoutes=no\nManageForeignRoutingPolicyRules=no\n"
 
 
+def put(path, text):
+    """On the disk before it counts: after a power cut, a card with an empty file has no address."""
+    from ..engine import write_atomic        # engine imports the modules
+    write_atomic(path, text.encode(), 0o644)
+
+
 def managed(cfg):
     return [i for i in cfg.interfaces if i.enabled and i.mode != "unmanaged"]
 
@@ -370,13 +376,12 @@ class Network:
                 if text is None:
                     (NETWORKD / name).unlink(missing_ok=True)
                 else:
-                    (NETWORKD / name).write_text(text)
+                    put(NETWORKD / name, text)
             cmd("networkctl", "reload")
         for name in set(old) - set(want):
             (NETWORKD / name).unlink(missing_ok=True)
         for name, text in want.items():
-            (NETWORKD / name).write_text(text)
-            (NETWORKD / name).chmod(0o644)   # networkd does not run as root
+            put(NETWORKD / name, text)      # networkd does not run as root
         # KeepConfiguration also keeps our own previous addresses. They go before networkd reloads,
         # because the next owner of the card may put the same address there.
         for name, text in old.items():
@@ -390,8 +395,7 @@ class Network:
         self._change_macs(_macs(old), _macs(want), undo=not want)
         fresh = not DROPIN.exists() or DROPIN.read_text() != DROPIN_TEXT
         if fresh:
-            DROPIN.parent.mkdir(parents=True, exist_ok=True)
-            DROPIN.write_text(DROPIN_TEXT)
+            put(DROPIN, DROPIN_TEXT)
         if subprocess.run(["systemctl", "is-enabled", "-q", "systemd-networkd"]).returncode:
             cmd("systemctl", "enable", "systemd-networkd")
             cmd("systemctl", "disable", WAIT_ONLINE, check=False)
@@ -453,7 +457,7 @@ class Network:
         text = block.sub("", text)
         if devices:
             text += ("" if not text or text.endswith("\n") else "\n") + f'# ARGOS\nEXCLUDE_INTERFACES="{" ".join(sorted(devices))}"\n'
-        IFUPDOWN.write_text(text)
+        put(IFUPDOWN, text)
         state = Path("/run/network/ifstate")
         up = {l.split("=")[0] for l in state.read_text().splitlines()} if state.exists() else set()
         for dev in devices - before:

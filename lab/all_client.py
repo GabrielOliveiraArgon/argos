@@ -697,11 +697,21 @@ def phase_sane(what, exact="1"):
             print(f"  --- firewall {k - 1}\n" + subprocess.run([*SSH, f"root@192.168.50.{k}", WHY], capture_output=True, text=True).stdout, flush=True)
         t = time.time(); print("     os nomes voltam sozinhos:", until(240, lambda: ask("www.gov.br") == [WEB]), f"{time.time() - t:.0f} s")
     check(f"{what}: a pessoa consegue salvar de novo", until(60, lambda: got[0].change(lambda c: c["system"].update(site_name="Teste"))[0] == 200))
+    panels = [f"https://192.168.50.{k}:8443" for k in (2, 3)]
+    check(f"{what}: o painel responde nos dois firewalls", until(60, lambda: all(Api(p).call("GET", "/api/session")[0] == 200 for p in panels)),
+          [Api(p).call("GET", "/api/session")[0] for p in panels])
+    peer = lambda: got[0].call("GET", "/api/status")[1].get("peer") or {}
+    check(f"{what}: os dois se conversam e ficam com a mesma configuração", until(120, lambda: peer().get("in_sync")), peer())
 
 
 def phase_update(version):
     """The button of the panel, as the person presses it."""
-    a = Api().signed(); a.call("POST", "/api/update/check", {}, timeout=60); r = a.call("POST", "/api/update/install", {}, timeout=60)
+    a = Api().signed(); a.call("POST", "/api/update/check", {}, timeout=60); r = []; t = time.time()
+
+    def press():
+        r[:] = a.call("POST", "/api/update/install", {}, timeout=60)
+        return r[0] != 409                           # refused while the pair has not met again after the power came back
+    until(180, press); print(f"     botão aceito ou recusado em {time.time() - t:.0f} s: {r}")
     check(f"o painel aceita atualizar para a {version}", r[0] in (200, 202, 204), r)
 
 
