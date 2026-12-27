@@ -28,7 +28,7 @@ else lab up "$L" fw1 fw2 client isp || exit 2; fi
 mkdir "$T/push"
 tar -czf "$T/push/argos.tar.gz" -C "$ROOT" --exclude .git --exclude __pycache__ --exclude .pytest_cache --transform 's,^\.,argos-main,' .
 cp "$ROOT/install.sh" "$T/push/"
-if [ "$PART" = humano2 ]; then                       # signed releases of this same code, to cut the power in the middle of them
+if [ "$PART" = humano2 ] || [ "$PART" = porque ]; then     # signed releases of this same code, to cut the power in the middle of them
     mkdir "$T/repo"; tar -xzf "$T/push/argos.tar.gz" -C "$T/repo" --strip-components 1; ssh-keygen -q -t ed25519 -N '' -f "$T/key"
     echo "argos namespaces=\"argos-release\" $(cat "$T/key.pub")" >"$T/repo/packaging/update/allowed_signers"
     tar -czf "$T/push/argos.tar.gz" -C "$T/repo" --transform 's,^\.,argos-main,' .
@@ -202,6 +202,30 @@ if [ "$PART" = espera ]; then                        # the LAN address changed a
         lab ssh "$L" client 'systemctl stop stream 2>/dev/null; rm -f /tmp/gap; systemd-run -q --collect --unit=stream python3 /root/all_client.py stream; sleep 4'
         phase waiting "$kind"
         for n in 1 2; do echo "  acontecimentos do firewall $n:"; fw $n "python3 -c 'import sqlite3, time; [print(\"    \", time.strftime(\"%T\", time.gmtime(t)), m) for t, m in sqlite3.connect(\"file:/var/lib/argos/argos.db?mode=ro\", uri=True).execute(\"select ts, message from events order by ts desc limit 12\")]'"; done
+    done
+    echo "== $FAILS falha(s)"; [ "$FAILS" = 0 ]; exit
+fi
+if [ "$PART" = porque ]; then                        # everything about the two failures of humano2, before anybody repairs them
+    phase role 1 master; phase filter; phase role 2 backup
+    for d in 0.5 0.4 0.5 0.6 0.5; do
+        before=$FAILS; cut importar $d "fw1 fw2"; [ "$FAILS" = "$before" ] && continue
+        fw 1 'grep -A6 "^forward-zone\|name: \"\.\"" /etc/argos/rendered/unbound.conf; ls -la --time-style=full-iso /etc/argos/rendered/unbound.conf /var/lib/argos/lists
+            command -v tcpdump >/dev/null && (timeout 6 tcpdump -lnni any "port 53 or port 853" 2>&1 | head -40 & sleep 1; dig +time=2 +tries=1 @127.0.0.1 outro$(date +%s).gov.br | grep status; sleep 5)
+            echo "direto ao provedor:"; dig +time=2 +tries=1 @10.10.1.1 www.gov.br | grep -E "status|^www"; python3 -c "import json; print(json.dumps(json.load(open(\"/etc/argos/config.json\"))[\"config\"][\"dns\"])[:1500])"
+            journalctl --namespace="*" -b --no-pager -o short-precise -u argos -u argos-unbound -u argos-keepalived | grep -v " reply: " | head -90
+            echo "== reload"; systemctl reload argos-unbound; sleep 3; dig +time=2 +tries=1 @127.0.0.1 www.gov.br | grep status
+            echo "== restart"; systemctl restart argos-unbound; sleep 3; dig +time=2 +tries=1 @127.0.0.1 www.gov.br | grep status'
+        break
+    done
+    current() { fw 1 'basename $(readlink /opt/argos/current)'; }
+    for d in 1 8; do
+        v=90.0.$([ $d = 1 ] && echo 1 || echo 2); echo "== atualização para a $v: energia cai em $d s"
+        lab push "$L" client "$T/push/argos-$v.tar.gz" /root/n.tar.gz; lab push "$L" client "$T/push/argos-$v.tar.gz.sig" /root/n.sig
+        lab ssh "$L" client "scp -q $(echo "$KEY" | sed 's/^ssh -n //') /root/n.tar.gz root@192.168.50.2:/var/lib/argos/update/argos-$v.tar.gz; scp -q $(echo "$KEY" | sed 's/^ssh -n //') /root/n.sig root@192.168.50.2:/var/lib/argos/update/argos-$v.tar.gz.sig"
+        fw 1 "cd /; PYTHONPATH=/opt/argos/current python3 -P -c 'from argos import updater; updater.launch(\"install\", \"$v\")'"
+        sleep $d; lab kill "$L" fw1; up fw1; for i in $(seq 60); do fw 1 true 2>/dev/null && break; sleep 2; done
+        for t in 5 60 120; do sleep $t; echo "--- mais $t s"; fw 1 'cat /var/lib/argos/update/job.json | cut -c1-900; echo; ls -la /opt/argos /opt/argos/releases; systemctl --no-pager --failed --no-legend; for u in argos argos-firewall argos-keepalived argos-unbound argos-update; do echo "$u $(systemctl is-active $u)"; done; ls /run/argos /etc/argos/rendered; free -m | head -2'; done
+        fw 1 'journalctl --namespace="*" -b --no-pager -o short-precise -u argos -u argos-update -u argos-keepalived -u argos-firewall | grep -v " reply: " | cut -c1-400 | tail -160'
     done
     echo "== $FAILS falha(s)"; [ "$FAILS" = 0 ]; exit
 fi
