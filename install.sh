@@ -18,9 +18,9 @@ JOURNAL=/etc/systemd/journald@argos-dns.conf
 TMPFILES=/etc/tmpfiles.d/argos.conf
 RESOLV_OLD=/etc/resolv.conf.before-argos
 APPARMOR=/etc/apparmor.d/local
-PACKAGES="nftables unbound dns-root-data keepalived conntrackd conntrack dnsmasq-base ulogd2 chrony
+PACKAGES="nftables unbound python3-unbound python3-re2 dns-root-data keepalived conntrackd conntrack dnsmasq-base ulogd2 chrony
 python3-fastapi python3-uvicorn python3-pydantic python3-httpx python3-cryptography python3-ldap3 iproute2 iputils-ping iputils-arping
-traceroute bind9-dnsutils tcpdump ethtool ppp curl ca-certificates openssl openssh-client"
+traceroute iperf3 bind9-dnsutils tcpdump ethtool ppp curl ca-certificates openssl openssh-client"
 # ARGOS runs these programs with its own units. Debian's nftables.service flushes every rule when it stops.
 DISTRO_UNITS="nftables unbound unbound-resolvconf keepalived conntrackd ulogd2 chrony chronyd-restricted"
 NM_UNITS="NetworkManager NetworkManager-wait-online"

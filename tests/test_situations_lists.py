@@ -107,7 +107,7 @@ def test_format(text, want):
 # ---------- a real web server of lists ----------
 def dns(web, *paths, hours=24, **over):
     return SimpleNamespace(list_update_hours=hours, blocklists=[
-        SimpleNamespace(id=p.strip("/"), name=p.strip("/").upper(), url=web.url + p, enabled=over.get(p.strip("/"), True)) for p in paths])
+        SimpleNamespace(id=p.strip("/"), name=p.strip("/").upper(), url=web.url + p, allows=False, enabled=over.get(p.strip("/"), True)) for p in paths])
 
 
 def have(name="a"):

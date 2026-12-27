@@ -19,7 +19,7 @@ lab up "$L" fw1 || { failed=1; finish; }
 lab ssh "$L" fw1 'ip route replace default via 10.0.2.2 dev mgmt0; rm -f /etc/resolv.conf; echo nameserver 10.0.2.3 >/etc/resolv.conf
   export DEBIAN_FRONTEND=noninteractive; systemctl mask openvpn.service strongswan.service >/dev/null 2>&1
   { apt-get update -q && apt-get install -yq --no-install-recommends wireguard-tools openvpn charon-systemd strongswan-swanctl \
-    libstrongswan-standard-plugins python3-cryptography python3-uvicorn; } >/root/apt.log 2>&1 || { tail -5 /root/apt.log; exit 1; }
+    libstrongswan-standard-plugins python3-cryptography python3-uvicorn python3-unbound python3-re2; } >/root/apt.log 2>&1 || { tail -5 /root/apt.log; exit 1; }
   modprobe -a sctp wireguard ifb nf_conntrack nfnetlink_log veth sch_netem sch_cake sch_htb xfrm_interface 2>&1 | head -3
   apparmor_parser -R /etc/apparmor.d/usr.sbin.unbound   # it knows the real paths, not the ones of a firewall in a namespace; test_dns.sh runs with it
   sysctl -qw fs.inotify.max_user_instances=4096 fs.file-max=1000000; mkdir -p /opt/a/lab' || { failed=1; finish; }

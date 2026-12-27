@@ -8,14 +8,14 @@ import { V, domainOf, isDomain, dateTime, plural, num } from "../format.js";
 
 const lists = (c) => c.dns.blocklists, recs = (c) => c.dns.records, zones = (c) => c.dns.forward_zones, pols = (c) => c.dns.policies;
 const DAYS = ["seg", "ter", "qua", "qui", "sex", "sáb", "dom"];
-const TABS = [["#/sites", "Bloquear e liberar"], ["#/sites/cartorio", "Perfil de cartório"], ["#/sites/politicas", "Políticas por grupo"], ["#/sites/listas", "Listas de bloqueio"], ["#/sites/nomes", "Nomes locais"], ["#/sites/servidor", "Servidor DNS"]];
+const TABS = [["#/sites", "Bloquear e liberar"], ["#/sites/cartorio", "Perfil de cartório"], ["#/sites/politicas", "Políticas por grupo"], ["#/sites/listas", "Listas"], ["#/sites/nomes", "Nomes locais"], ["#/sites/servidor", "Servidor DNS"]];
 const toDomain = (v) => domainOf(v).replace(/^\*\./, "");
 const names = (g) => Object.keys(g.domains);
 /** Broad groups are safe only while everything else is closed: leaving "deny" takes them out. Throws when the catalogue cannot be read. */
 const broad = async (p) => (p.allowed_domains.length ? (await api("dns/profile")).allow.filter((g) => g.strict_only).flatMap(names) : []);
 const leaving = (old, mode) => old?.default_action === "deny" && mode === "allow";
 /** Why a query was answered like that, for people. */
-const REASON = { rebind: "Endereço interno em nome de fora", record: "Nome local", allowed: "Liberado na política", safe_search: "Busca segura", rule: "Bloqueado por nome na política", danger: "Domínio de perigo", encrypted_dns: "DNS criptografado de terceiros", not_allowed: "Fora dos sites liberados", servfail: "O servidor de fora não conseguiu responder", refused: "O servidor de fora recusou a consulta" };
+const REASON = { rebind: "Endereço interno em nome de fora", record: "Nome local", allowed: "Liberado na política", safe_search: "Busca segura", rule: "Bloqueado por nome na política", pattern: "Bloqueado por expressão na política", danger: "Domínio de perigo", encrypted_dns: "DNS criptografado de terceiros", not_allowed: "Fora dos sites liberados", servfail: "O servidor de fora não conseguiu responder", refused: "O servidor de fora recusou a consulta" };
 export function dnsReason({ reason = "" }) {
   const [kind, id] = reason.split(":");
   return kind === "list" ? `Lista: ${lists(S.base).find((l) => l.id === id)?.name || id}` : kind === "service" ? `Serviço bloqueado: ${id}` : REASON[reason] || reason;
@@ -126,7 +126,7 @@ function profile(body, ctx, acts) {
 
 // ---------- policies ----------
 function policyForm(x) {
-  const v = structuredClone(x || { name: "", clients: [], filtering: true, blocklists: lists(S.draft).map((l) => l.id), safe_search: false, default_action: pols(S.draft).find((p) => p.id === "default").default_action, only_resolved: true, allowed_addresses: [] }), def = x?.id === "default";
+  const v = structuredClone(x || { name: "", clients: [], filtering: true, blocklists: lists(S.draft).map((l) => l.id), blocked_patterns: [], safe_search: false, default_action: pols(S.draft).find((p) => p.id === "default").default_action, only_resolved: true, allowed_addresses: [] }), def = x?.id === "default";
   v.sched = !!v.schedule; v.schedule ??= { days: [0, 1, 2, 3, 4], start: "08:00", end: "18:00" };
   sheet(x ? `Política ${x.name}` : "Nova política", [
     { k: "name", label: "Nome", req: true, len: 60, ph: "Ex.: Recepção" },
@@ -135,7 +135,8 @@ function policyForm(x) {
     { k: "default_action", label: "Modo", type: "seg", opts: [["deny", "Bloquear tudo, menos o liberado"], ["allow", "Liberar tudo, menos o bloqueado"]], if: (o) => o.filtering },
     { k: "only_resolved", label: "Barrar o acesso direto por IP", type: "switch", if: (o) => o.filtering && o.default_action === "deny", help: "Impede contornar o bloqueio digitando um IP ou usando um programa que não consulta nomes." },
     { k: "allowed_addresses", label: "IPs liberados", type: "list", rows: 2, check: V.net, ph: "198.51.100.20", if: (o) => o.filtering && o.default_action === "deny" && o.only_resolved, help: "Serviços da internet acessados pelo IP, sem nome." },
-    { k: "blocklists", label: "Listas de bloqueio", type: "checks", opts: lists(S.draft).map((l) => [l.id, l.name]), if: (o) => o.filtering }, { k: "safe_search", label: "Busca segura", type: "switch", if: (o) => o.filtering },
+    { k: "blocked_patterns", label: "Bloquear por expressão", type: "list", rows: 3, ph: "cassino\n(^|[.-])bets?[0-9]*[.-]", check: (v) => (/^[!-~]{1,200}$/.test(v) ? null : "Use até 200 caracteres, sem espaço nem acento."), if: (o) => o.filtering, help: "Uma por linha. Bloqueia todo site com a palavra ou expressão regular em qualquer parte do nome. Sites liberados continuam abrindo." },
+    { k: "blocklists", label: "Listas", type: "checks", opts: lists(S.draft).map((l) => [l.id, l.name]), if: (o) => o.filtering }, { k: "safe_search", label: "Busca segura", type: "switch", if: (o) => o.filtering },
     { k: "sched", label: "Filtrar só em certos horários", type: "switch", if: (o) => o.filtering, off: false }, { k: "schedule.days", label: "Dias", type: "checks", req: true, opts: DAYS.map((d, i) => [i, d]), if: (o) => o.filtering && o.sched },
     { k: "schedule.start", label: "Das", type: "time", req: true, if: (o) => o.filtering && o.sched }, { k: "schedule.end", label: "Até", type: "time", req: true, if: (o) => o.filtering && o.sched },
   ], v, async (o) => { const off = leaving(x, o.default_action) ? await broad(x) : []; await edit((c) => { const { sched, ...p } = o; if (!sched) p.schedule = null; if (off.length) p.allowed_domains = pols(c).find((y) => y.id === x.id).allowed_domains.filter((d) => !off.includes(d)); saveItem(pols(c), { enabled: true, ...x, ...p, id: x?.id || newId("p") }); }); });
@@ -144,26 +145,27 @@ function policies(body, ctx) {
   ctx.draw(() => mount(body, panel("Políticas", table([
     { label: "Política", full: true, cell: (p) => [h("a", { href: `#/sites//${p.id}` }, h("strong", p.name)), h("span.sub", p.id === "default" ? "Vale para quem não está em outro grupo" : p.clients.join(", "))] },
     { label: "Modo", cell: (p) => [!p.filtering ? tag("Isento", "warn") : p.default_action === "deny" ? tag("Restrito", "good", "shield") : tag("Comum", "info"), p.schedule && h("span.sub", `${p.schedule.start} às ${p.schedule.end}`)] }, { label: "Listas", cell: (p) => p.blocklists.map((id) => lists(S.draft).find((l) => l.id === id)?.name).join(", ") || "Nenhuma" },
-    { label: "Sites próprios", cell: (p) => [`${num(p.blocked_domains.length)} bloqueados`, h("span.sub", plural(p.allowed_domains.length, "liberado", "liberados"))] }, { label: "Serviços", cell: (p) => (p.blocked_services.length ? plural(p.blocked_services.length, "bloqueado", "bloqueados") : "Nenhum") },
+    { label: "Sites próprios", cell: (p) => [`${num(p.blocked_domains.length)} bloqueados`, h("span.sub", plural(p.allowed_domains.length, "liberado", "liberados"), p.blocked_patterns.length > 0 && `, ${plural(p.blocked_patterns.length, "expressão", "expressões")}`)] }, { label: "Serviços", cell: (p) => (p.blocked_services.length ? plural(p.blocked_services.length, "bloqueado", "bloqueados") : "Nenhum") },
     { label: "", cls: "act", cell: (p) => (p.id === "default" ? canEdit() && iconBtn("edit", "Editar a política Todos", () => policyForm(p), { k: "e" + p.id }) : actions(p.name, pols, p, policyForm)) },
   ], pols(S.draft)), { flush: true, sub: "Regras diferentes para a diretoria, a recepção ou os visitantes.", actions: [addBtn("Nova política", () => policyForm())] })));
 }
 
 // ---------- lists ----------
 const listForm = (x) => sheet(x ? "Editar lista" : "Adicionar lista", [{ k: "name", label: "Nome", req: true, len: 80 }, { k: "url", label: "Endereço da lista", req: true, len: 500, ph: "https://exemplo.org/lista.txt", check: (v) => (/^https?:\/\/[^\s'"\\]+$/.test(v) ? null : "Use um endereço que comece com https://.") },
-  { k: "beats_allowed", label: "É uma lista de golpes ou vírus", type: "switch", help: "Bloqueia mesmo o que uma política liberou." },
-  ...(x ? [] : [{ k: "use", label: "Usar em", type: "checks", opts: pols(S.draft).map((p) => [p.id, p.name]) }])], x || { use: ["default"] }, ({ use, ...v }) => edit((c) => { const id = x?.id || newId("l"); saveItem(lists(c), { enabled: true, description: "", ...x, ...v, id }); for (const p of pols(c)) if (use?.includes(p.id)) p.blocklists.push(id); }));
+  { k: "allows", label: "O que a lista faz", type: "seg", opts: [[false, "Bloqueia sites"], [true, "Libera sites"]], help: "Uma lista que libera vence as listas comuns, mas não o que você bloqueou por nome nem os golpes." },
+  { k: "beats_allowed", label: "É uma lista de golpes ou vírus", type: "switch", if: (o) => !o.allows, off: false, help: "Bloqueia mesmo o que uma política liberou." },
+  ...(x ? [] : [{ k: "use", label: "Usar em", type: "checks", opts: pols(S.draft).map((p) => [p.id, p.name]) }])], x || { use: ["default"], allows: false }, ({ use, ...v }) => edit((c) => { const id = x?.id || newId("l"); saveItem(lists(c), { enabled: true, description: "", ...x, ...v, id }); for (const p of pols(c)) if (use?.includes(p.id)) p.blocklists.push(id); }));
 async function removeList(l) {
   if (await ask("Remover lista", `“${l.name}” deixa de ser usada em todas as políticas.`, "Remover")) tryEdit((c) => { c.dns.blocklists = lists(c).filter((x) => x.id !== l.id); for (const p of pols(c)) p.blocklists = p.blocklists.filter((x) => x !== l.id); }).catch(() => {});
 }
 function blocklists(body, ctx) {
   let info = null, error = null;
   const get = async () => { try { info = Object.fromEntries((await api("dns/lists")).map((l) => [l.id, l])); error = null; } catch (e) { error = e; } if (!ctx.signal.aborted) draw(); };
-  const draw = () => mount(body, error && note("bad", `Não foi possível ver a situação das listas. ${error.message} `, btn("Tentar de novo", get, { kind: "sm" })), panel("Listas de bloqueio", table([
-    { label: "", cls: "keep", cell: (l) => onOff(l.name, lists, l) }, { label: "Lista", full: true, cell: (l) => [h("strong", l.name), " ", l.beats_allowed && tag("Perigo", "bad", "block"), h("span.sub.break", l.url)] },
+  const draw = () => mount(body, error && note("bad", `Não foi possível ver a situação das listas. ${error.message} `, btn("Tentar de novo", get, { kind: "sm" })), panel("Listas de sites", table([
+    { label: "", cls: "keep", cell: (l) => onOff(l.name, lists, l) }, { label: "Lista", full: true, cell: (l) => [h("strong", l.name), " ", l.beats_allowed && tag("Perigo", "bad", "block"), l.allows && tag("Libera", "good", "check"), h("span.sub.break", l.url)] },
     { label: "Domínios", cls: "r", cell: (l) => (info?.[l.id] ? num(info[l.id].entries) : info || error ? "–" : "…") }, { label: "Atualizada", cell: (l) => { const i = info?.[l.id]; return !i ? h("span.muted", "após aplicar") : i.error ? [tag("Falhou", "bad"), h("span.sub", i.error)] : dateTime(i.updated); } },
     { label: "", cls: "act", cell: (l) => canEdit() && [iconBtn("edit", `Editar ${l.name}`, () => listForm(l), { k: "e" + l.id }), iconBtn("trash", `Remover ${l.name}`, () => removeList(l), { k: "x" + l.id })] },
-  ], lists(S.draft), { rowProps: (l) => ({ class: l.enabled ? null : "off" }), empty: empty("Nenhuma lista cadastrada", "Listas trazem milhares de domínios de golpes, vírus e anúncios, mantidas por terceiros e atualizadas sozinhas.", addBtn("Adicionar lista", () => listForm())) }),
+  ], lists(S.draft), { rowProps: (l) => ({ class: l.enabled ? null : "off" }), empty: empty("Nenhuma lista cadastrada", "Listas trazem milhares de domínios para bloquear ou liberar, mantidas por terceiros e atualizadas sozinhas.", addBtn("Adicionar lista", () => listForm())) }),
   { flush: true, sub: `Atualizadas a cada ${S.draft.dns.list_update_hours} horas. Se um download falhar, a última cópia boa continua valendo.`, actions: [S.session.role === "admin" && lists(S.draft).length > 0 && btn("Atualizar agora", (e) => busy(e.currentTarget, async () => { await api("dns/lists/update", {}); toast("Atualização iniciada."); setTimeout(get, 3000); }), { ic: "refresh", kind: "sm", k: "upd" }), addBtn("Adicionar lista", () => listForm(), "primary sm")] }));
   ctx.draw(draw); get();
 }
@@ -194,17 +196,20 @@ export function settings(title, sub, fields, get, put) {
   return panel(title, f.el, { sub });
 }
 function server(body, ctx) {
-  const keys = ["enabled", "upstream_mode", "upstreams", "dnssec", "force_dns", "block_encrypted_dns", "block_mode", "log_queries", "anonymize_clients", "list_update_hours", "extra_clients", "serve_dot", "serve_doh"];
+  const keys = ["enabled", "upstream_mode", "upstreams", "dnssec", "force_dns", "block_encrypted_dns", "block_mode", "log_queries", "anonymize_clients", "list_update_hours", "extra_clients", "serve_dot", "serve_doh", "rate_limit", "rate_limit_exempt"];
   ctx.draw(() => mount(body, settings("Servidor DNS", null, [
     { k: "enabled", label: "Responder às consultas da rede", type: "switch" },
-    { k: "upstream_mode", label: "Como descobrir os endereços", type: "seg", opts: [["forward_tls", "Servidores com criptografia (padrão)"], ["forward", "Servidores comuns"], ["recursive", "Direto na raiz"]] },
+    { k: "upstream_mode", label: "Como descobrir os endereços", type: "seg", opts: [["forward_tls", "Servidores com criptografia (padrão)"], ["forward_https", "Criptografia pela porta 443"], ["forward", "Servidores comuns"], ["recursive", "Direto na raiz"]] },
     { k: "recursive_note", type: "note", if: (v) => v.upstream_mode === "recursive", label: note("warn", "Este modo consulta a internet diretamente e precisa da porta 53 TCP liberada pelo provedor. Se ela estiver bloqueada, os sites param de abrir. Na dúvida, use o modo padrão.") },
-    { k: "upstreams", label: "Servidores", type: "list", rows: 3, if: (v) => v.upstream_mode !== "recursive", ph: "1.1.1.1@853#cloudflare-dns.com", help: "Com criptografia: ip@853#nome. Comuns: apenas o IP.", check: (a) => { const b = a.find((u) => V.ip(u.split(/[@#]/)[0])); return b ? `“${b}” precisa começar com um IP.` : null; } },
+    { k: "https_note", type: "note", if: (v) => v.upstream_mode === "forward_https" && !S.draft.packages.includes("doh"), label: note("warn", "Instale antes o pacote DNS por HTTPS, na tela Pacotes. Este modo serve para links que bloqueiam a porta 853.") },
+    { k: "upstreams", label: "Servidores", type: "list", rows: 3, if: (v) => v.upstream_mode !== "recursive", ph: "1.1.1.1@853#cloudflare-dns.com", help: "Com criptografia: ip@853#nome. Pela porta 443: ip#nome/caminho, e sem caminho vale /dns-query. Comuns: apenas o IP.", check: (a) => { const b = a.find((u) => V.ip(u.split(/[@#]/)[0])); return b ? `“${b}” precisa começar com um IP.` : null; } },
     { k: "force_dns", label: "Impedir o uso de outro DNS", type: "switch", help: "Computadores configurados com outro servidor são respondidos pelo ARGOS mesmo assim." },
     { k: "block_encrypted_dns", label: "Bloquear DNS criptografado de terceiros", type: "switch", help: "Navegadores usam isso para escapar do filtro." },
     { k: "dnssec", label: "Conferir assinaturas (DNSSEC)", type: "switch", help: "Recusa respostas falsificadas." }, { k: "log_queries", label: "Registrar as consultas", type: "switch", help: "Necessário para ver em Registros quem acessou o quê." },
     { k: "anonymize_clients", label: "Não guardar qual computador consultou", type: "switch", if: (v) => v.log_queries },
     { k: "block_mode", label: "Resposta para site bloqueado", type: "seg", opts: [["nxdomain", "Site não existe"], ["zero", "Endereço vazio"]], more: true }, { k: "list_update_hours", label: "Atualizar as listas a cada (horas)", type: "number", min: 1, max: 720, req: true, more: true },
+    { k: "rate_limit", label: "Consultas por segundo de cada aparelho", type: "number", min: 0, max: 100000, req: true, more: true, help: "Acima disso o ARGOS ignora o excesso, para um aparelho com vírus não deixar a rede toda lenta. O padrão, 1000, serve também para um servidor que pergunta pelo cartório inteiro. Zero: sem limite." },
+    { k: "rate_limit_exempt", label: "Aparelhos sem limite", type: "list", rows: 2, check: V.net, more: true, if: (v) => v.rate_limit > 0, help: "Servidores que consultam por muitas pessoas, como o Active Directory." },
     { k: "extra_clients", label: "Outras redes que podem consultar", type: "list", rows: 2, check: V.net, more: true }, { k: "serve_dot", label: "Aceitar consultas por DNS sobre TLS", type: "switch", more: true }, { k: "serve_doh", label: "Aceitar consultas por DNS sobre HTTPS", type: "switch", more: true },
   ], () => S.draft.dns, (c, v) => { for (const k of keys) if (k in v) c.dns[k] = v[k]; }),
   settings("Proteção contra endereços internos", "Impede que um site de fora se passe por um equipamento da rede (DNS rebinding).", [

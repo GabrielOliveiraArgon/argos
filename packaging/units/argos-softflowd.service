@@ -1,0 +1,24 @@
+[Unit]
+Description=ARGOS: resumo das conexões para um coletor NetFlow
+After=network.target argos-firewall.service
+ConditionPathExists=/etc/argos/rendered/netflow.env
+StartLimitIntervalSec=0
+
+[Service]
+EnvironmentFile=/etc/argos/rendered/netflow.env
+RuntimeDirectory=argos-softflowd
+ExecStart=/usr/sbin/softflowd -d -v 9 -t maxlife=300 -i ${DEVICE} -n ${COLLECTOR} -p /run/argos-softflowd/pid -c /run/argos-softflowd/ctl
+Restart=always
+RestartSec=5
+CapabilityBoundingSet=CAP_NET_RAW CAP_NET_ADMIN CAP_SETUID CAP_SETGID CAP_SYS_CHROOT
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelModules=yes
+ProtectKernelTunables=yes
+ProtectControlGroups=yes
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX AF_PACKET AF_NETLINK
+RestrictSUIDSGID=yes
+LockPersonality=yes

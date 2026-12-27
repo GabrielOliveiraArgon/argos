@@ -189,7 +189,7 @@ async def guard(request: Request, call_next):
         if request.method != "GET":
             if request.headers.get("x-argos") != "1":
                 return err(403, "Pedido recusado.", "csrf")
-            if not free and name != "logout" and S["user"]["role"] != "admin":
+            if not free and name != "logout" and S["user"]["role"] != "admin" and not (S["user"]["role"] == "editor" and name.startswith("config/")):
                 return err(403, "Seu usuário só pode consultar.", "forbidden")
         if MODE.get("lockout") and request.method == "POST" and request.query_params.get("allow_lockout") != "true" and (name in ("config/apply", "config/rollback") or name.endswith("/restore")):
             return err(409, "O aparelho que você está usando ficaria bloqueado.", "self_lockout")
@@ -283,7 +283,7 @@ async def apply(request: Request):
     cfg, errors = parse(b["config"])
     if errors:
         return err(422, "A configuração tem erros.", "invalid", errors)
-    S.update(prev=S["cfg"], cfg=cfg, rev=S["rev"] + 1, pending={"revision": S["rev"] + 1, "expires_at": time.time() + MODE["confirm_s"]}, comment=b.get("comment", ""))
+    S.update(prev=S["cfg"], cfg=cfg, rev=S["rev"] + 1, pending={"revision": S["rev"] + 1, "expires_at": time.time() + MODE["confirm_s"], "user": S["user"]["username"]}, comment=b.get("comment", ""))
     return {"revision": S["rev"], "confirm_by": S["pending"]["expires_at"]}
 
 
@@ -315,7 +315,7 @@ def revision(n: int):
 
 
 def replace_config():
-    S.update(prev=S["cfg"], rev=S["rev"] + 1, pending={"revision": S["rev"] + 1, "expires_at": time.time() + MODE["confirm_s"]}, comment="Restauração")
+    S.update(prev=S["cfg"], rev=S["rev"] + 1, pending={"revision": S["rev"] + 1, "expires_at": time.time() + MODE["confirm_s"], "user": S["user"]["username"]}, comment="Restauração")
     return {"revision": S["rev"], "confirm_by": S["pending"]["expires_at"]}
 
 
@@ -846,7 +846,7 @@ async def vpn_import(request: Request):
         return {**out, "errors": []}
     d = json.loads(S["cfg"].json())
     d["vpn"]["openvpn_links"] = [x for x in d["vpn"]["openvpn_links"] if x["id"] != b["id"]] + [{"id": b["id"], "description": b.get("description", ""), "server": "vpn.example.org", "ca_cert": PEM, "cert": PEM, "key": PEM, "networks": b.get("networks") or []}]
-    S.update(prev=S["cfg"], cfg=Config.parse_obj(d), rev=S["rev"] + 1, pending={"revision": S["rev"] + 1, "expires_at": time.time() + MODE["confirm_s"]}, comment="Importa a VPN")
+    S.update(prev=S["cfg"], cfg=Config.parse_obj(d), rev=S["rev"] + 1, pending={"revision": S["rev"] + 1, "expires_at": time.time() + MODE["confirm_s"], "user": S["user"]["username"]}, comment="Importa a VPN")
     return {**out, "revision": S["rev"], "confirm_by": S["pending"]["expires_at"]}
 
 

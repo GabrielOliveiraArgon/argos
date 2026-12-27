@@ -200,6 +200,9 @@ Based on the design in the project files (`controle-dispositivos/projeto.md`); t
 ## Monitoring (services)
 - Packages `nrpe` (nagios-nrpe-server, monitoring-plugins-basic) and `node_exporter` (prometheus-node-exporter), on 5666 and 9100, only for
   `nrpe_clients` / `exporter_clients` (the firewall limits by source, the service too where it can). Both nodes run them.
+- Package `zabbix` (zabbix-agent, 10050, only for `zabbix_clients`): passive, no `system.run`; items `argos.*` are the fixed checks of NRPE.
+  Package `netflow` (softflowd, version 9) watches `netflow_interface` and sends to `netflow_collector`.
+- `panel_certificate` and `panel_key` replace the panel's certificate and win over Let's Encrypt; empty again, ARGOS makes its own at the next start.
 - NRPE: `dont_blame_nrpe=0`; every command is fixed. Keep the names a pfSense site already uses, so the Nagios server changes little:
   check_load, check_root, check_var, check_swap, check_ram, check_uptime, check_version, check_temperature, check_zombie_procs,
   check_total_procs, check_users, check_ip_externo, and per device check_interface_status_<device>, check_wan_connection_<device>,
@@ -289,3 +292,15 @@ The fields are in model.py. Everything is off by default, except the rebinding p
 - **pfSense import**: carry `spoofmac` (node a only), LAGG `lacp` and `loadbalance`, DHCP `numberoptions`, `nextserver` and `filename*`, MX host entries where they
   exist, names inside host aliases (kind `host`), and `private-domain` lines of the resolver's custom options as `rebind_exceptions`. pfSense with the
   rebinding check turned off: keep ours on and say it in the notes.
+
+## Added on 2026-12-26
+- `DnsPolicy.blocked_patterns`: RE2 expressions, answered inside unbound by argos/unbound_filter.py (`module-config: "python ..."`, restart instead of
+  reload). A name that any group blocks this way is never cached. The TXT `expressions.argos.arpa` answers NOERROR only while they are in force.
+- `Blocklist.allows`: a list of sites that are let through. `danger_domains` still wins.
+- `Dns.rate_limit` (questions per second from one address, 1000 by default, 0 = off) and `rate_limit_exempt`: nftables, before "established", counter `r_dns_limit`.
+- `Dns.upstream_mode = "forward_https"` needs the package `doh`: dnscrypt-proxy on 127.0.0.1:5053 (argos-doh), `ip#name/path` per server.
+- `DhcpScope.known_only`: only registered, not blocked devices get an address. `Config.dhcp_relays`: a network with a relay cannot have a scope.
+- `User.role = "editor"` with `areas` (api.AREAS maps them to sections). The API compares the documents and refuses any other difference; an editor
+  confirms or undoes only the change they sent. "firewall" and "vpn" can open the network: give them with care.
+- `POST /api/tools/speed`: iperf3 client to a computer of the network, 5 s each way.
+- Not offered: DNS server per group (each would hold the whole filter again), NPt, GRE, QinQ.

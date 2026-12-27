@@ -41,27 +41,29 @@ function power(ctx) {
 }
 
 // ---------- users ----------
+const AREAS = { dns: "Sites e DNS", dhcp: "DHCP", firewall: "Regras, redirecionamentos e grupos", devices: "Aparelhos", vpn: "VPN", qos: "Controle de banda", portal: "Portal de visitantes" };
 const B32 = "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567";
 function userForm(x) {
   const admins = S.draft.system.users.filter((u) => u.role === "admin").length, secret = [...crypto.getRandomValues(new Uint8Array(32))].map((b) => B32[b % 32]).join(""), had = !!x?.totp_secret;
   const uri = `otpauth://totp/ARGOS:${encodeURIComponent(x?.username || "usuario")}?secret=${secret}&issuer=ARGOS`;
   sheet(x ? `Usuário ${x.username}` : "Novo usuário", [
     ...(x ? [] : [{ k: "username", label: "Usuário", req: true, map: (v) => v.toLowerCase(), check: (v) => (!/^[a-z][a-z0-9._-]{0,31}$/.test(v) ? "Comece com letra e use só letras sem acento, números, ponto, hífen ou _." : S.draft.system.users.some((u) => u.username === v) ? "Este usuário já existe." : null) }]),
-    { k: "role", label: "Pode", type: "seg", opts: [["admin", "Alterar tudo"], ["viewer", "Só consultar"]], check: (v) => (x?.role === "admin" && v !== "admin" && admins === 1 ? "Este é o único administrador." : null) },
+    { k: "role", label: "Pode", type: "seg", opts: [["admin", "Alterar tudo"], ["editor", "Alterar algumas áreas"], ["viewer", "Só consultar"]], check: (v) => (x?.role === "admin" && v !== "admin" && admins === 1 ? "Este é o único administrador." : null) },
+    { k: "areas", label: "Áreas que pode alterar", type: "checks", req: true, opts: Object.entries(AREAS), if: (v) => v.role === "editor", off: [], help: "O resto do painel fica só para consulta. Quem altera regras ou VPN pode abrir a rede: escolha com cuidado." },
     { k: "site_reports", label: "Ver o relatório de sites por pessoa", type: "switch", help: "Permissão à parte: nem o administrador tem por padrão. Cada abertura pede um motivo e fica registrada." },
     { k: "password", label: x ? "Nova senha" : "Senha", type: "password", req: !x, auto: "new-password", help: x ? "Vazio mantém a atual." : null }, { k: "password2", label: "Repita a senha", type: "password", auto: "new-password", if: (v) => !!v.password, req: true, check: (v, o) => (v === o.password ? null : "As senhas são diferentes.") },
     { k: "totp", label: "Pedir código do celular ao entrar", type: "switch", help: "Protege a conta mesmo que a senha vaze." },
     { k: "key", type: "note", if: (v) => v.totp && !had, label: note("", h("p", "No aplicativo de autenticação, adicione uma conta com esta chave:"), h("p.break.tn", h("strong", { style: { userSelect: "all" } }, secret.match(/.{4}/g).join(" "))), h("p", h("a", { href: uri }, "Abrir no aplicativo deste aparelho"))) },
     { k: "totp_code", label: "Código que o aplicativo mostra", req: true, ph: "000000", auto: "one-time-code", if: (v) => v.totp && !had, check: (v) => (/^\d{6}$/.test(v) ? null : "São seis números."), help: "O código muda a cada 30 segundos. Aplique logo depois de salvar." },
-  ], { role: x?.role || "viewer", site_reports: !!x?.site_reports, totp: had }, (v) => edit((c) => {
-    const u = c.system.users.find((y) => y.username === x?.username) || { username: v.username }; u.role = v.role; u.site_reports = v.site_reports;
+  ], { role: x?.role || "viewer", areas: x?.areas || [], site_reports: !!x?.site_reports, totp: had }, (v) => edit((c) => {
+    const u = c.system.users.find((y) => y.username === x?.username) || { username: v.username }; u.role = v.role; u.areas = v.areas; u.site_reports = v.site_reports;
     if (v.password) u.password = v.password; if (!v.totp) { u.totp_secret = null; delete u.totp_code; } else if (!had) { u.totp_secret = secret; u.totp_code = v.totp_code; }
     if (!x) c.system.users.push(u);
   }));
 }
 function users(body, ctx, acts) {
   ctx.draw(() => { const all = S.draft.system.users, admins = all.filter((u) => u.role === "admin").length; mount(acts, addBtn("Novo usuário", () => userForm()));
-    mount(body, panel(null, table([{ label: "Usuário", cell: (u) => [h("strong", u.username), u.username === S.session.user && h("span.sub", "você")] }, { label: "Permissão", cell: (u) => [u.role === "admin" ? "Altera tudo" : "Só consulta", u.site_reports && h("span.sub", "Vê sites por pessoa")] }, { label: "Segunda etapa", cell: (u) => (u.totp_secret ? tag("Ligada", "good") : tag("Desligada", u.role === "admin" ? "warn" : "")) },
+    mount(body, panel(null, table([{ label: "Usuário", cell: (u) => [h("strong", u.username), u.username === S.session.user && h("span.sub", "você")] }, { label: "Permissão", cell: (u) => [u.role === "admin" ? "Altera tudo" : u.role === "editor" ? "Altera algumas áreas" : "Só consulta", u.role === "editor" && h("span.sub", u.areas.map((k) => AREAS[k]).join(", ")), u.site_reports && h("span.sub", "Vê sites por pessoa")] }, { label: "Segunda etapa", cell: (u) => (u.totp_secret ? tag("Ligada", "good") : tag("Desligada", u.role === "admin" ? "warn" : "")) },
       { label: "", cls: "act", cell: (u) => canEdit() && [iconBtn("edit", `Editar ${u.username}`, () => userForm(u)), iconBtn("trash", `Remover ${u.username}`, async () => { if (await ask("Remover usuário", `${u.username} perde o acesso ao painel quando você aplicar.`, "Remover")) tryEdit((c) => { c.system.users = c.system.users.filter((y) => y.username !== u.username); }).catch(() => {}); }, { disabled: u.username === S.session.user || (u.role === "admin" && admins === 1) })] }], all), { flush: true })); });
 }
 
@@ -129,13 +131,13 @@ function revisions(body, ctx) {
 // ---------- tools ----------
 const isHost = (v) => (!V.ip(v) || !V.domain(v) ? null : "Informe um IP ou um nome, sem espaços.");
 const TOOLS = {
-  ping: ["Ping", "8.8.8.8"], traceroute: ["Caminho até o destino", "exemplo.com.br"], dns: ["Resolver nome", "exemplo.com.br"], port: ["Testar porta", "192.168.0.10"], connections: ["Conexões abertas", "192.168.0.104"], wol: ["Ligar computador"], capture: ["Capturar tráfego"],
+  ping: ["Ping", "8.8.8.8"], traceroute: ["Caminho até o destino", "exemplo.com.br"], dns: ["Resolver nome", "exemplo.com.br"], port: ["Testar porta", "192.168.0.10"], speed: ["Velocidade até um computador", "192.168.0.10"], connections: ["Conexões abertas", "192.168.0.104"], wol: ["Ligar computador"], capture: ["Capturar tráfego"],
 };
 function tools(body, ctx) {
   if (S.session.role !== "admin") return mount(body, panel(null, empty("Somente administradores", "Peça a um administrador para executar os testes de rede.")));
   const out = h("div", { "aria-live": "polite" }, h("p.muted", "Escolha um teste e execute. A resposta aparece aqui.")), is = (...t) => (v) => t.includes(v.tool), cap = is("capture"), onIf = is("wol", "capture");
   const f = form([{ k: "tool", label: "Teste", type: "select", opts: Object.entries(TOOLS).map(([k, t]) => [k, t[0]]) },
-    { k: "target", label: "IP ou nome", req: true, ph: TOOLS.ping[1], check: isHost, if: (v) => !onIf(v) }, { k: "interface", label: "Porta de rede", type: "select", opts: ifOpts(), req: true, if: onIf },
+    { k: "target", label: "IP ou nome", req: true, ph: TOOLS.ping[1], check: isHost, if: (v) => !onIf(v) }, { k: "speed_note", type: "note", if: is("speed"), label: note("", "Abra antes o programa iperf3 no outro computador, com o comando iperf3 -s. O teste leva uns 10 segundos.") }, { k: "interface", label: "Porta de rede", type: "select", opts: ifOpts(), req: true, if: onIf },
     { k: "port", label: "Porta", type: "number", min: 1, max: 65535, req: true, if: is("port") }, { k: "mac", label: "Endereço MAC do computador", req: true, check: V.mac, ph: "3c:52:82:10:aa:01", if: is("wol") },
     { k: "host", label: "Só deste IP (opcional)", check: V.ip, if: cap }, { k: "cport", label: "Só desta porta (opcional)", type: "number", min: 1, max: 65535, if: cap }, { k: "protocol", label: "Protocolo", type: "select", opts: [[null, "Todos"], ["tcp", "TCP"], ["udp", "UDP"], ["icmp", "ICMP"]], if: cap },
     { k: "seconds", label: "Durante (segundos)", type: "number", min: 1, max: 60, req: true, if: cap }, { k: "packets", label: "Até (pacotes)", type: "number", min: 1, max: 10000, req: true, if: cap, help: "O arquivo .pcap abre no Wireshark." }], { tool: "ping", interface: ifOpts(["lan"])[0]?.[0], seconds: 10, packets: 1000 });

@@ -107,5 +107,23 @@
   "name": "Prometheus",
   "description": "Métricas do servidor para o Prometheus.",
   "memory_mb": 20
+ },
+ {
+  "id": "zabbix",
+  "name": "Zabbix",
+  "description": "Agente para o servidor Zabbix consultar o firewall.",
+  "memory_mb": 10
+ },
+ {
+  "id": "netflow",
+  "name": "NetFlow",
+  "description": "Envia o resumo das conexões de uma rede para um coletor NetFlow.",
+  "memory_mb": 10
+ },
+ {
+  "id": "doh",
+  "name": "DNS por HTTPS",
+  "description": "Consulta os servidores de DNS pela porta 443, para links que bloqueiam a 853.",
+  "memory_mb": 30
  }
 ]

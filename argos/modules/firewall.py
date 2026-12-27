@@ -299,7 +299,7 @@ class _Ruleset:
                 for key, nets in (("ip", NOT_PUBLIC4), ("ip6", NOT_PUBLIC6))] if links else []
 
     def input(self) -> List[str]:
-        out = ['iifname "lo" accept', "ct state established goto recheck_input", "ct state related accept"]
+        out = ['iifname "lo" accept', *self.dns_limit(), "ct state established goto recheck_input", "ct state related accept"]
         return out + self.opened() + self.user_rules("input") + self.default_drop()
 
     def opened(self) -> List[str]:
@@ -314,7 +314,7 @@ class _Ruleset:
         ping = self.near + self.by_role("sync") + (self.wan if self.fw.ping_wan else [])
         if ping:
             out += [f"iifname {_names(ping)} {p} type echo-request accept" for p in ("icmp", "icmpv6")]
-        scopes = sorted(set(self.devices(s.interface for s in cfg.dhcp if s.enabled)))
+        scopes = sorted(set(self.devices(s.interface for s in cfg.dhcp + cfg.dhcp_relays if s.enabled)))
         if scopes:
             out.append(f"iifname {_names(scopes)} udp sport 68 udp dport 67 accept")
         leased = [i.l3_device for i in cfg.by_role("wan") if i.mode == "dhcp"]
@@ -333,6 +333,23 @@ class _Ruleset:
         out += self.services()
         if cfg.ha.enabled:
             out += self.ha_input()
+        return out
+
+    def dns_limit(self) -> List[str]:
+        """Before "established": a flood from one port is a single connection to the kernel."""
+        dns = self.cfg.dns
+        if not (dns.enabled and dns.rate_limit and self.near):
+            return []
+        self.counters.add("r_dns_limit")
+        ports = ["53"] + ["853"] * dns.serve_dot + [str(x.port) for x in self.locked.values()]
+        out = []
+        for version, (name, key) in FAMILIES.items():
+            self._declare(f"set asks{version} {{ type {name}_addr; size 65535; flags dynamic,timeout; timeout 1m; }}")
+            free = _nets(dns.rate_limit_exempt, version)
+            out.append(f"iifname {_names(self.near)} meta l4proto {{ tcp, udp }} th dport {_set(ports)} "
+                       + (f"{key} saddr != {_set(free)} " if free else "")
+                       + f"add @asks{version} {{ {key} saddr limit rate over {dns.rate_limit}/second burst {dns.rate_limit * 5} packets }} "
+                       "counter name r_dns_limit drop")
         return out
 
     def ha_input(self) -> List[str]:
