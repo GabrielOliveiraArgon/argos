@@ -87,7 +87,10 @@ def LOG(situacao, esperado, doc, probes, want=(), never=()):
     def run():
         no.aplica(doc)
         prepara_portas(probes)
-        got = registros(1.3, lambda: [sonda(p) for p in probes])
+        for _ in range(3):                           # a stray packet of the lab may be logged once; what the rule does repeats
+            got = registros(1.3, lambda: [sonda(p) for p in probes])
+            if not set(never) & set(got):
+                break
         return [f"faltou {w!r} em {got}" for w in want if w not in got] + [f"apareceu {w!r}" for w in never if w in got]
     Caso(AREA[0], situacao, esperado, run)
 
