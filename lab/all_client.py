@@ -843,7 +843,7 @@ def phase_small():
     def listed(name, n):
         def edit(c):
             c["dns"]["blocklists"] = [{"id": "grande", "name": "Grande", "url": f"http://203.0.113.82:8088/{name}.txt"}]
-            policy(c).update(default_action="allow", blocklists=["grande"])
+            c["dns"]["dnssec"] = False; policy(c).update(default_action="allow", blocklists=["grande"])
         def act():
             r = a.change(edit); a.call("POST", "/api/dns/lists/update", {}, timeout=60)
             return r[0] == 200 and until(240, lambda: not ask(f"host{n - 1:07d}.blocked{(n - 1) % 977}.example") and bool(ask(f"livre{time.time():.0f}.example.com")))
@@ -851,7 +851,7 @@ def phase_small():
 
     def ids():
         def edit(c):
-            c["packages"] = sorted({*c["packages"], "ids"}); c["ids"] = {"mode": "block", "rule_urls": ["http://203.0.113.82:8088/rules.tar.gz"]}
+            c["packages"] = sorted({*c["packages"], "ids"}); c["ids"] = {"mode": "block", "rule_urls": ["https://rules.emergingthreats.net/open/suricata-8.0.0/emerging.rules.tar.gz"]}
         r = a.change(edit)
         if r[0] != 200:
             print(r); return False

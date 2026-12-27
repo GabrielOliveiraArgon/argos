@@ -104,12 +104,13 @@ if [ "$PART" = small ]; then                         # the packages come before,
     lab ssh "$L" fw1 "echo 'deb http://deb.debian.org/debian trixie-backports main' >/etc/apt/sources.list.d/argos-backports.list; systemctl mask suricata.service 2>/dev/null
         apt-get update -q >/dev/null; DEBIAN_FRONTEND=noninteractive apt-get install -yq --no-install-recommends suricata/trixie-backports >/root/apt2.log 2>&1; command -v suricata >/dev/null"; ok $? "detecção de intrusão baixada"
     isp 'mkdir -p /srv/www; cd /srv/www; ip route add default via 10.0.2.2 dev mgmt0 2>/dev/null
-        rules=$(getent ahostsv4 rules.emergingthreats.net 2>/dev/null | awk "NR==1 {print \$1}"); [ -n "$rules" ] || rules=$(dig +short @10.0.2.3 rules.emergingthreats.net | grep -E "^[0-9.]+$" | head -1)
-        curl -sf --resolve "rules.emergingthreats.net:443:$rules" -o rules.tar.gz https://rules.emergingthreats.net/open/suricata-8.0.0/emerging.rules.tar.gz
+        echo 1 >/proc/sys/net/ipv4/ip_forward; nft "add table ip out; add chain ip out p { type nat hook postrouting priority 100; }; add rule ip out p oifname mgmt0 masquerade"
+        names=$(tr "\0" " " </proc/$(systemctl show -P MainPID names)/cmdline); systemctl stop names; sleep 1
+        systemd-run -q --unit=names2 $names --server=/emergingthreats.net/10.0.2.3 --log-queries
         python3 -c "
 for n, name in (200000, \"big\"), (1000000, \"huge\"):
     open(name + \".txt\", \"w\").writelines(f\"host{i:07d}.blocked{i % 977}.example\\n\" for i in range(n))"
-        ip addr add 203.0.113.82/32 dev lo; systemd-run -q --unit=www --working-directory=/srv/www python3 -m http.server --bind 203.0.113.82 8088; ls -l /srv/www; test -s rules.tar.gz'; ok $? "listas e regras prontas"
+        ip addr add 203.0.113.82/32 dev lo; systemd-run -q --unit=www --working-directory=/srv/www python3 -m http.server --bind 203.0.113.82 8088; ls -l /srv/www; sleep 1; dig +short @127.0.0.1 rules.emergingthreats.net | grep -v 203.0.113.80'; ok $? "listas e regras prontas"
 fi
 if [ "$PART" = solo ] || [ "$PART" = small ]; then   # one firewall, no SYNC card; the second one comes later
     sed -i 's/"ha": {"enabled": true/"ha": {"enabled": false/; s,192.168.50.2/24,192.168.50.1/24,; s/, "sync": {[^}]*}//' "$T/push/answers.json"; lab push "$L" fw1 "$T/push/" /root/push/
