@@ -11,6 +11,10 @@ out=${OUT:-lab/rede/resultado}; mkdir -p "$out"
 lab() { "${PYTHON:-python3}" lab/lab.py "$@"; }
 finish() { [ -n "${KEEP:-}" ] || lab down "$L"; exit $failed; }
 trap 'failed=1; finish' INT TERM
+# The laptop is in use: take what is free (lab.py wants 1200 MB left over), and fewer worlds in a smaller VM.
+want=${ARGOS_LAB_MEM:-2048}; free=$(($(awk '/^MemAvailable/{print int($2/1024)}' /proc/meminfo) - 1200 - 200))
+mem=$((free < want ? free : want)); [ $mem -ge 1536 ] || mem=1536
+export ARGOS_LAB_MEM=$mem; echo "== VM of $mem MB"
 lab up "$L" fw1 || { failed=1; finish; }
 lab ssh "$L" fw1 'ip route replace default via 10.0.2.2 dev mgmt0; rm -f /etc/resolv.conf; echo nameserver 10.0.2.3 >/etc/resolv.conf
   export DEBIAN_FRONTEND=noninteractive; systemctl mask openvpn.service strongswan.service >/dev/null 2>&1
@@ -22,7 +26,7 @@ lab ssh "$L" fw1 'ip route replace default via 10.0.2.2 dev mgmt0; rm -f /etc/re
 lab push "$L" fw1 "${ARGOS_SRC:-argos}/" /opt/a/argos/ && lab push "$L" fw1 packaging/ /opt/a/packaging/ && lab push "$L" fw1 lab/rede/ /opt/a/lab/rede/ || { failed=1; finish; }
 [ -z "${HOLD:-}" ] || { echo ready; while [ -e "$HOLD" ]; do sleep 1; done; finish; }      # a VM to work in by hand while the file exists
 for spec in $areas; do
-  area=${spec%:*}; n=${spec#*:}
+  area=${spec%:*}; n=${spec#*:}; n=$((n * mem / want)); [ $n -ge 1 ] || n=1
   lab ssh "$L" fw1 "cd /opt/a; ulimit -n 65536; mkdir -p /root/r; for i in \$(seq $n); do REDE_ESPERA=${REDE_ESPERA:-0.8} REDE_PARTE=\$i/$n \
     unshare -nm python3 lab/rede/rodar.py $area '$only' /root/r/$area-\$i.json >/root/r/$area-\$i.log 2>&1 & done; wait
     cat /root/r/$area-*.log | grep -v '^==' | sort -k2; cat /root/r/$area-*.log | grep '^=='" || failed=1
