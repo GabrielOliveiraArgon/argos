@@ -10,7 +10,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { launch, sleep } from "./browser.mjs";
-import { ROUTES } from "./routes.mjs";
+import { ROUTES as ALL } from "./routes.mjs";
+const ROUTES = process.env.SCREENS?.split(",") || ALL;
 
 const [port, first, count] = [2, 3, 4].map((i) => Number(process.argv[i])), out = process.argv[5], base = `http://127.0.0.1:${port}`, say = process.env.VERBOSE ? console.log : () => {};
 const dir = mkdtempSync(join(process.env.DISK || tmpdir(), "argos-robo-")), PASSWORD = "argos-demo-1";
@@ -139,7 +140,7 @@ async function sequence(seed, p) {
   const distractions = [
     [5, () => step({ what: "aperta Esc", run: () => page.key("Escape") })],
     [3, () => step({ what: "aperta Enter", run: () => page.key("Enter"), may: true })],
-    [3, async () => { const n = 1 + Math.floor(r() * 6); await step({ what: `aperta Tab ${n} vezes e Espaço`, run: async () => { for (let i = 0; i < n; i++) await page.key("Tab"); await page.key(" "); }, may: view.pending || view.where === "janela" }); }],
+    [3, async () => { const n = 1 + Math.floor(r() * 6); await step({ what: `aperta Tab ${n} vezes e Espaço`, run: async () => { for (let i = 0; i < n; i++) await page.key("Tab"); await page.key(" "); }, may: view.pending || view.where === "janela" || view.draft === 1 /* the same switch again undoes the only change */ }); }],
     [4, async () => { page.leave = chance(0.5); await step({ what: `atualiza a página (${page.leave ? "aceita sair" : "desiste de sair"} se perguntar)`, run: async () => { page.send("Page.reload").catch(() => {}); await sleep(250); }, settle: true }); page.leave = true; }],
     [3, () => step({ what: "volta no navegador", run: async () => { await page.eval(() => history.back()); await sleep(80); }, settle: true })],
     [1, () => step({ what: "avança no navegador", run: async () => { await page.eval(() => history.forward()); await sleep(80); }, settle: true })],

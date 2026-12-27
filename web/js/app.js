@@ -62,7 +62,7 @@ async function review() {
     try { if (await apply(f.read().comment)) d.close(); }
     catch (e) {
       mount(err, note("bad", h("strong", e.message), e.errors?.length > 0 && h("ul", e.errors.map((x) => h("li", x.message))),
-        e.code === "stale" || e.status === 409 ? h("p", "Carregue a versão atual e refaça a sua alteração. ", btn("Carregar versão atual", async () => { await loadConfig(); d.close(); }, { kind: "sm" })) : null));
+        e.code === "stale" || e.status === 409 ? h("p", "Carregue a versão atual e refaça a sua alteração. ", btn("Carregar versão atual", (ev) => busy(ev.currentTarget, async () => { await loadConfig(); d.close(); }), { kind: "sm" })) : null));
     } finally { ok.disabled = false; ok.removeAttribute("aria-busy"); }
   }, { kind: "primary" });
   const to = movesTo(), port = S.draft.system.web_port, url = to && `${location.protocol}//${to.includes(":") ? `[${to}]` : to}${port === 443 ? "" : ":" + port}/`;

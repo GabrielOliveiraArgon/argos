@@ -105,6 +105,11 @@ await run("humano", port, async (p, t) => {
     await start("par"); await change("const v = c.ha.virtual_ips.find((x) => c.interfaces.find((i) => i.id === x.interface).role === 'lan'), l = c.interfaces.find((i) => i.id === v.interface); l.addresses = { a: ['10.77.0.2/24'], b: ['10.77.0.3/24'] }; c.dhcp.length = 0"); await review(); await p.see("O IP virtual ficou fora da rede nova"); await p.click("Voltar", "dialog"); await shut();
     await change("const v = c.ha.virtual_ips.find((x) => c.interfaces.find((i) => i.id === x.interface).role === 'lan'); v.address = '10.77.0.1/24'"); await review(); must(!(await text()).includes("ficou fora da rede nova"), "said for no reason");
   });
+  await t.test("the session ends with the stale warning open: loading the current version fails in words", async () => {
+    await start(); await change("c.system.site_name = 'Outro'"); await review();
+    await p.eval(async () => { const { S } = await import("/js/state.js"); S.revision = 0; }); await p.click("Aplicar agora", "dialog"); await p.see("Carregar versão atual"); await robo("logout", {});
+    await p.click("Carregar versão atual", "dialog"); await p.see("entre para continuar"); must(!p.errors.length, p.errors.join());
+  });
   await t.test("U02 wrong passwords: the wait is said and the right one still works after it", async () => {
     await start(); await p.goto("about:blank"); await p.send("Network.clearBrowserCookies"); await p.goto(base); let said = ""; for (let i = 0; i < 12 && !/aguarde|espere|tente de novo em|muitas/i.test(said); i++) { await signIn("admin", "errada" + i); await sleep(250); said = await text(); }
     must(/aguarde|espere|tente de novo em|muitas/i.test(said), "nobody says to wait: " + said.slice(0, 200)); await robo("keys", { words: [] }); await signIn(); await p.until(() => document.querySelector("aside.side nav"));

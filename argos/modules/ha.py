@@ -165,6 +165,8 @@ class Ha:
     def render(self, cfg: Config, node: str) -> List[File]:
         if not cfg.ha.enabled:
             return []
+        if not _beats(cfg):
+            raise ValueError("com dois firewalls, pelo menos uma rede local precisa ficar ligada: é por ela que um percebe a falta do outro")
         files = [File(str(KEEPALIVED), _keepalived(cfg, node)), File(str(NOTIFY), SCRIPT, 0o750)]
         if cfg.ha.sync_states:
             files.append(File(str(CONNTRACKD), _conntrackd(cfg, node)))
