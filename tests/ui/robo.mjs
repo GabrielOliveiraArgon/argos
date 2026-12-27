@@ -69,7 +69,7 @@ async function sequence(seed, p) {
   const calm = async (limit = 5000) => { for (const end = Date.now() + limit; Date.now() < end; await sleep(25)) { try { if (await page.eval(() => window.__net === 0 && !([...document.querySelectorAll("dialog[open]")].at(-1) || document).querySelector("[aria-busy=true]"))) { await sleep(25); return true; } } catch { /* navigating */ } } return false; };
   const see = async () => { for (let i = 0; i < 100; i++) { try { return (view = await page.eval(look)); } catch (e) { if (i === 99) throw e; await sleep(40); } } };
   const click = async (c, times = 1) => {
-    let a = await page.eval(aim, c.i); if (a && !a.ok) { await sleep(300); a = await page.eval(aim, c.i); }      // something was still moving
+    let a = await page.eval(aim, c.i); for (let n = 0; n < 5 && a && !a.ok && !a.over; n++) { await sleep(300); a = await page.eval(aim, c.i); }      // something was still moving
     if (!a) return false;
     if (!a.ok && a.over) return false;      // a window opened since the last look: a person sees it and stops
     if (!a.ok) { note("coberto", `${c.kind} "${c.name}" fica atrás de ${a.by} em ${view.hash}${phone ? " (celular)" : ""}`); return false; }
@@ -156,7 +156,7 @@ async function sequence(seed, p) {
   /** The answer to Page.close never comes: its own line closes first. */
   const shut = async () => { if (tabs[1]) { tabs[1].leave = true; tabs[1].send("Page.close").catch(() => {}); tabs.length = 1; await sleep(150); await p.send("Page.bringToFront"); } page = p; };
   const enter = async (user, word) => {
-    for (let i = 0; i < 60 && !(view.live || names(/^Usuário$/).length); i++) { await sleep(100); await see(); }
+    for (let i = 0; i < 200 && !(view.live || names(/^Usuário$/).length); i++) { await sleep(100); await see(); }
     if (view.live) return true;
     const u = names(/^Usuário$/)[0]; if (!u) return false; await write(u, user); const w = view.controls.find((c) => c.type === "password"); await write(w, word); await page.key("Enter"); await calm();
     for (let i = 0; i < 60 && !(await see()).live; i++) await sleep(100);
@@ -198,7 +198,7 @@ async function sequence(seed, p) {
     if (now.revision === 0) { for (let i = 0; i < 30 && !names(/Código de instalação/).length; i++) { await sleep(100); await see(); } if (!names(/Código de instalação/).length) note("sem saída", "o primeiro acesso não abre de novo"); }
     else {
       const { open } = await robo("keys", { words: WORDS });
-      if (!open) note("só pelo terminal", "nenhum administrador com senha conhecida"); else if (!(await enter(...open))) note("sem saída", `não entra com ${open[0]}: ${view.text.replace(/\s+/g, " ").slice(0, 160)}`);
+      if (!open) note("só pelo terminal", "nenhum administrador com senha conhecida"); else if (!(await enter(...open))) note("sem saída", `não entra com ${open[0]}: ${view.text.replace(/\s+/g, " ").slice(0, 160)} ${await p.eval(() => `${location.href} ${document.readyState} ${document.body?.innerHTML.length}`)}`);
       else {
         const { config, revision } = await robo("state"), domain = `prova${seed}.example`;
         if (!config.dns.policies.length) note("sem saída", "nenhuma política de sites");

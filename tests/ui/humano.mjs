@@ -110,6 +110,11 @@ await run("humano", port, async (p, t) => {
     await p.eval(async () => { const { S } = await import("/js/state.js"); S.revision = 0; }); await p.click("Aplicar agora", "dialog"); await p.see("Carregar versão atual"); await robo("logout", {});
     await p.click("Carregar versão atual", "dialog"); await p.see("entre para continuar"); must(!p.errors.length, p.errors.join());
   });
+  await t.test("guest network on a computer and on a phone: every choice can be pressed", async () => {
+    try { for (const [w, x] of [[1366, 768], [390, 844]]) { await p.size(w, x); await start("sozinho", "portal"); await p.click("Criar rede de visitantes"); await p.see("Para entrar, o visitante"); await new Promise((r) => setTimeout(r, 800));
+      const bad = await p.eval(() => [...document.querySelectorAll("dialog .seg input, dialog select, dialog footer button")].filter((e) => { e.scrollIntoView({ block: "center" }); const b = e.getBoundingClientRect(), hit = document.elementFromPoint(b.x + b.width / 2, b.y + b.height / 2); return b.width && !(e === hit || e.contains(hit) || e.closest("label")?.contains(hit)); }).map((e) => e.outerHTML.slice(0, 80))); must(!bad.length, `${w}: ${bad}`); } }
+    finally { await p.size(1366, 768); }
+  });
   await t.test("U02 wrong passwords: the wait is said and the right one still works after it", async () => {
     await start(); await p.goto("about:blank"); await p.send("Network.clearBrowserCookies"); await p.goto(base); let said = ""; for (let i = 0; i < 12 && !/aguarde|espere|tente de novo em|muitas/i.test(said); i++) { await signIn("admin", "errada" + i); await sleep(250); said = await text(); }
     must(/aguarde|espere|tente de novo em|muitas/i.test(said), "nobody says to wait: " + said.slice(0, 200)); await robo("keys", { words: [] }); await signIn(); await p.until(() => document.querySelector("aside.side nav"));
