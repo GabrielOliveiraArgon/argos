@@ -568,7 +568,11 @@ def phase_hostile():
 
 def phase_broken(what):
     """Traffic and the panel while something of the firewall is not right."""
-    check(f"{what}: a rede continua saindo", until(8, lambda: opens(WEB)))
+    until(15, lambda: opens(WEB))
+    bad = 0
+    for _ in range(20):                              # asks again who has the gateway: two firewalls answering fail some, not all
+        subprocess.run(["ip", "neigh", "flush", "dev", "lan0"]); bad += not opens(WEB)
+    check(f"{what}: a rede continua saindo", not bad, f"{bad} de 20 conexões falharam")
     check(f"{what}: o painel responde", until(8, lambda: Api().call("GET", "/api/session")[0] == 200))
 
 

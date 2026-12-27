@@ -202,10 +202,10 @@ def free_mb():
 
 
 def turn(name, *cmd):
-    """One lab at a time on this machine. The turn ends when COMMAND ends, or after 20 minutes (ARGOS_LAB_LIMIT seconds, up to an hour).
+    """One lab at a time on this machine. The turn ends when COMMAND ends, or after 20 minutes (ARGOS_LAB_LIMIT seconds, up to two hours).
     ARGOS_LAB_SECOND=1 runs beside the round that has the turn: only with memory to spare, and for tests that measure no time."""
     second = bool(os.environ.get("ARGOS_LAB_SECOND"))
-    limit = min(int(os.environ.get("ARGOS_LAB_LIMIT", 1200)), 3600)
+    limit = min(int(os.environ.get("ARGOS_LAB_LIMIT", 1200)), 7200)
     lab_index(name)
     lock = open(LAB / ("turn2.lock" if second else "turn.lock"), "a+")
     fcntl.flock(lock, fcntl.LOCK_EX)                 # blocking: the kernel serves the waiters in order of arrival

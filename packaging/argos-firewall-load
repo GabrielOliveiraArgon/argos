@@ -2,6 +2,7 @@
 # Loads the last ruleset before the network comes up, and only then lets packets through.
 # Fails closed: if the saved rules do not load, nothing is forwarded and nothing comes in.
 rendered=/etc/argos/rendered
+sysctl -qw net.ipv4.conf.all.arp_ignore=1       # why: Network.apply, in argos/modules/network.py
 if nft -f $rendered/argos.nft; then
     # Blocked devices and the guest portal, in tables of their own. A fault here must not take the whole office down.
     for part in devices portal; do

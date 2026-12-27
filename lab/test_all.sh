@@ -136,7 +136,19 @@ if [ "$PART" = diag1 ]; then                         # the self-diagnosis, one f
     done
     echo "== $FAILS falha(s)"; [ "$FAILS" = 0 ]; exit
 fi
-[ "$PART" != solo ] || { phase filter; phase solo; phase extra; screen STEP=grow tests/ui/pair.mjs; }
+swap() { lab cable "$L" fw1 "$1" "$2"; lab cable "$L" fw1 "$2" "$1"; }
+if [ "$PART" = solo ]; then
+    phase filter
+    for pair in "lan0 wan0" "lan0 wan1" "wan0 wan1"; do        # nobody takes over: what matters is that it comes back
+        set -- $pair; swap $1 $2; sleep 25; lab cable "$L" fw1 $1 $1; lab cable "$L" fw1 $2 $2; sleep 25
+        phase broken "um firewall: cabos $1 e $2 de volta"
+    done
+    for pair in "wan1 lan0" "wan1 wan0" "sync0 lan0"; do
+        set -- $pair; lab cable "$L" fw1 $1 $2; sleep 25; phase broken "um firewall: $1 no mesmo switch de $2"; lab cable "$L" fw1 $1 $1; sleep 25
+        phase broken "um firewall: $1 de volta ao seu switch"
+    done
+    phase solo; phase extra; screen STEP=grow tests/ui/pair.mjs
+fi
 code=$(lab ssh "$L" client 'python3 - <<P
 import json, ssl, urllib.request as u, http.cookiejar as c, time
 o = u.build_opener(u.HTTPSHandler(context=ssl._create_unverified_context()), u.HTTPCookieProcessor(c.CookieJar()))
@@ -288,11 +300,15 @@ fi
 if [ "$PART" = humano2 ]; then                       # cables in the wrong card
     phase role 1 master; phase filter
     phase role 2 backup
-    swap() { lab cable "$L" fw1 "$1" "$2"; lab cable "$L" fw1 "$2" "$1"; }      # and the same call puts them back
-    for pair in "lan0 wan0" "wan0 wan1" "lan0 sync0"; do
+    for pair in "lan0 wan0" "wan0 wan1" "lan0 sync0" "lan0 wan1" "wan0 sync0" "wan1 sync0"; do
         set -- $pair; echo "== cabos trocados no firewall 1: $1 e $2"; swap $1 $2; sleep 25
         phase broken "cabos $1 e $2 trocados"; lab cable "$L" fw1 $1 $1; lab cable "$L" fw1 $2 $2
         phase role 1 master; phase sane "cabos $1 e $2 de volta" 0
+    done
+    for pair in "sync0 lan0" "wan1 lan0" "wan1 wan0"; do       # the switch of another network, in both firewalls
+        set -- $pair; for n in fw1 fw2; do lab cable "$L" $n $1 $2; done; sleep 25
+        phase broken "$1 no mesmo switch de $2, nos dois"; for n in fw1 fw2; do lab cable "$L" $n $1 $1; done
+        phase role 1 master; phase sane "$1 de volta ao seu switch" 0
     done; phase state
     echo "== $FAILS falha(s)"; [ "$FAILS" = 0 ]; exit
 fi

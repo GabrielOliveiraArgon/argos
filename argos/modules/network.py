@@ -345,6 +345,9 @@ class Network:
             self._load(owned(cfg), want, old)
         # Reverse path filter in loose mode: with two links, replies may use another route.
         Path("/proc/sys/net/ipv4/conf/all/rp_filter").write_text("2")
+        # A card answers only for its own addresses. Linux answers for all of them on any card: with a cable in the wrong
+        # one, this firewall would take the virtual IP from the one that is working. Also in argos-firewall-load, for the boot.
+        Path("/proc/sys/net/ipv4/conf/all/arp_ignore").write_text("1")
         self._sessions({i.id for i in managed(cfg) if i.mode == "pppoe"}, changed)
         self._wait(cfg, node)
         self._routes(cfg)

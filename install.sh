@@ -186,6 +186,7 @@ stop_network_manager() {
     say "Este Debian usa o NetworkManager. A rede passa dele para o ARGOS"
     NM_STOPPED=1
     systemctl mask --runtime --now $NM_UNITS >/dev/null 2>&1
+    systemctl reset-failed NetworkManager-wait-online >/dev/null 2>&1 || true      # stopped while waiting: not a fault
 }
 
 at_exit() {
