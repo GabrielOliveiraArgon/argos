@@ -38,7 +38,7 @@ São três contagens separadas.
 | --- | --- |
 | Situações distintas escritas à mão | 199: 57 defeitos de configuração, 133 casos de rede, correção, caminho, relatório e quebras de propósito, 9 da tela |
 | Casos gerados por programa | 51.629, nenhuma falha |
-| Verificações em máquina virtual, com tráfego de verdade | 111, todas passaram na última vez que cada uma rodou |
+| Verificações em máquina virtual, com tráfego de verdade | 123 na última rodada (72 com um firewall, 51 no par), nenhuma falha |
 
 ### Casos gerados
 
@@ -97,11 +97,14 @@ Debian 13 instalado do zero, firewall com 1 GB, dois provedores de teste, dois c
 | Serviço que nunca sobe (esperas entre tentativas encurtadas no teste) | desiste em 3, avisa uma vez, internet não cai | passou |
 | Par: principal desligado da tomada com o DNS parado | outro assume, uma causa só na tela, e nada acusado depois que volta | passou |
 | Par: cabo do sincronismo solto | aponta o cabo | passou |
+| Regras trocadas sem parar durante 150 segundos, com conferências ao mesmo tempo: 279 trocas com um firewall, 327 no par | ninguém é acusado de mexer nas regras, nem durante, nem depois | passou |
+| Reiniciar o ARGOS depois de ele desistir de um serviço | não ganha tentativas novas | passou |
+| Teste do DNS de cada minuto | não aparece em Registros | passou |
 | Ignorar no principal | vale no reserva, que não deixa mudar a escolha | passou |
 
 Uma conferência completa leva 5 s com um firewall e 7 s no par. O serviço inteiro do ARGOS usou de 127 a 142 MB no firewall de 1 GB, e de 1,5% a 3% de um processador.
 
-As rodadas foram repetidas depois das correções. As partes "Corrigir", "Desfazer" e "serviço que nunca sobe" rodaram uma vez, antes dos últimos ajustes, que não mexem nelas.
+Todas as partes rodaram de novo na versão final do código, depois de todas as correções.
 
 Para repetir: `PART=diag1` (um firewall) e `PART=diag` (dois) com `ARGOS_LAB_LIMIT=3600 lab/lab.py turn NOME lab/test_all.sh NOME`.
 
