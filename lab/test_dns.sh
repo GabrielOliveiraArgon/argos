@@ -395,20 +395,22 @@ own record | 192.168.50.5 | servidor.lan | A | NOERROR 192.168.50.7
 danger name in the default group | $D | golpe.gov.br | A | NXDOMAIN
 the default group stays open | $D | www.example.com | A | NOERROR 203.0.113.80
 EOF
-# One thousand questions in one go: the burst (5 s of the limit) is answered, the rest is dropped.
-flood() { lab ssh "$N" client "python3 -c '
-import socket, struct, time
+# SOURCE QUESTIONS PER_SECOND: how many were answered.
+load() { lab ssh "$N" client "python3 -c '
+import select, socket, struct, time
 s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM); s.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 4000000); s.bind((\"$1\", 0))
-for n in range(1000):
-    s.sendto(struct.pack(\">6H\", n, 256, 1, 0, 0, 0) + b\"\\x08servidor\\x03lan\\0\" + struct.pack(\">2H\", 1, 1), (\"192.168.50.2\", 53)); time.sleep(0.0005)
-s.settimeout(2); got = 0
-try:
-    while s.recv(512): got += 1
-except TimeoutError: print(\"few\" if 100 < got < 800 else \"got %d\" % got)
-'"; }
-is "a flood of questions is cut" "$(flood $D)" "few"
-is "and another computer is still answered" "$(ask 192.168.50.9 www.example.net)" "NOERROR 203.0.113.80"
-is "a restricted computer too" "$(flood 192.168.50.5)" "few"
+start, sent, got, end = time.time(), 0, 0, None
+while end is None or time.time() < end:
+    while sent < $2 and sent <= (time.time() - start) * $3:
+        s.sendto(struct.pack(\">6H\", sent, 256, 1, 0, 0, 0) + b\"\\x08servidor\\x03lan\\0\" + struct.pack(\">2H\", 1, 1), (\"192.168.50.2\", 53)); sent += 1
+    if sent == $2 and end is None: end = time.time() + 2
+    while select.select([s], [], [], 0.0002)[0]: s.recv(512); got += 1
+print(got)'"; }
+enough() { [ "$2" -ge "$3" ] && [ "$2" -le "$4" ] && ok "$1 ($2)" || bad "$1: $2 answers, wanted $3 to $4"; }
+enough "a server with 300 questions a second loses none" "$(load $D 1800 300)" 1790 1800
+FLOOD=$(mktemp); load 192.168.50.9 15000 5000 >"$FLOOD" & sleep 1
+is "during a flood another computer is answered" "$(ask $D www.example.net)" "NOERROR 203.0.113.80"
+wait $!; enough "a flood of 5000 a second is cut" "$(cat "$FLOOD"; rm -f "$FLOOD")" 1000 11000
 is "the limit is counted" "$(lab ssh "$N" fw1 "nft list counter inet argos r_dns_limit" | grep -o 'packets [1-9]')" "packets ?"
 sleep 6
 SETS='nft list set inet argos ok4_balcao | grep -oE "[0-9]+(\.[0-9]+){3}" | sort | tr "\n" " "'

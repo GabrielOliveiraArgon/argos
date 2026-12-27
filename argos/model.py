@@ -501,7 +501,9 @@ class Dns(M):
     rebind_protection: bool = True                   # drop inside addresses from the answers of outside servers
     rebind_exceptions: List[str] = Field([], max_items=1000)  # domains that may give them, besides the ones Dns.may_be_inside() adds
     list_update_hours: int = Field(24, ge=1, le=720)
-    rate_limit: int = Field(100, ge=0, le=100000)    # questions per second from one address; above that they are dropped. 0: no limit
+    # Questions per second from one address, the rest is dropped; 0: no limit. High enough for a server that asks for a whole office,
+    # which would look like a slow internet if it were cut; low enough to hold a machine that floods.
+    rate_limit: int = Field(1000, ge=0, le=100000)
     rate_limit_exempt: List[str] = Field([], max_items=200)   # servers that ask for many people
 
     @validator("rate_limit_exempt", each_item=True)
