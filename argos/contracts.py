@@ -11,6 +11,11 @@ RUN = Path("/run/argos")            # sockets and volatile state (tmpfs)
 RENDERED = ETC / "rendered"         # every generated file lives under here
 
 
+def memory_mb() -> int:
+    """All the memory of this machine. What is too big for it is left out, because a firewall that swaps pages stops the office."""
+    return int(next(l for l in open("/proc/meminfo") if l.startswith("MemTotal")).split()[1]) // 1024
+
+
 @dataclass(frozen=True)
 class File:
     path: str                       # absolute path on the target

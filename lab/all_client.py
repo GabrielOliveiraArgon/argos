@@ -850,13 +850,13 @@ def phase_small():
         check(text, good)
         print(f"MEASURED {text}: {time.time() - t:.0f} s, nomes sem resposta {n.lost} de {n.sent}, a mais lenta {n.worst:.1f} s\n  " + ssh(PARTS).replace("\n", "\n  "), flush=True)
 
-    def listed(name, n):
+    def listed(name, n, done=None):
         def edit(c):
             c["dns"]["blocklists"] = [{"id": "grande", "name": "Grande", "url": f"http://203.0.113.82:8088/{name}.txt"}]
             c["dns"].update(upstream_mode="forward", upstreams=["10.10.1.1"], dnssec=False); policy(c).update(default_action="allow", blocklists=["grande"])
         def act():
             r = a.change(edit); a.call("POST", "/api/dns/lists/update", {}, timeout=60)
-            return r[0] == 200 and until(240, lambda: not ask(f"host{n - 1:07d}.blocked{(n - 1) % 977}.example") and bool(ask(f"livre{time.time():.0f}.example.com")))
+            return r[0] == 200 and until(240, done or (lambda: not ask(f"host{n - 1:07d}.blocked{(n - 1) % 977}.example") and bool(ask(f"livre{time.time():.0f}.example.com")))) and bool(ask(f"livre{time.time():.0f}.example.com"))
         return act
 
     def ids():
@@ -871,19 +871,26 @@ def phase_small():
         good = until(300, on); print("    ", str(a.call("GET", "/api/ids/status")[1])[:300])
         return good
     disk = lambda: ssh("timeout 40 sh -c 'while :; do dd if=/dev/zero of=/var/tmp/enche bs=1M count=600 conv=fsync 2>/dev/null; done'; rm -f /var/tmp/enche") is not None
+    left = lambda: "não cabem na memória" in str(a.call("GET", "/api/status")[1])
+    mb = int(ssh("free -m | awk 'NR==2 {print $2}'"))
     step("recém-instalado", lambda: time.sleep(20) or True)
     step("disco ocupado por 40 s", disk)
-    step("lista de 200 mil sites", listed("big", 200000))
-    step("disco ocupado, com 200 mil sites", disk)
     # The machine may stop answering: it writes down who grew, for the reading afterwards.
     ssh("echo " + base64.b64encode(WATCH.encode()).decode() + " | base64 -d >/var/tmp/watch.py; systemd-run -q --unit=watch-memory -p OOMScoreAdjust=-900 python3 /var/tmp/watch.py")
-    step("detecção de intrusão com as regras reais", ids)
-    step("tudo ligado e a lista baixada de novo", listed("big", 200000))
-    step("tudo ligado e disco ocupado", disk)
+    step("lista de 200 mil sites" + " fica de fora, com aviso" * (mb < 900), listed("big", 200000, left if mb < 900 else None))
+    step("disco ocupado, com 200 mil sites", disk)
+    if mb > 1800:
+        step("detecção de intrusão com as regras reais", ids)
+        step("tudo ligado e a lista baixada de novo", listed("big", 200000))
+        step("tudo ligado e disco ocupado", disk)
+    else:
+        code, said = a.call("POST", "/api/packages/ids/install", {})
+        check("detecção de intrusão recusada por falta de memória", code == 409 and "2 GB" in str(said), said)
+    big = listed("huge", 1000000, left)
+    step("lista de 1 milhão de sites fica de fora, com aviso", big)
+    check("nenhum programa encerrado por falta de memória", not ssh("journalctl -k -b --no-pager | grep -i 'out of memory'"), ssh("journalctl -k -b --no-pager | grep -i 'out of memory' | tail -3"))
     ssh("systemctl stop watch-memory")
     print(ssh("awk 'NR % 2' /var/tmp/memory.log | tail -250"))
-    if int(ssh("free -m | awk 'NR==2 {print $2}'")) > 1800:
-        step("lista de 1 milhão de sites", listed("huge", 1000000))
 
 
 globals()["phase_" + sys.argv[1]](*sys.argv[2:])

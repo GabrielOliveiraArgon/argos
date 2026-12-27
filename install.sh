@@ -248,7 +248,7 @@ main() {
     trap at_exit EXIT
     # 2 GB of RAM show up as a little less here.
     if [ "$(awk '/^MemTotal/ { print $2 }' /proc/meminfo)" -lt 1800000 ]; then
-        say "Aviso: esta máquina tem menos de 2 GB de memória, o recomendado para o ARGOS. A instalação continua."
+        say "Aviso: esta máquina tem menos de 2 GB de memória, o recomendado para o ARGOS. A instalação continua. A detecção de invasões precisa de 2 GB, e listas de bloqueio que não couberem na memória ficam de fora, com um aviso no painel."
     fi
     umask 022                                 # the monitoring agent, not root, reads its checks in here
     install_packages

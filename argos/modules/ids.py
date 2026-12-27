@@ -35,7 +35,7 @@ from typing import Any, Dict, Iterable, Iterator, List, Tuple
 
 import httpx
 
-from ..contracts import RENDERED, RUN, VAR, Context, File
+from ..contracts import RENDERED, RUN, VAR, Context, File, memory_mb
 from ..model import Config, ip
 
 log = logging.getLogger("argos.ids")
@@ -53,6 +53,7 @@ MB = 1024 * 1024
 MAX_DOWNLOAD, MAX_UNPACKED, MAX_RULES = 64 * MB, 400 * MB, 200_000
 RETRY_S, FIRST_RETRY_S = 1800, 300               # after a failure, with and without a copy. The source blocks for 30 min who insists
 OLD_S = 7 * 86400
+MACHINE_MB = 1800                                # 2 GB. With 1 GB the real rules, 550 MB and twice that when they change, froze the firewall
 FROZEN_S = 3                                     # holding packets this long without taking any is not slowness
 START_S = 300                                    # loading tens of thousands of rules takes a while
 REPEAT_S = 600                                   # the same rule, source and outcome go to the log once in this time
@@ -112,7 +113,7 @@ def devices(cfg: Config) -> List[str]:
 
 
 def in_use(cfg: Config) -> bool:
-    return cfg.has("ids") and ready() and bool(devices(cfg))
+    return cfg.has("ids") and memory_mb() >= MACHINE_MB and ready() and bool(devices(cfg))
 
 
 def home(cfg: Config) -> List[str]:
@@ -657,6 +658,8 @@ class IdsModule:
             warnings.append(f"As regras de detecção de invasões não foram atualizadas: {error}.")
         elif self.on and updated and time.time() - updated > max(OLD_S, 3 * cfg.ids.update_hours * 3600):
             warnings.append("As regras de detecção de invasões estão desatualizadas.")
+        if memory_mb() < MACHINE_MB:
+            warnings = [f"A detecção de invasões está desligada neste firewall: ela precisa de 2 GB de memória, e ele tem {memory_mb()} MB."]
         return {"state": self.state, "mode": cfg.ids.mode, "rules": self.rules, "blocking_rules": self.blocking,
                 "updated": updated, "error": error, "warnings": warnings}
 

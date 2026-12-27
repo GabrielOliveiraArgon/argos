@@ -100,7 +100,9 @@ Se o arquivo de regras estiver corrompido, o ARGOS bloqueia tudo.
 
 - Memória: com a configuração básica, 100 mil conexões e 200 mil sites bloqueados, o firewall usou cerca de
   640 MB em uma máquina virtual. Os pacotes opcionais somam a isso. A detecção de intrusão chegou a 854 MB ao recarregar
-  as regras: com ela, a estimativa é de 2 GB no mínimo e 4 GB recomendados.
+  as regras: ela só liga em um firewall com 2 GB ou mais, e 4 GB são recomendados.
+- Listas de bloqueio que não cabem na memória ficam de fora, com um aviso no painel. Cabem cerca de 230 mil sites com
+  1 GB, 750 mil com 2 GB e 390 mil com 2 GB e a detecção de intrusão ligada. As listas de golpes entram primeiro.
 - Velocidade com a detecção de intrusão, em uma máquina virtual de 1 processador: 104 Mbit/s, contra 123 sem ela.
 - Quando um firewall cai, um site aberto pela primeira vez nos últimos segundos pode precisar de uma nova tentativa.
 - Em grupos restritos, sites que dividem o mesmo endereço (CDN) abrem juntos para quem forja o nome de propósito.

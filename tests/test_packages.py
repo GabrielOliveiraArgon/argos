@@ -180,6 +180,14 @@ def test_debian_units_are_masked_before_apt(monkeypatch):
     assert calls[-1][-3:] == ["install", "--", "avahi-daemon"] and "--no-remove" in calls[-1]
 
 
+def test_intrusion_detection_is_refused_in_a_small_machine(s, monkeypatch):
+    monkeypatch.setattr(pk, "memory_mb", lambda: 967)
+    c = s.client(Engine())
+    r = c.post("/api/packages/ids/install")
+    assert r.status_code == 409 and "2 GB" in r.json()["detail"] and not s.apt
+    assert finished(c, c.post("/api/packages/snmp/install"))["state"] == "done"
+
+
 @pytest.fixture
 def unavailable(monkeypatch):
     monkeypatch.setitem(pk.CATALOG, "ids", {**pk.CATALOG["ids"], "unavailable": "sem correções de segurança"})

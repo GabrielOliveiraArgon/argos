@@ -35,7 +35,7 @@ from typing import Any, Dict, Iterator, List, Optional, Set, Tuple
 from zoneinfo import ZoneInfo
 
 from .. import lists, unbound_filter
-from ..contracts import ETC, RENDERED, VAR, Context, File
+from ..contracts import ETC, RENDERED, VAR, Context, File, memory_mb
 from ..model import Config, Dns, DnsRecord, LockedPolicy, Schedule, ip, locked_policies
 
 log = logging.getLogger("argos.dns")
@@ -273,10 +273,14 @@ def networks(cfg: Config) -> List[str]:
 
 
 # ---------- filters ----------
+def fitting(cfg: Config, view: View) -> Tuple[List[str], List[str], int]:
+    return lists.fitting({i for p in view.policies for i in p.lists | p.danger}, {i for p in view.policies for i in p.danger}, cfg.has("ids"))
+
+
 def compile_filters(cfg: Config, view: View) -> Tuple[List[str], Dict[str, List[str]]]:
     """(lines of filters.conf, list index). Pure except for reading the downloaded lists."""
     pols = [p for p in view.policies if p.lists or p.danger or p.danger_names or p.deny or p.own or p.safe]
-    used = sorted({i for p in pols for i in p.lists | p.danger})
+    used, _, _ = fitting(cfg, view)
     owners: Dict[str, int] = {}                      # name -> bit per list
     for n, lid in enumerate(used):
         for d in lists.read(lid):
@@ -901,6 +905,12 @@ class DnsModule:
 
     def status(self) -> Dict[str, Any]:
         warnings = [f"Lista de bloqueio com falha: {s['error']}" for s in lists.state().values() if s["error"]]
+        if self.view:
+            _, left, room = fitting(self.cfg, self.view)
+            names = {b.id: b.name for b in self.cfg.dns.blocklists}
+            if left:
+                warnings.append(f"Listas que não cabem na memória deste firewall e não estão valendo: {', '.join(names.get(i, i) for i in left)}. "
+                                f"Com {memory_mb()} MB cabem {room} sites. Escolha listas menores ou aumente a memória.")
         return {"domains_blocked": self.blocked_names, "updating": self.updating, "paused_until": paused_until(),
                 "warnings": warnings + ["As expressões de bloqueio não estão valendo: falta o pacote python3-re2 ou o unbound não as carregou."] * bool(
                     self.deaf or self.view and any(p.patterns and not p.pattern for p in self.view.policies)) + ([self.error] if self.error else [])}

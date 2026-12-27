@@ -121,6 +121,16 @@ def test_nothing_without_package_program_or_interface(monkeypatch):
     assert ids.IdsModule().render(config(), "a") == []
 
 
+def test_off_in_a_small_machine_and_the_panel_says_why(monkeypatch):
+    monkeypatch.setattr(ids, "ready", lambda: True)
+    m = ids.IdsModule()
+    m.cfg = config()
+    monkeypatch.setattr(ids, "memory_mb", lambda: 967)
+    assert m.render(config(), "a") == [] and "2 GB" in m.status()["warnings"][0] and len(m.status()["warnings"]) == 1
+    monkeypatch.setattr(ids, "memory_mb", lambda: 1973)
+    assert m.render(config(), "a")
+
+
 def test_files(monkeypatch):
     monkeypatch.setattr(ids, "ready", lambda: True)
     m = ids.IdsModule()

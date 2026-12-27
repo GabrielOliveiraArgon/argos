@@ -11,7 +11,7 @@ from typing import Any, Dict, Iterable, List, Optional, Tuple
 
 import httpx
 
-from .contracts import VAR
+from .contracts import VAR, memory_mb
 from .model import Dns, norm_domain
 
 DIR = VAR / "lists"
@@ -169,6 +169,17 @@ def update(dns: Dns, force: bool = False) -> Tuple[bool, List[Tuple[str, str]]]:
     if new != old:
         write(DIR / "state.json", [json.dumps(new)])
     return changed, errors
+
+
+def fitting(ids: Iterable[str], first: Iterable[str], detecting: bool) -> Tuple[List[str], List[str], int]:
+    """(lists that this machine's memory holds, the others, how many names it holds). Measured in lab/test_all.sh, PART=small:
+    the system takes 500 MB, intrusion detection 700, and each name 2 kB while the filter is being changed."""
+    room = max(20_000, (memory_mb() - 500 - 700 * detecting) * 1024 // 2)
+    held, first, kept, left = state(), set(first), [], []
+    for lid in sorted(ids, key=lambda i: (i not in first, held.get(i, BLANK)["entries"], i)):     # what protects first, then the small ones
+        total = sum(held.get(i, BLANK)["entries"] for i in kept) + held.get(lid, BLANK)["entries"]
+        (kept if total <= room else left).append(lid)
+    return sorted(kept), left, room
 
 
 def read(list_id: str) -> Iterable[str]:
