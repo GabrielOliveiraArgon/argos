@@ -1,4 +1,5 @@
 """What another tool did better: exceptions of a list, more periods in a day, groups by MAC, forgetting one domain."""
+from pathlib import Path
 import random
 import re
 import subprocess
@@ -222,17 +223,19 @@ def test_forget(monkeypatch, domain, code, fail):
 
 # ---------- a DNS that stops, and an exception to a wildcard ----------
 @situations(
-    "answers, restarts",
-    case("P02: DNS travado", "reiniciado depois de três perguntas sem resposta", ["", "", ""], 1),
-    case("P02: DNS lento uma vez", "não é reiniciado", ["", "", "ok", "", ""], 0),
-    case("P02: DNS continua travado depois de reiniciar", "tenta de novo, sem reiniciar a cada pergunta", [""] * 6, 2),
-    case("P02: DNS normal", "ninguém mexe", ["ok"] * 5, 0),
+    "answers, works, restarts",
+    case("P02: DNS travado", "reiniciado depois de três perguntas sem resposta", ["", "", ""], False, 1),
+    case("P02: DNS lento uma vez", "não é reiniciado", ["", "", "ok", "", ""], False, 0),
+    case("P02: DNS continua travado depois de reiniciar", "tenta de novo, sem reiniciar a cada pergunta", [""] * 6, False, 2),
+    case("P02: DNS normal", "ninguém mexe", ["ok"] * 5, True, 0),
+    case("P11: DNS inundado por um computador, mas trabalhando", "não é reiniciado", [""] * 9, True, 0),
 )
-def test_hung(monkeypatch, answers, restarts):
+def test_hung(monkeypatch, answers, works, restarts):
     calls, said, m = [], [], D.DnsModule()
     m.view = object()
     monkeypatch.setattr(D, "run", lambda *a, **k: calls.append(a[1]))
     monkeypatch.setattr(D, "marker", lambda: answers.pop(0))
+    monkeypatch.setattr(m, "_works", lambda: works)
     for _ in list(answers):
         m._alive(SimpleNamespace(store=SimpleNamespace(event=lambda *a: said.append(a))))
     assert calls.count("restart") == restarts == len(said)
@@ -244,3 +247,16 @@ def test_wildcard_with_an_exception():
     text = D.DnsModule().render(cfg, "a")[0].content
     assert 'local-zone: "empresa.com." redirect' in text and 'local-zone: "site.empresa.com." always_transparent' in text
     assert "CNAME site.empresa.com" not in text
+
+
+def test_every_service_comes_back():
+    """P02: serviço reiniciado muitas vezes seguidas: o systemd não desiste de nenhum"""
+    root = Path(D.__file__).resolve().parents[2] / "packaging"
+    units = [p for p in root.rglob("*.service") if "\nRestart=" in p.read_text()]
+    assert len(units) > 10
+    assert [p.name for p in units if "StartLimitIntervalSec=0" not in p.read_text()] == []
+
+
+def test_one_computer_cannot_take_the_dns():
+    """P11: um computador que pergunta sem parar tem limite próprio, os outros continuam"""
+    assert "ip-ratelimit: 1000" in D.DnsModule().render(config(), "a")[0].content

@@ -57,6 +57,7 @@ PAUSE = VAR / "shared" / "dns_pause.json"            # the same
 MAX_PAUSE_S = 86400
 MAC = re.compile(r"([0-9a-f]{2}:){5}[0-9a-f]{2}\Z")
 SEEN_S = 5                                           # how often the addresses of those computers are looked up
+MAX_ASKED_S = 1000                                    # questions a second from one address; an office is far below
 ASK_S, DEAF = 5, 3                                   # seconds between looks at unbound; looks without an answer before a restart
 QUERY = re.compile(r"query\[(\S+)\] (\S+) from (\S+)\s*$")
 REPLY = re.compile(r"reply: (\S+) (\S+) (\S+) IN (\S+) ([\d.]+) ([01]) (\d+)\s*$")
@@ -408,6 +409,8 @@ class DnsModule:
                "num-threads: 2", "msg-cache-size: 16m", "rrset-cache-size: 32m", "key-cache-size: 8m", "neg-cache-size: 2m",
                "hide-identity: yes", "hide-version: yes", "harden-glue: yes", "harden-dnssec-stripped: yes",
                "harden-below-nxdomain: yes", "aggressive-nsec: yes", "deny-any: yes", "prefetch: yes",
+               # One computer in a loop must not take the DNS from the others: past this, one question in ten goes through.
+               f"ip-ratelimit: {MAX_ASKED_S}",
                # A link that fails over must not take name resolution with it.
                "serve-expired: yes", "serve-expired-ttl: 86400", "serve-expired-client-timeout: 1800", "infra-keep-probing: yes",
                f"module-config: \"{'validator ' if dns.dnssec else ''}iterator\"",
@@ -652,11 +655,21 @@ class DnsModule:
             self.deaf = 0 if self.view is None or marker() else self.deaf + 1
             if self.deaf == DEAF:
                 self.deaf = 0
+                if self._works():                    # flooded, not hung: a restart would only empty its memory
+                    return
                 ctx.store.event("error", "dns", "O DNS parou de responder e foi reiniciado")
                 run("systemctl", "kill", "-s", "KILL", UNIT)     # a hung process ignores a polite stop
                 run("systemctl", "restart", UNIT)
         finally:
             self.lock.release()
+
+    @staticmethod
+    def _works() -> bool:
+        """Asked by the socket that no computer of the network can fill."""
+        try:
+            return run("unbound-control", "-c", CONF, "status", timeout=10).returncode == 0
+        except subprocess.TimeoutExpired:
+            return False
 
     def _look(self, ctx: Context) -> None:
         """An address stays with its computer until another one answers there: a computer that sleeps keeps its group."""

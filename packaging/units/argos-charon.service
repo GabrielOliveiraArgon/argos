@@ -2,6 +2,7 @@
 Description=ARGOS: IPsec
 After=network.target argos-firewall.service
 ConditionPathExists=/etc/argos/rendered/vpn/strongswan.conf
+StartLimitIntervalSec=0
 
 [Service]
 Type=notify

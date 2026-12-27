@@ -2,6 +2,8 @@
 Description=ARGOS: DNS e bloqueio de sites
 After=network.target argos-firewall.service
 ConditionPathExists=/etc/argos/rendered/unbound.conf
+# However many times it was restarted, it comes back.
+StartLimitIntervalSec=0
 
 [Service]
 ExecStart=/usr/sbin/unbound -d -c /etc/argos/rendered/unbound.conf

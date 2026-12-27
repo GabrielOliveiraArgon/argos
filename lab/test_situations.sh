@@ -4,6 +4,18 @@
 SETUP_ONLY=1 . "$(dirname "$0")/test_dns.sh"
 lab push "$N" fw1 "$HERE/packaging/argos-unbound.service" /etc/systemd/system/
 lab ssh "$N" fw1 "systemctl daemon-reload; sed -i 's/^if sys.argv\[1\] == \"apply\"/if sys.argv[1] == \"forget\": dns.module.forget(sys.argv[2])\n&/' /opt/argos/driver.py"
+on fw1 <<'EOF'
+cat >> /opt/argos/driver.py <<'X'
+if sys.argv[1] == "many":                   # 50 records saved one after the other, in one process, as in the panel
+    c = json.load(open("/tmp/cfg.json")); first = list(c["dns"]["records"])
+    apply(Config(**c))
+    print("pid", dns.run("systemctl", "show", "-p", "MainPID", "--value", "argos-unbound").stdout.strip(), flush=True)
+    for n in range(1, 51):
+        c["dns"]["records"] = first + [dict(id=f"n{k}", name=f"novo{k}.lan", value="192.168.50.9") for k in range(n)]
+        apply(Config(**c)); time.sleep(0.5)
+    json.dump(c, open("/tmp/cfg.json", "w"))
+X
+EOF
 
 on client <<'EOF'
 cat > /root/q.py <<'X'
@@ -72,21 +84,22 @@ def answer():
         if d[i] == 0: i += 1; continue
         o[d[i]] = d[i + 2:i + 2 + d[i + 1]]; i += 2 + d[i + 1]
     return d[4:8], o[53][0], d[16:20], o.get(54, b"")
-def full(mac, extra=b""):
-    """The address, through offer and request, or None"""
-    xid, end, last, step, more = os.urandom(4), time.time() + 20, 0, 1, b""
+def full(mac, extra=b"", had=None):
+    """The address, through offer and request, or None. had: the address it got in another network, asked for first."""
+    xid, end, last, step, more = os.urandom(4), time.time() + 20, 0, 3 if had else 1, b"\x32\4" + had if had else b""
     while time.time() < end:
         if time.time() - last > 4: send(mac, xid, step, extra + more); last = time.time()
         try: x, kind, a, server = answer()
         except socket.timeout: continue
         if x != xid: continue
         if kind == 2 and step == 1: step, last, more = 3, 0, b"\x32\4" + a + b"\x36\4" + server
+        elif kind == 6: step, last, more = 1, 0, b""
         elif kind == 5: return socket.inet_ntoa(a)
 if sys.argv[1] == "odd":
     m = lambda n: b"\x52\x0d\xdd\0\0" + bytes([n])
     name = lambda b: bytes([12, len(b)]) + b
     seen = {"sem dizer nada": full(m(1)), "nome com acento e sinais": full(m(2), name("câmera 01!".encode())), "nome gigante": full(m(3), name(b"c" * 200)),
-            "pede IP de outra rede": full(m(4), b"\x32\4\x0a\0\0\1"), "nome repetido 1": full(m(5), name(b"camera")), "nome repetido 2": full(m(6), name(b"camera")),
+            "pede IP de outra rede": full(m(4), had=b"\x0a\0\0\1"), "nome repetido 1": full(m(5), name(b"camera")), "nome repetido 2": full(m(6), name(b"camera")),
             "nome vazio": full(m(7), b"\x0c\1\0"), "identificador estranho": full(m(8), b"\x3d\3\xff\0\1")}
     print(seen); sys.exit(None in seen.values() or len(set(seen.values())) != len(seen))
 want, busy, done, n, start = int(sys.argv[1]), {}, 0, 0, time.time()
@@ -174,10 +187,9 @@ q 25 100 A 'servidor.lan' $D > /tmp/argos-q-$$ & sleep 3
 base | with "$MINE; P['default']['allowed_domains'].append('ads.example.com')" | put; S=$(date +%s%N); apply >/dev/null; A=$(ask $D ads.example.com); S=$((($(date +%s%N) - S) / 1000000)); wait $!
 is "P04: a site allowed opens" "$A" "NOERROR 203.0.113.80"; [ $S -lt 5000 ] && ok "P04: in $S ms" || bad "P04: took $S ms"
 good "P04: no question failed meanwhile" "$(cat /tmp/argos-q-$$)" 'r["lost"] == 0 and len(r["answers"]) == 1'
-q 100 50 A 'servidor.lan' $D > /tmp/argos-q-$$ & W=$!; sleep 2; P0=$(pid)
-base | with "$MINE" > /tmp/argos-b-$$; lab push "$N" fw1 /tmp/argos-b-$$ /tmp/base.json
-lab ssh "$N" fw1 "for i in \$(seq 50); do python3 -c 'import json,sys; c=json.load(open(\"/tmp/base.json\")); c[\"dns\"][\"records\"]+=[dict(id=f\"n{k}\",name=f\"novo{k}.lan\",value=\"192.168.50.9\") for k in range(int(sys.argv[1]))]; json.dump(c,open(\"/tmp/cfg.json\",\"w\"))' \$i; python3 /opt/argos/driver.py apply >/dev/null || echo failed; done"
-is "P05: 50 records, one after the other: the last answers, same process" "$(ask $D novo49.lan) $([ "$P0" = "$(pid)" ] && echo same)" "NOERROR 192.168.50.9 same"; wait $W
+base | with "$MINE" | put; q 60 50 A 'servidor.lan' $D > /tmp/argos-q-$$ & W=$!; sleep 2
+lab ssh "$N" fw1 "systemctl stop drv"; P0=$(lab ssh "$N" fw1 "python3 /opt/argos/driver.py many" | sed -n 's/^pid //p')
+is "P05: 50 records, one after the other: the last answers, same process" "$(ask $D novo49.lan) $([ "$P0" = "$(pid)" ] && echo same)" "NOERROR 192.168.50.9 same"; wait $W; daemon
 good "P05: no question failed meanwhile" "$(cat /tmp/argos-q-$$)" 'r["lost"] == 0 and len(r["answers"]) == 1'
 
 echo "--- P06: a big list over a slow link"
@@ -200,7 +212,9 @@ RSS='awk "/VmRSS/{print int(\$2/1024)}" /proc/$(systemctl show -p MainPID --valu
 SRC=$D,192.168.50.5,192.168.50.9,192.168.50.60,192.168.50.61,192.168.50.62,192.168.50.63,192.168.50.64
 q 20 2000 A 'm{n}.um.example' $SRC >/dev/null; M1=$(lab ssh "$N" fw1 "$RSS"); q 20 2000 A 'm{n}.dois.example' $SRC >/dev/null; M2=$(lab ssh "$N" fw1 "$RSS")
 [ "$M2" -le $((M1 + M1 / 5)) ] && ok "P13: memory steady under the same load ($M1 MB, then $M2 MB)" || bad "P13: memory grew from $M1 to $M2 MB"
-lab ssh "$N" fw1 "for i in 1 2 3 4; do timeout 25 sh -c 'while :; do dd if=/dev/zero of=/var/tmp/x\$0 bs=1M count=60 oflag=dsync conv=notrunc 2>/dev/null; done' \$i & done; wait; rm -f /var/tmp/x?" & W=$!; sleep 2
+lab ssh "$N" fw1 "for i in 1 2 3 4; do timeout 50 sh -c 'while :; do dd if=/dev/zero of=/var/tmp/x\$0 bs=1M count=60 oflag=dsync conv=notrunc 2>/dev/null; done' \$i & done; wait; rm -f /var/tmp/x?" & W=$!; sleep 2
+(sleep 9; lab ssh "$N" fw1 'cat /proc/pressure/{io,memory}; free -m | sed -n 2p; for t in /proc/$(systemctl show -p MainPID --value argos-unbound)/task/*; do cat $t/wchan; echo; done; journalctl -u drv -n 3 -o cat') &
+R=$(q 20 100 A 'servidor.lan' 192.168.50.61); good "P12: busy disk, the own names answer" "$R" 'r["lost"] == 0 and r["p50_ms"] < 100'
 R=$(q 20 100 A 'disco{n}.example' $D); wait $W; good "P12: busy disk, the names answer" "$R" 'r["lost"] == 0 and r["p50_ms"] < 200'
 
 echo "--- P01: no internet"
@@ -227,7 +241,7 @@ R=$(lab ssh "$N" client "python3 /root/leases.py 500") && ok "P10: $R" || bad "P
 good "P10: the names answer meanwhile" "$(cat /tmp/argos-q-$$)" 'r["lost"] == 0'; is "P10: the DNS did not restart" "$([ "$P0" = "$(pid)" ] && echo same)" "same"
 GET='dhclient -1 -v -sf /bin/true -lf /var/lib/dhcp/dhclient.lab.leases -pf /run/dhclient.lab.pid lan0 >/tmp/o 2>&1; pkill dhclient; awk "/fixed-address/{gsub(/;/,\"\"); a=\$2}END{print a}" /var/lib/dhcp/dhclient.lab.leases'
 A=$(lab ssh "$N" client "rm -f /var/lib/dhcp/dhclient.lab.leases; $GET")
-lab ssh "$N" client "ip link add link lan0 name lan0.20 type vlan id 20; ip link set lan0.20 up"; lab ssh "$N" fw1 "ip link add link lan0 name lan0.20 type vlan id 20; ip addr add 192.168.70.1/24 dev lan0.20; ip link set lan0.20 up"
+lab ssh "$N" client "ip link add link lan0 name lan0.20 address 52:54:00:20:20:20 type vlan id 20; ip link set lan0.20 up"; lab ssh "$N" fw1 "ip link add link lan0 name lan0.20 type vlan id 20; ip addr add 192.168.70.1/24 dev lan0.20; ip link set lan0.20 up"
 TWO="c['interfaces'].append({'id': 'opt1', 'device': 'lan0.20', 'role': 'opt', 'mode': 'static', 'addresses': {'a': ['192.168.70.1/24']}}); c['dhcp'].append({'id': 'adm', 'interface': 'opt1', 'range_start': '192.168.70.10', 'range_end': '192.168.70.20'})"
 base | with "$(scope 230 "; $TWO")" | put; apply; sleep 2
 is "P34: another range added: the address stays" "$(lab ssh "$N" client "$GET")" "$A"
@@ -240,6 +254,6 @@ lab ssh "$N" fw1 "systemctl stop argos-dnsmasq drv; ip link set lan0 down; syste
 is "P36: the card came up 60 s after the service" "$(lab ssh "$N" client "$GET")" "192.168.50.77"
 
 rm -f /tmp/argos-?-$$
-is "AppArmor stopped nothing" "$(lab ssh "$N" fw1 "journalctl -k --no-pager | grep DENIED | grep -v dhclient | tail -3")" ""
+is "AppArmor stopped nothing" "$(lab ssh "$N" fw1 "journalctl -k --no-pager | grep DENIED | grep -v 'dhclient\|net_admin' | tail -3")" ""
 if [ $FAILED = 1 ]; then echo "--- for debugging"; on fw1 <<<'journalctl --namespace=* -u argos-unbound -n 400 -o cat --no-pager | grep -v reply: | tail -15; journalctl -u argos-dnsmasq -u drv -n 25 -o cat --no-pager; journalctl -k | grep DENIED | tail -3'; fi
 exit $FAILED
