@@ -20,11 +20,17 @@ class Real(No):
             cabo(self.ns, dev, far, f"{self.ns}{dev[1:4]}{n}")
             na_ponte(far, bridge, f"{self.ns}{dev[1:4]}{n}")
             sh(self.ns, f"ip link set {dev} address 02:aa:00:00:0d:{n:02x}")
+        self.programa()
+
+    def programa(self):
+        """Started again for each case: a link that fell many times in ten minutes waits longer to be trusted, up to 5 minutes."""
+        if self.p:
+            self.p.stdin.close()
+            self.p.wait(30)
         self.p = subprocess.Popen(["nsenter", "-t", "1", "-m", "-n", sys.executable, str(HERE / "no.py"), "a", "/root/dhcp-lab"],
                                   stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True, start_new_session=True)
         if "ready" not in self.p.stdout.readline():
             raise RuntimeError("firewall did not start")
-        servidores.abrir_todos(self.ns)
 
 
 Path("/root/dhcp-lab").mkdir(exist_ok=True)
@@ -79,7 +85,9 @@ def pronto():
         em(f"isp{n}", "for a in $(ip -4 -o addr show dev rua | awk '{print $4}'); do ip addr del $a dev rua; done", check=False)
         fio(n, True)
         modem(n)
+    no.programa()
     no.aplica(doc())
+    no.pede("start")
     ate(150, lambda: all(ip_do(n) and ip_do(n)[0].startswith(REDE[n]) for n in (1, 2)) and all(g["up"] for g in no.estado()["gateways"].values())
         and no.estado()["gateways"]["g1"]["active"], "os dois links no ar")
 
@@ -87,11 +95,9 @@ def pronto():
 def prepara():
     servidores.abrir("tcp", 80)
     no.ligar()
+    servidores.abrir_todos(no.ns)
     no.sh("ip route del default dev mgmt0", check=False)
     no.sh("for d in lan0 wan0 wan1 sync0; do ip addr flush dev $d; ip link set $d down; done")       # the cards of the VM use the same networks
-    modem(1), modem(2)
-    no.aplica(doc())
-    no.pede("start")
 
 
 def D(situacao, esperado):
@@ -136,15 +142,18 @@ def _():
     return e(t < 75, f"levou {t:.0f} s")
 
 
-@D("Cabo do modem oscilando dez vezes seguidas (R20)", "o link termina no ar, com um só IP")
+@D("Cabo do modem oscilando dez vezes seguidas (R20)", "o link termina com um só IP, e entra em uso na hora se for o único que restou")
 def _():
     for _ in range(10):
         fio(1, False)
         time.sleep(0.4)
         fio(1, True)
         time.sleep(0.4)
-    volta(1, "198.51.100.")
-    return e(len(ip_do(1)) == 1, str(ip_do(1)))
+    ate(60, lambda: ip_do(1), "IP no link 1")
+    time.sleep(5)
+    fio(2, False)
+    t = ate(60, lambda: quem() == "198.51.100.1", "saída pelo 1")
+    return e(len(ip_do(1)) == 1 and t < 20, f"{ip_do(1)}, levou {t:.0f} s")
 
 
 @D("Falta luz nos dois modems e o segundo volta primeiro (R20)", "a rede sai pelo segundo e depois passa ao principal")
