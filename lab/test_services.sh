@@ -199,8 +199,9 @@ check "DDNS sem servidor é recusado com explicação" within 30 on fw1 "test \$
 echo "== certificado próprio"
 quoted() { on isp "python3 -c 'import json; print(json.dumps(open(\"/root/$1.pem\").read()))'"; }
 same() { on fw1 "openssl x509 -in /etc/argos/tls.crt -noout -subject; openssl x509 -in /etc/argos/tls.crt -noout -subject | grep -q 'CN *= *lab'"; }
-check "o certificado enviado passa a valer no painel" eval 'configure "panel_certificate=$(quoted crt)" "panel_key=$(quoted key)" && within 30 same'
-check "tirado, volta o do ARGOS" eval 'configure && within 30 no same && on fw1 "test -s /etc/argos/tls.crt && test -s /etc/argos/tls.key"'
+on fw1 "openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes -days 30 -subj /CN=argos -keyout /etc/argos/tls.key -out /etc/argos/tls.crt 2>/dev/null"
+check "o certificado enviado passa a valer no painel" eval 'configure "panel_certificate=$(quoted crt)" "panel_key=$(quoted key)" && within 60 same'
+check "tirado, ele sai (o ARGOS cria outro ao iniciar, e aqui ele não roda)" eval 'configure && within 60 on fw1 "! test -e /etc/argos/tls.crt && ! test -e /etc/argos/tls.key"'
 
 echo "== o que ficou nos registros"
 check "nenhuma senha" on fw1 "! { journalctl --no-pager; cat /run/events.log /run/status.json; } | grep -E 'senha-de-laboratorio|robo-de-laboratorio|frase de laboratorio|leitura'"

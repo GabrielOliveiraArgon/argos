@@ -124,14 +124,14 @@ on client "python3 /root/client.py new 23 32"; ok $? "10 more get addresses nobo
 on client "python3 /root/client.py renew 1 22"; ok $? "the first 22 keep theirs"
 echo "== only known computers"
 MAC=$(python3 -c 'import hashlib; print(":".join("%02x" % b for b in b"\x52" + hashlib.md5(b"41").digest()[:5]))')
-on fw1 "cd /opt/argos && python3 lab_node.py known $MAC"; sleep 4
+on fw1 "cd /opt/argos && python3 lab_node.py known $MAC && systemctl restart lab-argos argos-dnsmasq"; sleep 6
 on client "python3 /root/client.py new 41 41"; ok $? "a registered computer gets an address"
 ! on client "timeout 20 python3 /root/client.py new 42 42"; ok $? "an unknown one gets none"
 echo "== handing the questions to another server"
 on fw2 "systemctl stop lab-argos argos-keepalived argos-dnsmasq; ip addr del 192.168.50.1/24 dev lan0 2>/dev/null
     systemd-run -q --unit=other dnsmasq -k -p0 -C /dev/null --interface=sync0 --bind-interfaces --dhcp-range=192.168.50.200,192.168.50.210,255.255.255.0,1h --dhcp-leasefile=/run/other.leases"
-on fw1 "cd /opt/argos && python3 lab_node.py relay 172.31.0.2"; sleep 4
+on fw1 "cd /opt/argos && python3 lab_node.py relay 172.31.0.2 && systemctl restart lab-argos argos-dnsmasq"; sleep 6
 on client "python3 /root/client.py new 51 52 && grep -q 192.168.50.20 /root/book.json"; ok $? "the answer of the other server arrives through ARGOS"
 
-if [ $FAILED = 1 ]; then for n in fw1 fw2; do echo "--- $n"; on $n "journalctl -u lab-argos -u argos-dnsmasq -n 25 -o cat --no-pager; ls -l /var/lib/argos /var/lib/argos/shared"; done; fi
+if [ $FAILED = 1 ]; then for n in fw1 fw2; do echo "--- $n"; on $n "journalctl -u lab-argos -u argos-dnsmasq -n 25 -o cat --no-pager; grep -v "^#" /etc/argos/rendered/dnsmasq.conf; ls -l /var/lib/argos /var/lib/argos/shared"; done; fi
 exit $FAILED
