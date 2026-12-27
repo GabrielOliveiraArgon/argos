@@ -3,7 +3,7 @@ import { v6 } from "./links.js";
 import { h, mount, head, btn, iconBtn, table, tag, tabs, search, toggle, sheet, empty, icon, ask, toast, note } from "../ui.js";
 import { api } from "../api.js";
 import { S, edit, canEdit, newId, saveItem, dropItem, ifName, ifOpts, gwName } from "../state.js";
-import { V, bytes, compact } from "../format.js";
+import { V, bytes, compact, hours } from "../format.js";
 import { SERVICES, asksPorts, protoName, serviceOf, serviceOpts, serviceFields, serviceValue, withService } from "../ports.js";
 
 export const ACTION = { allow: ["Permitir", "good", "check"], drop: ["Bloquear", "bad", "block"], reject: ["Recusar", "warn", "reject"] };
@@ -45,7 +45,7 @@ function ruleForm(rule, dir) {
     ...(S.draft.qos.classes.length ? [{ k: "qos_class", label: "Prioridade de banda", type: "select", opts: [[null, "Padrão"], ...S.draft.qos.classes.map((c) => [c.id, c.description || c.id])], more: true }] : []),
     { k: "sched", label: "Valer só em certos horários", type: "switch", more: true },
     { k: "schedule.days", label: "Dias", type: "checks", opts: DAYS.map((d, i) => [i, d]), if: (x) => x.sched, req: true, more: true },
-    { k: "schedule.start", label: "Das", type: "time", if: (x) => x.sched, req: true, more: true }, { k: "schedule.end", label: "Até", type: "time", if: (x) => x.sched, req: true, more: true, help: "Se for menor que o início, vale até o dia seguinte." },
+    { k: "schedule.start", label: "Das", type: "time", if: (x) => x.sched, req: true, more: true }, { k: "schedule.end", label: "Até", type: "time", if: (x) => x.sched, req: true, more: true, help: "Se for menor que o início, vale até o dia seguinte." }, { k: "schedule.also", label: "Outros horários no mesmo dia", type: "list", rows: 2, ph: "13:00-18:00", check: V.spans, help: "Um por linha, para pular o almoço, por exemplo.", if: (x) => x.sched, more: true },
     { k: "max_conn_per_source", label: "Máximo de conexões por origem", type: "number", min: 1, max: 1000000, more: true, ph: "sem limite" },
     { k: "log", label: "Registrar no histórico", type: "switch", more: true, help: "Cada conexão que cair nesta regra aparece em Registros." },
   ], v, (x) => edit((c) => {
@@ -94,7 +94,7 @@ export default function (root, ctx) {
       { label: "", cls: "keep", cell: (r) => [sortable && h("span.grip", { title: "Arraste para mudar a ordem" }, icon("grip")), " ", toggle(`Regra ${ruleName(r)} ligada`, r.enabled, (on, el) => edit((c) => { c.firewall.rules.find((x) => x.id === r.id).enabled = on; }).catch((e) => { el.checked = !on; toast(e.message, "bad"); }), { disabled: !ok })] },
       { label: "Ação", cell: (r) => tag(...ACTION[r.action]) },
       { label: "Regra", full: true, cell: (r) => [ok ? h("button.rowlink", { type: "button", "data-k": "e" + r.id, onclick: () => ruleForm(r, dir) }, ruleName(r)) : h("strong", ruleName(r)),
-        h("span.sub", [r.schedule && `${r.schedule.days.length === 7 ? "todos os dias" : r.schedule.days.map((d) => DAYS[d]).join(", ")}, das ${r.schedule.start} às ${r.schedule.end}`, r.gateway && `sempre por ${gwName(r.gateway)}`, r.log && "com registro", r.max_conn_per_source && `até ${r.max_conn_per_source} conexões por origem`].filter(Boolean).join(" · "))] },
+        h("span.sub", [r.schedule && `${r.schedule.days.length === 7 ? "todos os dias" : r.schedule.days.map((d) => DAYS[d]).join(", ")}, das ${hours(r.schedule)}`, r.gateway && `sempre por ${gwName(r.gateway)}`, r.log && "com registro", r.max_conn_per_source && `até ${r.max_conn_per_source} conexões por origem`].filter(Boolean).join(" · "))] },
       { label: "Origem", cell: (r) => place(r.source, r.interfaces, "Qualquer") }, { label: "Destino", cell: (r) => (input ? place(r.destination, [], "Este firewall") : place(r.destination, r.out_interfaces, "Qualquer")) }, { label: "Serviço", cell: ports },
       { label: "Uso", cls: "r", cell: (r) => { const c = counters[r.id]; return h("span", { "data-count": r.id }, c ? bytes(c.bytes) : "–", h("span.sub", c ? `${compact(c.packets)} pacotes` : "")); } },
       ...(ok ? [{ label: "", cls: "act", cell: (r) => { const i = all.indexOf(r); return [sortable && iconBtn("up", `Subir a regra ${ruleName(r)}`, () => move(r.id, i - 1), { disabled: i === 0, k: "u" + r.id }), sortable && iconBtn("down", `Descer a regra ${ruleName(r)}`, () => move(r.id, i + 1), { disabled: i === all.length - 1, k: "d" + r.id }), iconBtn("trash", `Remover a regra ${ruleName(r)}`, () => remove(r), { k: "x" + r.id })]; } }] : []),

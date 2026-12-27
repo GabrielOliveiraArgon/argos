@@ -12,7 +12,7 @@ await run("extras", Number(process.argv[2] || 8106), async (p, t) => {
     let c = await t.config(), d = c.devices.known.find((x) => x.name === "Tablet da sala"); must(d?.macs.length === 1 && !d.blocked, JSON.stringify(d));
     await p.click("Bloquear Tablet da sala"); await p.see("aguardando"); await apply(); c = await t.config(); must(c.devices.known.find((x) => x.id === d.id).blocked, "not blocked");
     await t.open("aparelhos/ver/balcao1"); await p.click("Mudar de grupo"); await p.see("Grupo de sites"); await p.eval(() => { const s = document.querySelector("dialog select"); s.value = [...s.options].find((o) => o.value !== "default").value; s.dispatchEvent(new Event("change", { bubbles: true })); }); await p.click("Salvar", "dialog"); await gone(); await apply();
-    c = await t.config(); const mac = c.devices.known.find((x) => x.id === "balcao1").macs[0], ip = c.dhcp.flatMap((s) => s.reservations).find((r) => r.mac === mac)?.address; must(ip && c.dns.policies.filter((x) => x.clients.includes(ip)).length === 1, "address not reserved, or in several groups");
+    c = await t.config(); const macs = c.devices.known.find((x) => x.id === "balcao1").macs; must(macs.length && macs.every((m) => c.dns.policies.filter((x) => x.clients.includes(m)).length === 1), "the group does not follow the MAC");
   });
   await t.test("devices: pause works at once and can be undone", async () => {
     await start(); await t.open("aparelhos"); await p.click("Pausar Balcão 1"); await p.click("Pausar agora", "dialog"); await gone(); await p.click("Tirar Balcão 1 da pausa"); await p.see("A internet voltou"); must(!(await p.eval(() => !!document.querySelector(".changebar"))), "it became a draft");

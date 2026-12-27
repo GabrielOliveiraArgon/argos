@@ -2,6 +2,7 @@
 Description=ARGOS: DHCP
 After=network.target argos-firewall.service
 ConditionPathExists=/etc/argos/rendered/dnsmasq.conf
+StartLimitIntervalSec=0
 
 [Service]
 ExecStart=/usr/sbin/dnsmasq -k -C /etc/argos/rendered/dnsmasq.conf

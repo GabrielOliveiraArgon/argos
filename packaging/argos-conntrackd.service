@@ -2,6 +2,7 @@
 Description=ARGOS: espelho das conexões
 After=network.target argos-firewall.service
 ConditionPathExists=/etc/argos/rendered/conntrackd.conf
+StartLimitIntervalSec=0
 
 [Service]
 ExecStart=/usr/sbin/conntrackd -C /etc/argos/rendered/conntrackd.conf

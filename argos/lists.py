@@ -71,14 +71,17 @@ def _names(line: str) -> Tuple[bool, List[str]]:
     return False, names
 
 
-def parse(lines: Iterable[str], allows: bool = False) -> List[str]:
-    """allows: a list of sites to let through, where a plain name and an exception mean the same. Hosts files, plain or wildcard domains, the ||domain^ form, and dnsmasq, unbound and RPZ files. Anything else is skipped."""
-    block, allow = set(), set()
+def parse(lines: Iterable[str], allows: bool = False) -> Tuple[List[str], int]:
+    """(names, lines that gave none). Hosts files, plain or wildcard domains, the ||domain^ form, and dnsmasq, unbound and RPZ files.
+    "@name" is an exception of the list itself: the name and all under it stay open although a parent is in the list.
+    allows: a list of sites to let through, where a plain name and an exception mean the same."""
+    block, allow, unused = set(), set(), 0
     for line in lines:
         line = line.strip().lstrip("\ufeff")
         if not line or line[0] in "#![;" or COSMETIC.search(line):
             continue
         exception, names = _names(line)
+        used = False
         for n in names:
             n = n[2:] if n.startswith("*.") else n.lstrip(".")
             try:
@@ -87,24 +90,33 @@ def parse(lines: Iterable[str], allows: bool = False) -> List[str]:
                 continue
             # A bare "com" or an address is never a legitimate entry.
             if "." in n and not n.rsplit(".", 1)[1].isdigit() and "*" not in n and not PUBLIC.match(n):
+                used = True
                 (allow if exception else block).add(n)
                 if len(block) > MAX_ENTRIES:
                     raise ValueError(f"a lista passa do limite de {MAX_ENTRIES} domínios")
+        unused += not used
     if allows:
         if len(block | allow) > MAX_ALLOWED:
             raise ValueError(f"uma lista de liberados pode ter até {MAX_ALLOWED} domínios")
-        return sorted(block | allow)
-    # shortcut: a list's own exception removes the exact name only, not a name under a blocked parent.
-    return sorted(block - allow)
+        return sorted(block | allow), unused
+    under = [a for a in allow if any(s in block for s in _above(a))]
+    if allow:
+        block = {n for n in block if n not in allow and not any(s in allow for s in _above(n))}
+    return sorted(block) + sorted(f"@{a}" for a in under), unused
 
 
-def _download(url: str, etag: str, allows: bool = False) -> Tuple[Optional[List[str]], str]:
-    """(domains, etag), or (None, etag) when the server says nothing changed."""
+def _above(name: str) -> Iterable[str]:
+    while name := name.partition(".")[2]:
+        yield name
+
+
+def _download(url: str, etag: str, allows: bool = False) -> Tuple[Optional[List[str]], str, int]:
+    """(domains, etag, unused lines), or (None, etag, 0) when the server says nothing changed."""
     end = time.monotonic() + 180
     headers = {"User-Agent": "argos", **({"If-None-Match": etag} if etag else {})}
     with httpx.stream("GET", url, headers=headers, timeout=20, follow_redirects=True) as r:
         if r.status_code == 304:
-            return None, etag
+            return None, etag, 0
         if r.status_code != 200:
             raise ValueError(f"o servidor da lista respondeu {r.status_code}")
         with tempfile.TemporaryFile() as tmp:
@@ -117,13 +129,13 @@ def _download(url: str, etag: str, allows: bool = False) -> Tuple[Optional[List[
                     raise ValueError("a lista demorou demais para baixar")
                 tmp.write(chunk)
             tmp.seek(0)
-            domains = parse((b.decode("utf-8", "replace") for b in tmp), allows)
+            domains, unused = parse((b.decode("utf-8", "replace") for b in tmp), allows)
     if not domains:
         raise ValueError("nenhum domínio válido encontrado neste endereço")
-    return domains, r.headers.get("etag", "")
+    return domains, r.headers.get("etag", ""), unused
 
 
-BLANK = {"url": "", "entries": 0, "updated": None, "error": None, "etag": "", "tried": 0}
+BLANK = {"url": "", "entries": 0, "unused": 0, "updated": None, "error": None, "etag": "", "tried": 0}
 
 
 def state() -> Dict[str, dict]:
@@ -151,13 +163,13 @@ def update(dns: Dns, force: bool = False) -> Tuple[bool, List[Tuple[str, str]]]:
             continue
         s["tried"] = now
         try:
-            domains, s["etag"] = _download(bl.url, s["etag"] if have else "", bl.allows)
+            domains, s["etag"], unused = _download(bl.url, s["etag"] if have else "", bl.allows)
             if domains is not None:
                 write(DIR / f"{bl.id}.txt", (d + "\n" for d in domains))
-                was, n = s["entries"], len(domains)
+                was, n = s["entries"], sum(d[0] != "@" for d in domains)
                 if was and abs(n - was) > JUMP and not was / 2 <= n <= was * 2:      # its owner may have changed what it blocks
                     errors.append((bl.name, f"mudou muito de tamanho, de {was} para {n} domínios. Confira se sites de trabalho continuam abrindo"))
-                s["entries"], changed = len(domains), True
+                s["entries"], s["unused"], changed = n, unused, True
             s["updated"], s["error"] = now, None
         except (httpx.HTTPError, httpx.InvalidURL, ValueError, OSError) as e:
             msg = str(e) if isinstance(e, ValueError) else f"falha ao baixar ({type(e).__name__})"

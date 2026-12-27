@@ -128,6 +128,15 @@ Complements ARCHITECTURE.md and wins where they differ. Only the integrator edit
     a connection does: hence 1 hour against 60 s of TTL, and at worst a site idle for exactly an hour fails until the next lookup.
   - Limit: sites that share an address (CDNs) open together for someone who forges the name on purpose.
 - Policies have a schedule: outside it a group is not filtered, in the DNS and in the firewall alike.
+  `schedule.also` holds up to eight more "HH:MM-HH:MM" periods of the same days; ask `schedule.covers(moment)`, never `start` and `end`.
+- `clients` of a policy takes IPs, networks and MACs. The MAC wins over the address. dns learns the addresses of a MAC from the kernel's
+  neighbours every 5 s and from the DHCP reservations; the firewall matches `ether saddr`. Limits: up to 5 s after a new address, and no
+  MAC of a computer behind another router.
+- An exception inside a list (`@@||name^`) opens the name and everything under it, unless a policy blocks it by hand or a danger list has it.
+- `POST /api/dns/forget {"domain"}` drops a name and what is under it from the memory of unbound, through `/run/unbound.ctl`.
+- `GET /api/dns/lists` also says `unused`: how many lines were no site and were skipped.
+- A CNAME record to itself is the exception to an own wildcard: that name keeps its outside answer.
+- unbound is asked every 5 s; three looks without an answer restart it (systemd only sees one that died).
 
 ## Second stage: modules
 - Order in engine.MODULES: network, feeds, firewall, devices, wan, qos, dns, dhcp, vpn, ids, portal, services, extras, ha.
@@ -156,7 +165,7 @@ Based on the design in the project files (`controle-dispositivos/projeto.md`); t
   /api/devices/{id}/pause` ({"minutes": n} or {"until": unix}) changes the kernel set at once and is kept in `shared/pauses.json`.
 - Effective limits: the device's `limits`, else the group's (`group_limits`), else none. The service works out block, quota and time, and
   writes one verdict per device. On block or pause, also drop its connections (conntrack), both ways.
-- Group of a device: the DNS policy whose `clients` cover its address, most specific first. To move a device to a group the panel gives it a
+- Group of a device: the DNS policy whose `clients` have its MAC, else cover its address, most specific first. To move a device to a group the panel gives it a
   DHCP reservation and puts that address in the policy. An unknown address falls in "default".
 - Speed: qos owns the HTB classes. Device n (1-based index in cfg.devices.known, disabled ones included) has class minor 0x1000 + n, with its effective
   limits. devices sets `meta priority` for the download only; qos limits the upload itself. n fits: 5000 at most.
@@ -290,7 +299,8 @@ The fields are in model.py. Everything is off by default, except the rebinding p
 - `DnsPolicy.blocked_patterns`: RE2 expressions, answered inside unbound by argos/unbound_filter.py (`module-config: "python ..."`, restart instead of
   reload). A name that any group blocks this way is never cached. The TXT `expressions.argos.arpa` answers NOERROR only while they are in force.
 - `Blocklist.allows`: a list of sites that are let through. `danger_domains` still wins.
-- `Dns.rate_limit` (questions per second from one address, 1000 by default, 0 = off) and `rate_limit_exempt`: nftables, before "established", counter `r_dns_limit`.
+- `Dns.rate_limit` (questions per second from one address, 1000 by default, 0 = off) and `rate_limit_exempt`: nftables, before "established", counter `r_dns_limit`. Who passes it lands in the sets
+  `asked4`/`asked6`, which the DNS part reads to warn the administrator once a day per address.
 - `Dns.upstream_mode = "forward_https"` needs the package `doh`: dnscrypt-proxy on 127.0.0.1:5053 (argos-doh), `ip#name/path` per server.
 - `DhcpScope.known_only`: only registered, not blocked devices get an address. `Config.dhcp_relays`: a network with a relay cannot have a scope.
 - `User.role = "editor"` with `areas` (api.AREAS maps them to sections). The API compares the documents and refuses any other difference; an editor

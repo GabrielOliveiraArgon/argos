@@ -234,6 +234,8 @@ def contradictions(cfg: Config) -> List[Dict[str, str]]:
         if r.name in alias and (r.type != "CNAME" or r.value != alias[r.name]):
             out.append(_err("dns.records", f"{r.name} é um apelido e não pode ter outro registro"))
     for name in alias:
+        if alias[name] == name:                      # to itself: the name keeps its outside answer, inside a wildcard
+            continue
         seen, target = set(), name
         while target in alias and target not in seen:
             seen.add(target)

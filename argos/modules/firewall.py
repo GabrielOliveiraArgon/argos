@@ -17,7 +17,7 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from ..contracts import RENDERED, Context, File
 from .ha import ADVERTISED
-from ..model import PROTOCOLS, Alias, Config, Endpoint, OneToOneNat, PortForward, Rule, Schedule, locked_policies
+from ..model import MAC, PROTOCOLS, Alias, Config, Endpoint, OneToOneNat, PortForward, Rule, Schedule, locked_policies
 
 log = logging.getLogger("argos.firewall")
 PATH = str(RENDERED / "argos.nft")
@@ -87,17 +87,17 @@ def _schedule(s: Schedule, tz: str) -> List[str]:
         offset = int(datetime.now(ZoneInfo(tz)).utcoffset().total_seconds()) // 60
     except (ZoneInfoNotFoundError, OSError):
         raise ValueError(f"fuso horário desconhecido: {tz}")
-    start, end = (int(t[:2]) * 60 + int(t[3:]) for t in (s.start, s.end))
-    length = (end - start) % 1440 + 1                       # the end minute is included
     days: Dict[tuple, List[int]] = {}
-    for day in sorted(set(s.days)):
-        at, left = (day * 1440 + start - offset) % WEEK, length
-        while left:
-            part = min(left, 1440 - at % 1440)
-            lo = at % 1440
-            # nft counts weekdays from Sunday = 0
-            days.setdefault((lo * 60, (lo + part) * 60 - 1), []).append((at // 1440 + 1) % 7)
-            at, left = (at + part) % WEEK, left - part
+    for span in s.spans():
+        start, end = (int(t[:2]) * 60 + int(t[3:]) for t in span)
+        for day in sorted(set(s.days)):
+            at, left = (day * 1440 + start - offset) % WEEK, (end - start) % 1440 + 1      # the end minute is included
+            while left:
+                part = min(left, 1440 - at % 1440)
+                lo = at % 1440
+                # nft counts weekdays from Sunday = 0
+                days.setdefault((lo * 60, (lo + part) * 60 - 1), []).append((at // 1440 + 1) % 7)
+                at, left = (at + part) % WEEK, left - part
     return [f"meta day {_set(map(str, sorted(d)))} meta hour {lo}-{hi}" for (lo, hi), d in sorted(days.items())]
 
 
@@ -298,10 +298,12 @@ class _Ruleset:
         out = []
         for version, (name, key) in FAMILIES.items():
             self._declare(f"set asks{version} {{ type {name}_addr; size 65535; flags dynamic,timeout; timeout 1m; }}")
+            self._declare(f"set asked{version} {{ type {name}_addr; size 1024; flags dynamic,timeout; timeout 10m; }}")   # dns tells the administrator
             free = _nets(dns.rate_limit_exempt, version)
             out.append(f"iifname {_names(self.near)} meta l4proto {{ tcp, udp }} th dport {_set(ports)} "
                        + (f"{key} saddr != {_set(free)} " if free else "")
                        + f"add @asks{version} {{ {key} saddr limit rate over {dns.rate_limit}/second burst {dns.rate_limit * 5} packets }} "
+                       f"update @asked{version} {{ {key} saddr }} "
                        "counter name r_dns_limit drop")
         return out
 
@@ -376,8 +378,10 @@ class _Ruleset:
         if not dns.enabled:
             return []
         policies = [p for p in dns.policies if p.enabled]
-        entries = sorted(((_net(c), p) for p in policies for c in p.clients), key=lambda e: -e[0].prefixlen)
-        found = [(f"{FAMILIES[n.version][1]} saddr {n} ", p) for n, p in entries]
+        mac = re.compile(MAC)
+        entries = sorted(((_net(c), p) for p in policies for c in p.clients if not mac.match(c)), key=lambda e: -e[0].prefixlen)
+        found = [(f"ether saddr {c} ", p) for p in policies for c in p.clients if mac.match(c)]
+        found += [(f"{FAMILIES[n.version][1]} saddr {n} ", p) for n, p in entries]
         found += [("", p) for p in policies if p.id == "default"]
         out = []
         for who, p in found:

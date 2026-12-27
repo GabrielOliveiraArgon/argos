@@ -228,10 +228,10 @@ def test_check_needs_tls_name(tmp_path, monkeypatch):
 
 
 def test_parse_formats_and_rubbish():
-    got = lists.parse(["# c", "! c", "[Adblock]", "0.0.0.0 a.com b.com # x", "192.168.0.9 real.com", "||c.com^", "||d.com^$important",
+    got, unused = lists.parse(["# c", "! c", "[Adblock]", "0.0.0.0 a.com b.com # x", "192.168.0.9 real.com", "||c.com^", "||d.com^$important",
                        "||e.com^$third-party", "||f.com/path", "@@||b.com^", "*.g.com", ".h.com", "i.com", "com", "0.0.0.0", "bad_\".com",
                        "x.com##.ad", "J.COM", "<html>", "0.0.0.0 0.0.0.0", "ação.com.br", 'k.com" include: "/etc/shadow'])
-    assert got == sorted(["a.com", "c.com", "d.com", "g.com", "h.com", "i.com", "j.com", norm_domain("ação.com.br")])
+    assert got == sorted(["a.com", "c.com", "d.com", "g.com", "h.com", "i.com", "j.com", norm_domain("ação.com.br")]) and unused == 9
 
 
 def test_index_finds_every_name():
@@ -244,7 +244,7 @@ def test_index_finds_every_name():
 
 def test_update_keeps_the_old_copy_on_failure(monkeypatch):
     cfg = config(blocklists=BL[:1])
-    answers = [(["a.com"], "e1"), httpx.ConnectError("x"), (None, "e1")]
+    answers = [(["a.com"], "e1", 0), httpx.ConnectError("x"), (None, "e1", 0)]
 
     def fake(url, etag, allows=False):
         a = answers.pop(0)
@@ -523,7 +523,7 @@ def test_list_that_lets_through():
     with pytest.raises(ValueError):
         config(blocklists=[{**allow, "beats_allowed": True}])
     text = ["@@||a.com^", "||b.com^", "c.com", "0.0.0.0 d.com", "# x", "com.br"]
-    assert lists.parse(text, allows=True) == ["a.com", "b.com", "c.com", "d.com"]
+    assert lists.parse(text, allows=True)[0] == ["a.com", "b.com", "c.com", "d.com"]
 
 
 def test_lists_too_big_for_the_memory_stay_out_and_the_panel_says_so(monkeypatch):

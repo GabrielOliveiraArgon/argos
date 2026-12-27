@@ -54,16 +54,14 @@ function pause(d, name, done) {
 }
 const resume = (d, done) => (e) => busy(e.currentTarget, async () => { await api(path(d.id) + "/pause", undefined, { method: "DELETE", headers: { "X-Argos": "1" } }); toast("A internet voltou."); done(); });
 
-/** The filter group follows the address, so the device needs a fixed one. */
+/** A device with a fixed address may already be in a group by it; without one it goes in by its MAC, which follows it anywhere. */
 function groupForm(d, live) {
-  const num4 = (ip) => ip.split(".").reduce((a, b) => a * 256 + +b, 0), v4 = live.addresses.find((a) => !V.ip4(a));
-  const fixed = (c) => d.addresses[0] || c.dhcp.flatMap((s) => s.reservations).find((r) => r.enabled && d.macs.includes(r.mac.toLowerCase()))?.address, scope = (c) => v4 && c.dhcp.find((s) => s.enabled && ((num4(s.range_start) ^ num4(v4)) & num4(s.netmask)) === 0);
-  if (!fixed(S.draft) && (!scope(S.draft) || !d.macs.length)) return toast("O grupo depende de um IP fixo. Este aparelho não recebe IP do DHCP do ARGOS, então fixe o IP nele e cadastre o IP na política de sites.", "warn");
+  const fixed = (c) => d.addresses[0] || c.dhcp.flatMap((s) => s.reservations).find((r) => r.enabled && d.macs.includes(r.mac.toLowerCase()))?.address;
   sheet("Mudar de grupo", [{ k: "policy", label: "Grupo de sites", type: "select", opts: S.draft.dns.policies.map((p) => [p.id, p.name]) }], { policy: live.group }, ({ policy }) => edit((c) => {
-    let ip = fixed(c); if (!ip) { ip = v4; scope(c).reservations.push({ id: newId("m"), enabled: true, description: d.name, mac: d.macs[0], address: ip, hostname: "" }); }
-    for (const p of c.dns.policies) p.clients = p.clients.filter((a) => a !== ip);
-    if (policy !== "default") c.dns.policies.find((p) => p.id === policy).clients.push(ip);
-  }), { intro: note("", fixed(S.draft) ? `O aparelho usa o IP fixo ${fixed(S.draft)}.` : `O IP ${v4} será reservado para este aparelho, porque o grupo é escolhido pelo IP.`) });
+    const keys = d.macs.length ? d.macs : [fixed(c)], old = [...keys, fixed(c)];
+    for (const p of c.dns.policies) p.clients = p.clients.filter((a) => !old.includes(a));
+    if (policy !== "default") c.dns.policies.find((p) => p.id === policy).clients.push(...keys);
+  }), { intro: note("", d.macs.length ? "O grupo acompanha o MAC do aparelho, mesmo que o IP mude." : `O aparelho usa o IP fixo ${fixed(S.draft)}.`) });
 }
 const stateTag = (d) => [tag(...STATE[d.state]), d.state === "paused" && d.paused_until && h("span.sub", `até ${stamp(d.paused_until)}`)];
 const quota = (q) => { const p = (q.used / q.limit) * 100; return h(`div.meter${p >= 100 ? ".bad" : p >= 80 ? ".warn" : ""}`, h("span", `${data(q.used)} de ${data(q.limit)}`), h("span.track", h("i", { style: { width: `${Math.min(100, p)}%` } }))); };

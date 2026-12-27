@@ -229,6 +229,8 @@ def group_of(cfg: Config, address: str) -> str:
     ip, best, size = ipaddress.ip_address(address), "default", -1
     for p in cfg.dns.policies:
         for c in p.clients if p.enabled else []:
+            if len(c) == 17 and c.count(":") == 5:           # a MAC: group() asks for those first
+                continue
             net = ipaddress.ip_network(c)
             if net.version == ip.version and net.prefixlen > size and ip in net:
                 best, size = p.id, net.prefixlen
@@ -236,13 +238,7 @@ def group_of(cfg: Config, address: str) -> str:
 
 
 def _open(times: List[Schedule], now: datetime) -> bool:
-    t, day = now.strftime("%H:%M"), now.weekday()
-
-    def inside(s: Schedule) -> bool:
-        if s.start <= s.end:
-            return day in s.days and s.start <= t <= s.end
-        return (day in s.days and t >= s.start) or ((day - 1) % 7 in s.days and t <= s.end)     # crosses midnight
-    return not times or any(map(inside, times))
+    return not times or any(s.covers(now) for s in times)
 
 
 def _local(cfg: Config, ts: float) -> datetime:
@@ -462,6 +458,8 @@ class DevicesModule:
         return list(dict.fromkeys(out))
 
     def group(self, cfg: Config, d: Device) -> str:
+        if by_mac := next((p.id for p in cfg.dns.policies if p.enabled and set(d.macs) & set(p.clients)), None):
+            return by_mac
         return next((g for g in (group_of(cfg, a) for a in self._addresses(cfg, d)) if g != "default"), "default")
 
     def effective_limits(self, cfg: Config, d: Device) -> Optional[Limits]:

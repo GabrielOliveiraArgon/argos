@@ -2,6 +2,7 @@
 Description=ARGOS: IP virtual
 After=network.target argos-firewall.service argos-conntrackd.service
 ConditionPathExists=/etc/argos/rendered/keepalived.conf
+StartLimitIntervalSec=0
 
 [Service]
 ExecStart=/usr/sbin/keepalived -n -l -f /etc/argos/rendered/keepalived.conf

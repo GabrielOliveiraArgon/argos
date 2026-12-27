@@ -40,14 +40,14 @@ def tmp_lists(tmp_path, monkeypatch):
     case("curinga no meio do nome", "ignorado", "ads.*.com", []),
     case("domínio com acento", "convertido para a forma da internet", "café.com.br", ["xn--caf-dma.com.br"]),
     case("domínio com sublinhado", "aceito", "_track.ads.com", ["_track.ads.com"]),
-    case("rótulo com mais de 63 letras", "ignorado", "a" * 64 + ".com", []),
+    case("P32: rótulo com mais de 63 letras", "ignorado", "a" * 64 + ".com", []),
     case("nome com mais de 253 letras", "ignorado", ".".join(["a" * 60] * 5) + ".com", []),
     case("dois pontos seguidos no nome", "ignorado", "ads..com", []),
     case("linha com endereço IPv4 solto", "ignorado", "1.2.3.4", []),
     case("linha com endereço IPv6 solto", "ignorado", "2001:db8::1", []),
     case("lista com final de domínio inteiro (com)", "não bloqueia a internet", "com\n||com^\n*.com", []),
     case("lista com com.br", "não bloqueia todos os sites brasileiros", "com.br\n||com.br^\n0.0.0.0 com.br", []),
-    case("lista com gov.br e jus.br", "não bloqueia o governo nem a Justiça", "gov.br\njus.br\nleg.br\nmp.br", []),
+    case("P30: lista com gov.br e jus.br", "não bloqueia o governo nem a Justiça", "gov.br\njus.br\nleg.br\nmp.br", []),
     case("lista com co.uk", "não bloqueia um país", "co.uk", []),
     case("domínio comum abaixo de com.br", "entra normalmente", "ads.com.br", ["ads.com.br"]),
     case("regra ||domínio^", "entra", "||ads.com^", ["ads.com"]),
@@ -63,7 +63,7 @@ def tmp_lists(tmp_path, monkeypatch):
     case("regra ||*.domínio^", "entra", "||*.ads.com^", ["ads.com"]),
     case("regra com endereço IP", "ignorada", "||1.2.3.4^", []),
     case("regra com porta", "ignorada", "||ads.com:8080^", []),
-    case("expressão regular", "ignorada", "/^ads[0-9]+\\./", []),
+    case("P32: expressão regular", "ignorada", "/^ads[0-9]+\\./", []),
     case("regra de esconder elemento (##)", "não bloqueia o site inteiro", "jornal.com##.banner", []),
     case("exceção de esconder elemento (#@#)", "não bloqueia o site inteiro", "jornal.com#@#.banner", []),
     case("regra de esconder avançada (#?#)", "não bloqueia o site inteiro", "jornal.com#?#div:has(.ad)", []),
@@ -95,13 +95,13 @@ def tmp_lists(tmp_path, monkeypatch):
     case("lista de endereços completos (URL)", "ignorada, não bloqueia o site por causa de uma página", "https://loja.com/golpe.html", []),
     case("frase em texto comum", "ignorada", "Esta lista bloqueia ads.com e outros", []),
     case("tentativa de injetar configuração", "ignorada", 'ads.com" always_nxdomain\\nserver: x', []),
-    case("caractere nulo no meio do nome", "ignorado", "ads\x00.com", []),
+    case("P32: caractere nulo no meio do nome", "ignorado", "ads\x00.com", []),
     case("página HTML no lugar da lista", "nenhum domínio", "<!DOCTYPE html>\n<html><body>Not found</body></html>", []),
     case("linhas vazias e espaços", "ignorados", "\n   \n\t\n  ads.com  \n", ["ads.com"]),
     case("comentário com ponto e vírgula", "ignorado", "; ads.com\nb.com", ["b.com"]),
 )
 def test_format(text, want):
-    assert lists.parse(text.split("\n")) == want
+    assert lists.parse(text.split("\n"))[0] == want
 
 
 # ---------- a real web server of lists ----------
@@ -123,7 +123,7 @@ def age(**change):
 @situations(
     "status, body, headers, want",
     case("servidor da lista responde 404", "cópia antiga continua e o erro aparece", 404, b"new.com\n", {}, "404"),
-    case("servidor da lista responde 500", "cópia antiga continua", 500, b"", {}, "500"),
+    case("P31: servidor da lista responde 500", "cópia antiga continua", 500, b"", {}, "500"),
     case("servidor da lista responde 403", "cópia antiga continua", 403, b"", {}, "403"),
     case("lista chega vazia", "cópia antiga continua", 200, b"", {}, "nenhum"),
     case("lista vira página de login em HTML", "cópia antiga continua", 200, b"<html>\n<h1>Entre</h1>\n</html>", {}, "nenhum"),
@@ -161,9 +161,9 @@ def many(web, monkeypatch):
 
 @situations(
     "break_it, want",
-    case("lista maior que o limite de tamanho", "download para e a antiga fica", grows, "MB"),
-    case("arquivo compactado que explode ao abrir", "limite vale para o tamanho aberto", bomb, "MB"),
-    case("lista com domínios demais", "recusada, a memória do firewall não acaba", many, "limite"),
+    case("P07: lista maior que o limite de tamanho", "download para e a antiga fica", grows, "MB"),
+    case("P07: arquivo compactado que explode ao abrir", "limite vale para o tamanho aberto", bomb, "MB"),
+    case("P08: lista com domínios demais", "recusada, a memória do firewall não acaba", many, "limite"),
 )
 def test_oversized(web, monkeypatch, break_it, want):
     web.put("/a", b"old.com\n")
@@ -390,11 +390,11 @@ def s_private(web):
     case("endereço da lista trocado e o novo falha", "conteúdo do endereço antigo não fica valendo", s_url),
     case("lista desligada no painel", "arquivo apagado", s_off),
     case("lista removida do painel", "só o arquivo dela é apagado", s_removed),
-    case("uma lista fora do ar e outra boa", "a boa atualiza normalmente", s_one_bad),
+    case("P31: uma lista fora do ar e outra boa", "a boa atualiza normalmente", s_one_bad),
     case("mesma falha todo dia", "avisa uma vez só", s_once),
     case("falha muda de motivo", "avisa de novo", s_other_error),
     case("lista volta depois da falha", "erro some do painel", s_back),
-    case("lista fora do ar", "espera 15 minutos antes de insistir", s_wait),
+    case("P31: lista fora do ar", "espera 15 minutos antes de insistir", s_wait),
     case("registro de listas gravado em formato errado", "recomeça e baixa", s_state_list),
     case("registro de listas cortado por queda de luz", "recomeça e baixa", s_state_half),
     case("registro de listas de versão antiga, sem campos", "completa e baixa", s_state_keys),
@@ -402,7 +402,7 @@ def s_private(web):
     case("lista compactada pelo servidor", "aberta normalmente", s_gzip),
     case("lista em codificação antiga (latin-1)", "acentos não derrubam a leitura", s_latin),
     case("lista mudou de endereço (301)", "segue para o novo", s_moved),
-    case("disco cheio ao gravar a lista", "a cópia antiga fica inteira e não sobra lixo", s_disk),
+    case("P12: disco cheio ao gravar a lista", "a cópia antiga fica inteira e não sobra lixo", s_disk),
     case("P30: lista de terceiros cresce dez vezes de um dia para o outro", "aviso com os dois números, para conferir", s_jump),
     case("P30: lista de terceiros quase esvazia", "aviso", s_shrink),
     case("P30: lista cresce um pouco, como todo dia", "nenhum aviso", s_grow_little),
