@@ -181,11 +181,15 @@ if [ "$PART" = ui ]; then                            # the panel in a browser of
     fw 1 'grep -h "^dhcp-option=tag:lan,160," -r /etc/argos/rendered; journalctl -u argos -p warning -o cat | tail -20'
     echo "== $FAILS falha(s)"; [ "$FAILS" = 0 ]; exit
 fi
-up() { timeout 15 "${PYTHON:-python3}" "$ROOT/lab/lab.py" up "$L" "$1" >/dev/null 2>&1; }      # the installed firewall closes the port that `up` waits for
+on() { VBoxManage list runningvms | grep "\"argoslab-$L-$1\"" >/dev/null; }
+up() { # the installed firewall closes the port that `up` waits for, and another lab may hold its lock: what counts is that the machine runs
+    local i; for i in $(seq 20); do timeout 15 "${PYTHON:-python3}" "$ROOT/lab/lab.py" up "$L" "$1" >"$T/up.$1" 2>&1; on "$1" && return; sleep 3; done
+    cat "$T/up.$1"; echo "FAIL laboratório: $1 não ligou de novo, a rodada para aqui"; exit 2; }
+off() { on "$1" || { echo "FAIL laboratório: $1 já estava desligado antes do corte"; exit 2; }; lab kill "$L" "$1"; }
 cut() { # what, seconds after the click, firewalls that lose power
     local x; echo "== $1: energia cai $2 s depois do clique ($3)"
     lab ssh "$L" client "systemctl stop cut 2>/dev/null; rm -f /root/antes.json; systemd-run -q --collect --unit=cut python3 /root/all_client.py cut $1; for i in \$(seq 100); do test -s /root/antes.json && exit; sleep 0.1; done"
-    sleep "$2"; for x in $3; do lab kill "$L" "$x" & done; wait; for x in $3; do up "$x"; done; phase sane "$1, corte em $2 s ($3)"
+    sleep "$2"; for x in $3; do on "$x" || { echo "FAIL laboratório: $x já estava desligado antes do corte"; exit 2; }; done; for x in $3; do off "$x" & done; wait; for x in $3; do up "$x"; done; phase sane "$1, corte em $2 s ($3)"
 }
 if [ "$PART" = humano ]; then                        # a person who presses the wrong thing at the worst moment
     phase role 1 master; phase filter; phase wrong_files
@@ -208,7 +212,7 @@ if [ "$PART" = espera ]; then                        # the LAN address changed a
 fi
 if [ "$PART" = energia ]; then                       # the power cut in the middle of an import and of an update
     phase role 1 master; phase filter; phase role 2 backup
-    for d in 0.5 0.3 0.5 0.8 0.5 1.2 0.4 0.6; do cut importar $d "fw1 fw2"; done
+    for d in ${CUTS:-0.5 0.3 0.5 0.8 0.5 1.2 0.4 0.6}; do cut importar $d "fw1 fw2"; done
     current() { fw $1 'basename $(readlink /opt/argos/current)'; }
     quiet() { fw $1 'for i in $(seq 200); do test -e /etc/systemd/system/argos-update.service || exit 0; sleep 2; done; exit 1'; }
     look() { fw $1 'cut -c1-900 /var/lib/argos/update/job.json; echo; find /etc/systemd/system /etc/apparmor.d /opt/argos/current/argos -name "*argos*" -type f -size 0
@@ -229,7 +233,7 @@ if [ "$PART" = energia ]; then                       # the power cut in the midd
         set -- $c; n=$((n + 1)); v=90.0.$n; echo "== pelo painel para a $v: o firewall $1 perde a energia em $2 s ($(date +%T))"
         offer $v; phase update $v
         for i in $(seq 300); do fw $1 'test -e /etc/systemd/system/argos-update.service' 2>/dev/null && break; sleep 1; done
-        sleep $2; lab kill "$L" fw$1; up fw$1; sleep 60; before=$FAILS
+        sleep $2; off fw$1; up fw$1; sleep 60; before=$FAILS
         settled 600; ok $? "pelo painel, corte no $1 em $2 s: os dois ficam na mesma versão ($a e $b)"
         phase role 1 master; phase role 2 backup; phase state
         if [ "$a" != "$v" ]; then     # taken back: the person presses the button again
@@ -241,7 +245,7 @@ if [ "$PART" = energia ]; then                       # the power cut in the midd
     for d in 1 8 14 25; do                           # the helper alone
         n=$((n + 1)); v=90.0.$n; old=$(current 1); before=$FAILS; echo "== atualização para a $v: energia cai em $d s ($(date +%T))"
         offer $v; fw 1 "cp /root/www/v$v/* /var/lib/argos/update/; sync; cd /; PYTHONPATH=/opt/argos/current python3 -P -c 'from argos import updater; updater.launch(\"install\", \"$v\")'"; ok $? "a atualização começa"
-        sleep $d; lab kill "$L" fw1; up fw1; for i in $(seq 60); do fw 1 true 2>/dev/null && break; sleep 2; done
+        sleep $d; off fw1; up fw1; for i in $(seq 60); do fw 1 true 2>/dev/null && break; sleep 2; done
         quiet 1; ok $? "corte em $d s: a atualização termina ou desfaz sozinha"
         now=$(current 1); [ -n "$now" ] && { [ "$now" = "$v" ] || [ "$now" = "$old" ]; }; ok $? "corte em $d s: fica uma versão inteira (era $old, ficou $now)"
         fw 1 "systemctl is-active -q argos argos-firewall argos-keepalived"; ok $? "corte em $d s: serviços no ar"

@@ -701,7 +701,12 @@ def phase_sane(what, exact="1"):
 
 def phase_update(version):
     """The button of the panel, as the person presses it."""
-    a = Api().signed(); a.call("POST", "/api/update/check", {}, timeout=60); r = a.call("POST", "/api/update/install", {}, timeout=60)
+    a = Api().signed(); a.call("POST", "/api/update/check", {}, timeout=60); r = []; t = time.time()
+
+    def press():
+        r[:] = a.call("POST", "/api/update/install", {}, timeout=60)
+        return r[0] != 409                           # refused while the pair has not met again after the power came back
+    until(180, press); print(f"     botão aceito ou recusado em {time.time() - t:.0f} s: {r}")
     check(f"o painel aceita atualizar para a {version}", r[0] in (200, 202, 204), r)
 
 
