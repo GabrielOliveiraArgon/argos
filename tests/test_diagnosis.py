@@ -20,6 +20,7 @@ from argos.contracts import Context
 from argos.model import Config
 from argos.store import Store
 from test_core import Fake, FakeStore, config, rendered
+from test_api import ready, s                       # noqa: F401  (fixtures)
 
 ARGOS = Path(D.__file__).parent
 
@@ -540,3 +541,32 @@ def test_report_over_the_real_interface(me, monkeypatch):
     out = json.dumps(why.support(me), ensure_ascii=False)
     assert "marca" not in out and "um" not in json.loads(out)["configuracao"]["system"]["site_name"] and "scrypt" not in out
     assert json.loads(out)["problemas"]["warn notify.failed"] == 1
+
+
+# ---------- through the API ----------
+def test_who_may_do_what(ready, monkeypatch, tmp_path):
+    looks = []
+    monkeypatch.setattr(type(ready.engine.store), "events", lambda self, **k: [])
+    monkeypatch.setattr(D, "SETTINGS", tmp_path / "x.json")
+    monkeypatch.setattr(D, "CHECKS", [("links", "Links", False, lambda *_: looks.append(1) or time.sleep(.3) or [])])
+    monkeypatch.setattr(metrics, "snapshot", lambda ctx: {})
+    app = api.create_app(ready.engine, ready.ctx, metrics=None, wizard=None, setup_cli=None, routers=[D],
+                         sync=SimpleNamespace(router=lambda *a: __import__("fastapi").APIRouter(), writable=lambda c: (True, ""), peer=None))
+    for c, name in ((ready.admin, "admin"), (ready.viewer, "ver"), (ready.anon, None)):
+        c.app = c._transport.app = app
+        if name:
+            assert c.post("/api/login", json={"username": name, "password": "senha-de-teste-1"}).status_code == 200
+    posts = [("run", {}), ("ignore", {"id": "x"}), ("auto", {"on": False}), ("why", {"device": "10.0.0.9", "target": "a.example"})]
+    for path, body in posts:
+        assert ready.viewer.post("/api/diagnosis/" + path, json=body).status_code == 403
+        assert ready.anon.post("/api/diagnosis/" + path, json=body, headers={"X-Argos": "1"}).status_code == 401
+    assert ready.viewer.get("/api/diagnosis/report").status_code == 403 and ready.viewer.get("/api/diagnosis").status_code == 200
+    assert not looks and not D.SETTINGS.exists()
+    wrong = [("ignore", {}), ("ignore", {"id": "x" * 501}), ("auto", {"on": "talvez"}), ("why", {"device": "10.0.0.9", "target": "a b"}), ("why", {"device": "10.0.0.9", "target": "a.example", "port": 70000}), ("why", {"redirect": "nada"})]
+    for path, body in wrong:
+        assert 400 <= ready.admin.post("/api/diagnosis/" + path, json=body).status_code < 500, (path, body)
+    threads = [threading.Thread(target=lambda: ready.admin.post("/api/diagnosis/run", json={})) for _ in range(12)]
+    [t.start() for t in threads], [t.join() for t in threads]
+    assert 1 <= len(looks) <= 3                      # twelve people pressing at once do not make a queue of twelve rounds
+    ready.admin.post("/api/diagnosis/auto", json={"on": False})
+    assert ready.viewer.get("/api/diagnosis").json()["auto"] is False and ready.admin.get("/api/diagnosis/report").status_code == 200

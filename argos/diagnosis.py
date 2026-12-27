@@ -631,7 +631,7 @@ def router(engine: Any, ctx: Context) -> APIRouter:
     global service
     from . import sync, why
     me = service = Diagnosis(engine, ctx)
-    r = APIRouter()
+    r, one = APIRouter(), threading.Lock()
 
     def writable() -> None:
         ok, reason = sync.writable(ctx)
@@ -644,7 +644,10 @@ def router(engine: Any, ctx: Context) -> APIRouter:
 
     @r.post("/api/diagnosis/run")
     def now():
-        me.look(full=True, probe=True)
+        asked = time.monotonic()
+        with one:                                    # several people pressing at once share the answer
+            if me.full_at < asked:
+                me.look(full=True, probe=True)
         return me.report()
 
     @r.get("/api/diagnosis/history")
