@@ -1,7 +1,7 @@
 // S06
 import { h, mount, head, table, tag, tabs, sheet, empty, panel, form, btn, iconBtn, search, seg, toggle, note, load, busy, toast, ask } from "../ui.js";
 import { api, qs } from "../api.js";
-import { S, edit, canEdit, newId, saveItem } from "../state.js";
+import { S, edit, typed, canEdit, newId, saveItem } from "../state.js";
 import { actions, addBtn, onOff, tryEdit } from "../crud.js";
 import { pauseButton } from "../pause.js";
 import { V, domainOf, isDomain, dateTime, plural, num } from "../format.js";
@@ -50,7 +50,7 @@ function domainPanel(title, key, tone, sub) {
       hit.length > show.length && btn(`Mostrar todos os ${num(hit.length)}`, () => { all = true; draw(); }, { kind: "ghost sm" }));
   };
   mount(box, add, err, filter, list);
-  return { el: panel(title, box, { sub, actions: [btn("Editar como texto", () => bulk(title, key, at), { kind: "ghost sm" })] }), draw };
+  return { el: panel(title, box, { sub, actions: [canEdit() && btn("Editar como texto", () => bulk(title, key, at), { kind: "ghost sm" })] }), draw };
 }
 const bulk = (title, key, at) => canEdit() ? sheet(title, [{ k: "v", label: "Domínios", type: "list", rows: 18, map: toDomain, check: V.domain, help: "Um por linha. Endereços completos são reduzidos ao domínio." }], { v: at(S.draft)[key] }, ({ v }) => edit((c) => { at(c)[key] = v; })) : toast("Seu usuário só pode consultar.", "warn");
 
@@ -151,7 +151,7 @@ function policies(body, ctx) {
 }
 
 // ---------- lists ----------
-const listForm = (x) => sheet(x ? "Editar lista" : "Adicionar lista", [{ k: "name", label: "Nome", req: true, len: 80 }, { k: "url", label: "Endereço da lista", req: true, len: 500, ph: "https://exemplo.org/lista.txt", check: (v) => (/^https?:\/\/[^\s'"\\]+$/.test(v) ? null : "Use um endereço que comece com https://.") },
+const listForm = (x) => sheet(x ? "Editar lista" : "Adicionar lista", [{ k: "name", label: "Nome", req: true, len: 80 }, { k: "url", label: "Endereço da lista", req: true, len: 500, ph: "https://exemplo.org/lista.txt", check: (v) => (/^https?:\/\/[^\s'"\\]+$/.test(v) ? lists(S.draft).filter((l) => l.id !== x?.id && l.url === v).map((l) => `Esta lista já está cadastrada, com o nome ${l.name}.`)[0] : "Use um endereço que comece com https://.") },
   { k: "allows", label: "O que a lista faz", type: "seg", opts: [[false, "Bloqueia sites"], [true, "Libera sites"]], help: "Uma lista que libera vence as listas comuns, mas não o que você bloqueou por nome nem os golpes." },
   { k: "beats_allowed", label: "É uma lista de golpes ou vírus", type: "switch", if: (o) => !o.allows, off: false, help: "Bloqueia mesmo o que uma política liberou." },
   ...(x ? [] : [{ k: "use", label: "Usar em", type: "checks", opts: pols(S.draft).map((p) => [p.id, p.name]) }])], x || { use: ["default"], allows: false }, ({ use, ...v }) => edit((c) => { const id = x?.id || newId("l"); saveItem(lists(c), { enabled: true, description: "", ...x, ...v, id }); for (const p of pols(c)) if (use?.includes(p.id)) p.blocklists.push(id); }));
@@ -189,10 +189,11 @@ function localNames(body, ctx) {
 
 // ---------- server ----------
 export function settings(title, sub, fields, get, put) {
-  const f = form(fields, get());
+  const id = location.hash + title, had = typed.get(id), f = form(fields, had?.v || get()), start = had?.start || JSON.stringify(f.raw());
+  const keep = () => { const v = f.raw(); JSON.stringify(v) === start ? typed.delete(id) : typed.set(id, { v, start }); }; f.el.addEventListener("input", keep); f.el.addEventListener("change", keep);
   const ok = h("button.btn.primary", { type: "submit" }, "Guardar alteração"); f.el.style.display = ""; f.el.classList.add("stack", "settings");
   if (canEdit()) f.el.append(h("div", ok)); else f.el.querySelectorAll("input,select,textarea").forEach((i) => (i.disabled = true));
-  f.el.addEventListener("submit", async (e) => { e.preventDefault(); const v = f.read(); if (!v || ok.disabled) return; ok.disabled = true; try { await edit((c) => put(c, v)); } catch (x) { f.fail(x); } finally { ok.disabled = false; } });
+  f.el.addEventListener("submit", async (e) => { e.preventDefault(); const v = f.read(); if (!v || ok.disabled) return; ok.disabled = true; const was = typed.get(id); typed.delete(id); try { await edit((c) => put(c, v)); } catch (x) { if (was) typed.set(id, was); f.fail(x); } finally { ok.disabled = false; } });
   return panel(title, f.el, { sub });
 }
 function server(body, ctx) {

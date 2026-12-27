@@ -1,6 +1,7 @@
 // The configuration as a draft: every edit is validated by the server, then waits in the change bar.
 import { api, ApiError } from "./api.js";
-import { h, btn, dialog } from "./ui.js";
+import { h, btn, dialog, note } from "./ui.js";
+import { isIp4, setZone } from "./format.js";
 
 export const S = { session: null, base: null, draft: null, revision: 0, pending: null, writable: false, reason: "", status: null, statusError: null, skew: 0, live: false };
 const bus = new EventTarget();
@@ -16,9 +17,19 @@ export const canEdit = () => S.writable && !S.pending && (S.session?.role === "a
 export const seesClients = () => S.session?.role === "admin" || !!S.base?.system.users.find((u) => u.username === S.session?.user)?.site_reports;
 
 export async function loadConfig() {
-  const r = await api("config");
+  const r = await api("config"); setZone(r.config.system.timezone);
   Object.assign(S, { base: r.config, draft: structuredClone(r.config), revision: r.revision, pending: r.pending, writable: r.writable, reason: r.writable_reason });
   emit("draft");
+}
+/** What the screens that replace the whole configuration say while something waits. */
+export const HOLD = "Aplique ou descarte antes as alterações que estão aguardando.";
+export const waiting = () => changes().length > 0 || !!S.pending;
+/** Typed in a settings form and not saved yet, by form: {v: the values, start: what they were}. It outlives a redraw of the screen, and leaving asks first. */
+export const typed = new Map();
+/** The same person signed in again: what was waiting stays. If somebody applied something meanwhile, applying says so. */
+export async function rejoin() {
+  if (!changes().length) return loadConfig();
+  const r = await api("config"); Object.assign(S, { pending: r.pending, writable: r.writable, reason: r.writable_reason }); emit("draft");
 }
 export function setStatus(s) { S.status = s; S.statusError = null; if (s.time) S.skew = s.time - Date.now() / 1000; emit("status", s); }
 
@@ -29,10 +40,12 @@ let queue = Promise.resolve();
 export function edit(change) {
   const run = queue.then(async () => {
     if (!canEdit()) throw new ApiError(S.pending ? "Confirme ou desfaça a alteração em teste antes de editar." : S.reason || "Seu usuário só pode consultar.");
-    const next = structuredClone(S.draft);
+    const next = structuredClone(S.draft), base = S.base;
     change(next); next.firewall.rules.forEach(complete); for (const p of next.dns.policies) for (const k of ["clients", "blocklists", "blocked_domains", "allowed_domains", "blocked_patterns", "blocked_services", "allowed_addresses"]) p[k] ??= [];
     const r = await api("config/validate", { config: next }, { again: true });
     if (!r.ok) throw new ApiError("Esta alteração não é válida.", { errors: r.errors });
+    if (!S.base) return;                             // signed out meanwhile
+    if (S.base !== base) throw new ApiError("A configuração mudou enquanto você editava. Confira e faça de novo.");
     S.draft = next; emit("draft");
   });
   queue = run.catch(() => {});
@@ -40,6 +53,21 @@ export function edit(change) {
 }
 /** Resolves when every edit already started is in the draft (or refused). */
 export const settled = () => queue;
+/** Where this very panel will answer after the draft is applied: null while the address stays, "" when it leaves with no other in its place. */
+export function movesTo(a = S.base, b = S.draft) {
+  const node = S.status?.node, ip = (x) => (x || "").split("/")[0], here = location.hostname.replace(/^\[|\]$/g, "");
+  const all = (c) => [...(c.ha.enabled ? c.ha.virtual_ips : []).map((v) => ({ id: "vip " + v.id, ips: [ip(v.address)] })), ...c.interfaces.filter((i) => i.enabled).map((i) => ({ id: i.id, ips: (i.addresses?.[node] || []).map(ip) }))];
+  const old = all(a).find((x) => x.ips.includes(here)); if (!old || all(b).some((x) => x.ips.includes(here))) return null;
+  return all(b).find((x) => x.id === old.id)?.ips[0] || "";
+}
+/** Virtual IPs of the pair left out of the network of their own port. Computers with an address of the new network would find no way out. */
+export function strayVips(c = S.draft) {
+  const num = (a) => a.split(".").reduce((n, x) => n * 256 + Number(x), 0), v4 = (a) => !a.includes(":");
+  return !c.ha.enabled ? [] : c.ha.virtual_ips.filter((v) => {
+    const i = c.interfaces.find((x) => x.id === v.interface), nets = Object.values(i?.addresses || {}).flat().filter(v4), ip = v.address.split("/")[0];
+    return v.enabled && v4(ip) && ["lan", "opt"].includes(i?.role) && nets.length > 0 && !nets.some((n) => { const [a, bits] = n.split("/"), size = 2 ** (32 - bits); return Math.floor(num(a) / size) === Math.floor(num(ip) / size); });
+  }).map((v) => v.address.split("/")[0]);
+}
 export function discard() { S.draft = structuredClone(S.base); emit("draft"); }
 /** Send a change of the whole configuration. When it would cut off this very computer the person decides; null means they went back. */
 export async function send(path, body, back = "Voltar sem aplicar") {
@@ -116,7 +144,7 @@ const key = (x) => x.id ?? x.username;
 
 /** What differs between two configurations, for people: [{verb, what, name}] */
 export function changes(a = S.base, b = S.draft) {
-  const out = [];
+  const out = []; if (!a || !b) return out;            // signed out meanwhile
   for (const [path, what, name] of LISTS) {
     const A = dig(a, path), B = dig(b, path), old = new Map(A.map((x) => [key(x), x])), cur = new Set(B.map(key));
     for (const x of B) {
@@ -136,4 +164,16 @@ export function changes(a = S.base, b = S.draft) {
     if (!same(strip(a), strip(b))) out.push({ verb: "Alterar", what: label, name: "" });
   }
   return out;
+}
+
+/** The networks whose gateway changes address: every computer there loses the internet until it gets a new one. null: none does. */
+export function gatewayNote(before, after) {
+  const gate = (c, i) => { const v = c.ha.enabled ? c.ha.virtual_ips.filter((x) => x.interface === i.id).map((x) => x.address) : []; return (v.length ? v : i.addresses.a || []).filter((a) => isIp4(a.split("/")[0])); };
+  const range = (a) => { const [ip, bits] = a.split("/"), n = ip.split(".").reduce((x, p) => x * 256 + +p, 0), size = 2 ** (32 - bits), net = n - n % size; return `${[24, 16, 8, 0].map((s) => Math.floor(net / 2 ** s) % 256).join(".")}/${bits} (gateway ${ip})`; };
+  const list = before.interfaces.filter((i) => i.enabled && ["lan", "opt"].includes(i.role)).flatMap((i) => {
+    const j = after.interfaces.find((x) => x.id === i.id) || after.interfaces.find((x) => x.device === i.device), a = gate(before, i), b = j ? gate(after, j) : [];
+    return a.length && b.length && !a.some((x) => b.includes(x)) ? [`${ifName(i.id, before)}: da faixa ${a.map(range).join(", ")} para ${b.map(range).join(", ")}`] : [];
+  });
+  return list.length ? note("warn", h("strong", "Os computadores vão ficar sem internet até pegar um IP novo"), h("ul", list.map((x) => h("li", x))),
+    h("p", "Faça fora do expediente. Depois, desligue e ligue a rede de cada computador. Os que têm IP fixo precisam ser mudados à mão.")) : null;
 }

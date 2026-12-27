@@ -333,6 +333,8 @@ class Network:
         self.cfg = cfg
         want = {Path(f.path).name: f.content for f in self.render(cfg, node) if Path(f.path).parent == OUT}
         old = {p.name: p.read_text() for p in NETWORKD.glob(PREFIX + "*")}
+        # Taking the first address of a range off a card must not take the others with it, the virtual IPs included.
+        Path("/proc/sys/net/ipv4/conf/all/promote_secondaries").write_text("1")
         if want != old:
             self._load(owned(cfg), want, old)
         # Reverse path filter in loose mode: with two links, replies may use another route.
@@ -378,8 +380,12 @@ class Network:
         # KeepConfiguration also keeps our own previous addresses. They go before networkd reloads,
         # because the next owner of the card may put the same address there.
         for name, text in old.items():
-            dev = name[len(PREFIX):-len(".network")]
-            for a in _addresses(text) - _addresses(want.get(name, "")) - (set() if want else self.before.get(dev, set())):
+            dev, new = name[len(PREFIX):-len(".network")], _addresses(want.get(name, ""))
+            gone = _addresses(text) - new - (set() if want else self.before.get(dev, set()))
+            # The new ones first: a card left without an address, for a moment, makes keepalived hand over the command.
+            for a in new - _addresses(text) if gone else ():
+                cmd("ip", "addr", "add", a, "dev", dev, check=False)
+            for a in gone:
                 cmd("ip", "addr", "del", a, "dev", dev, check=False)
         self._change_macs(_macs(old), _macs(want), undo=not want)
         fresh = not DROPIN.exists() or DROPIN.read_text() != DROPIN_TEXT

@@ -501,3 +501,18 @@ def test_a_changed_bond_is_first_forgotten():
     assert network._without(files, ["bond0"]) == {"05-argos-bond0.netdev": None, "05-argos-bond0.network": None,
                                                   "05-argos-eth7.network": "[Network]\nLinkLocalAddressing=no\n"}
     assert network._without(files, ["eth2.7"]) == {"05-argos-eth2.network": "[Network]\nVLAN=eth2.8\nAddress=10.0.0.2/24\n"}
+
+
+def test_a_card_never_stays_without_an_address(monkeypatch, tmp_path):
+    """keepalived hands the command over when the card of the LAN has no address, even for a moment."""
+    ran = []
+    monkeypatch.setattr(network, "cmd", lambda *a, **k: ran.append(a))
+    monkeypatch.setattr(network, "NETWORKD", tmp_path)
+    monkeypatch.setattr(network, "DROPIN", tmp_path / "x.conf.d" / "argos.conf")
+    monkeypatch.setattr(network.subprocess, "run", lambda *a, **k: SimpleNamespace(returncode=0))
+    m = type(network.module)()
+    monkeypatch.setattr(m, "_ifupdown", lambda devices: set())
+    monkeypatch.setattr(m, "_change_macs", lambda *a, **k: None)
+    name = "05-argos-lan0.network"
+    m._load(["lan0"], {name: "Address=10.0.0.12/24\nAddress=10.9.0.1/24\n"}, {name: "Address=10.0.0.2/24\nAddress=10.9.0.1/24\n"})
+    assert [a for a in ran if a[1] == "addr"] == [("ip", "addr", "add", "10.0.0.12/24", "dev", "lan0"), ("ip", "addr", "del", "10.0.0.2/24", "dev", "lan0")]

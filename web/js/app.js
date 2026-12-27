@@ -1,9 +1,9 @@
 import { h, mount, icon, iconBtn, btn, helm, dialog, note, toast, tag, table, skeleton, failed, busy, ask, form } from "./ui.js";
 import { api } from "./api.js";
-import { S, on, emit, now, loadConfig, setStatus, discard, apply, confirm, rollback, changes, settled } from "./state.js";
+import { S, on, emit, now, loadConfig, setStatus, discard, apply, confirm, rollback, changes, settled, typed, rejoin, movesTo, strayVips, gatewayNote } from "./state.js";
 import { plural } from "./format.js";
 import { pauseBand } from "./pause.js";
-import { loginPage } from "./pages/login.js";
+import { loginPage, signIn } from "./pages/login.js";
 
 // One row per screen. A new screen is one row here and one file in pages/.
 const NAV = [
@@ -39,7 +39,7 @@ function sideContent(current, signal) {
     h("div.side-foot", foot, h("div.row", h("span", S.session.user), h("span.row", themeButton(), iconBtn("exit", "Sair", logout))))];
 }
 async function logout() {
-  if (changes().length && !(await ask("Sair do ARGOS", "As alterações que ainda não foram aplicadas serão perdidas.", "Sair mesmo assim"))) return;
+  if ((changes().length || typed.size) && !(await ask("Sair do ARGOS", "As alterações que ainda não foram aplicadas serão perdidas.", "Sair mesmo assim"))) return;
   try { await api("logout", {}); } catch { /* the session may already be gone */ }
   start();
 }
@@ -62,10 +62,16 @@ async function review() {
     try { if (await apply(f.read().comment)) d.close(); }
     catch (e) {
       mount(err, note("bad", h("strong", e.message), e.errors?.length > 0 && h("ul", e.errors.map((x) => h("li", x.message))),
-        e.code === "stale" || e.status === 409 ? h("p", "Carregue a versão atual e refaça a sua alteração. ", btn("Carregar versão atual", async () => { await loadConfig(); d.close(); }, { kind: "sm" })) : null));
+        e.code === "stale" || e.status === 409 ? h("p", "Carregue a versão atual e refaça a sua alteração. ", btn("Carregar versão atual", (ev) => busy(ev.currentTarget, async () => { await loadConfig(); d.close(); }), { kind: "sm" })) : null));
     } finally { ok.disabled = false; ok.removeAttribute("aria-busy"); }
   }, { kind: "primary" });
-  const d = dialog("sheet", "Revisar alterações", [err, table([{ label: "Ação", cell: (c) => tag(c.verb, { Remover: "bad", Criar: "good" }[c.verb] || "info", { Remover: "trash", Criar: "plus", Reordenar: "swap", Ligar: "play", Desligar: "pause" }[c.verb] || "edit") }, { label: "Item", full: true, cell: (c) => [h("strong", c.what), c.name && h("span.sub.break", c.name)] }], list), f.el,
+  const to = movesTo(), port = S.draft.system.web_port, url = to && `${location.protocol}//${to.includes(":") ? `[${to}]` : to}${port === 443 ? "" : ":" + port}/`;
+  const moved = to != null && note("warn", h("strong", to ? "O endereço deste painel vai mudar" : "Este endereço do painel vai deixar de existir"), to
+    ? h("ol", h("li", "Anote o endereço novo: ", h("strong.break", url)), h("li", "Aplique. Esta página vai parar de responder."), h("li", "Tire e ponha o cabo de rede deste computador, ou desligue e ligue o Wi-Fi, para ele receber um IP novo. Se o IP dele for fixo, troque à mão."), h("li", "Abra o endereço novo, entre e confirme em até 5 minutos."))
+    : h("p", "Só aplique se você souber por qual outro endereço vai entrar."), h("p", "Se você não confirmar, tudo volta sozinho ao endereço de hoje."));
+  const stray = strayVips(), old = strayVips(S.base), left = stray.some((x) => !old.includes(x)) && note("warn", h("strong", "O IP virtual ficou fora da rede nova"),
+    h("p", `Os computadores usam o endereço ${stray.join(", ")} para sair para a internet, e ele não é da rede nova. Antes de aplicar, troque também o IP virtual na tela Alta disponibilidade.`));
+  const d = dialog("sheet", "Revisar alterações", [moved, left, gatewayNote(S.base, S.draft), err, table([{ label: "Ação", cell: (c) => tag(c.verb, { Remover: "bad", Criar: "good" }[c.verb] || "info", { Remover: "trash", Criar: "plus", Reordenar: "swap", Ligar: "play", Desligar: "pause" }[c.verb] || "edit") }, { label: "Item", full: true, cell: (c) => [h("strong", c.what), c.name && h("span.sub.break", c.name)] }], list), f.el,
     note("", "Depois de aplicar, você tem 60 segundos para confirmar, ou 5 minutos se o IP do painel mudar. Se a rede parar e você perder o acesso, o ARGOS volta sozinho à configuração anterior.")], [btn("Voltar", () => d.close()), ok]);
   f.el.addEventListener("submit", (e) => { e.preventDefault(); ok.click(); });
 }
@@ -86,13 +92,19 @@ function drawPending() {
 }
 
 // ---------- routing ----------
+async function moved() {
+  if (!typed.size || location.hash === page?.hash) return route();
+  const to = location.hash; history.replaceState(null, "", page.hash);
+  if (await ask("Sair sem guardar", "O que você mudou nesta tela ainda não foi guardado e será perdido.", "Sair sem guardar")) { typed.clear(); location.hash = to; }
+}
 function route() {
-  const [id, ...params] = location.hash.replace(/^#\/?/, "").split("/").map(decodeURIComponent);
+  let id, params;
+  try { [id, ...params] = location.hash.replace(/^#\/?/, "").split("/").map(decodeURIComponent); } catch { /* a cut or mistyped address */ }
   if (!PAGES[id]) return location.replace("#/painel");
   const same = page?.id === id;
   page?.ac.abort();
   const ac = new AbortController(), signal = ac.signal;
-  page = { id, ac };
+  page = { id, ac, hash: location.hash };
   document.title = `${PAGES[id].label} · ARGOS`;
   const side = h("aside.side", sideContent(id, signal));
   root.querySelector(".shell > .side").replaceWith(side);
@@ -119,15 +131,19 @@ function openDrawer() {
 
 // ---------- live data ----------
 function live(signal) {
-  let es, retry, rest;
+  let es, retry, rest, heard;
   const open = () => {
-    es = new EventSource("/api/stream");
+    es = new EventSource("/api/stream"); heard = Date.now();
     es.addEventListener("open", () => { S.live = true; emit("live"); });
-    es.addEventListener("status", (e) => setStatus(JSON.parse(e.data)));
+    es.addEventListener("status", (e) => { heard = Date.now(); setStatus(JSON.parse(e.data)); });
     for (const k of ["event", "dns", "fw"]) es.addEventListener(k, (e) => emit("log:" + k, JSON.parse(e.data)));
     es.addEventListener("error", () => { S.live = false; emit("live"); if (es.readyState === 2) { clearTimeout(retry); retry = setTimeout(open, 5000); } });
   };
-  const poll = async () => { if (S.live || document.hidden) return; try { setStatus(await api("status")); } catch (e) { S.statusError = e; emit("status", null); } };
+  const poll = async () => {
+    // The firewall speaks every 2 s. After a sleep, or its own restart, the old connection can stay open with nobody at the other end.
+    if (S.live && !document.hidden && Date.now() - heard > 15000) { stop(); emit("live"); open(); }
+    if (S.live || document.hidden) return; try { setStatus(await api("status")); } catch (e) { S.statusError = e; emit("status", null); }
+  };
   open(); poll(); const t = setInterval(poll, 5000);
   // The browser allows six connections to one address, and each open tab holds one: a forgotten tab gives its own back.
   const stop = () => { es.close(); clearTimeout(retry); S.live = false; };
@@ -149,17 +165,33 @@ async function openPanel() {
   mount(root, h("a.skip", { href: "#conteudo", onclick: (e) => { e.preventDefault(); main.focus(); } }, "Ir para o conteúdo"),
     h("header.top", brand(), iconBtn("menu", "Abrir menu", openDrawer)), h("div.shell", h("aside.side"), h("div.work", pauseBand(signal), main)), bar);
   on("draft", drawBar, signal); drawBar();
-  addEventListener("hashchange", route, { signal });
-  addEventListener("beforeunload", (e) => { if (!S.pending && changes().length) e.preventDefault(); }, { signal });
+  addEventListener("hashchange", moved, { signal });
+  addEventListener("beforeunload", (e) => { if (typed.size || (!S.pending && changes().length)) e.preventDefault(); }, { signal });
   live(signal); route();
 }
 export async function start() {
-  session?.abort(); page?.ac.abort(); page = null; clearInterval(timer); S.draft = S.base = S.pending = S.status = null;
+  session?.abort(); page?.ac.abort(); page = null; clearInterval(timer); typed.clear(); mount(root, h("p.boot", { role: "status" }, "Abrindo o ARGOS…")); S.draft = S.base = S.pending = S.status = null;
   document.querySelectorAll("dialog").forEach((d) => d.remove());
   try { S.session = await api("session"); } catch (e) { return mount(root, h("main", failed(e, start))); }
   if (S.session.user) return openPanel();
   document.title = "Entrar · ARGOS";
   loginPage(root, start);
 }
-addEventListener("argos:expired", () => { if (S.session?.user) { S.session.user = null; toast("Sua sessão terminou. Entre de novo.", "warn"); start(); } });
+// The second half of a double click may land on a window or bar that only just appeared, or on what was under the one that closed.
+// It would apply without a review, so it does nothing.
+let layer;
+addEventListener("click", (e) => { const now = e.target.closest?.("dialog, .changebar") || root; if (e.detail > 1 && now !== layer) { e.preventDefault(); e.stopImmediatePropagation(); } else layer = now; }, true);
+/** The session ended with the panel open. The person signs in over it, and what was typed or waiting is still there. */
+addEventListener("argos:expired", () => {
+  const user = S.session?.user; if (!user) return;
+  S.session.user = null; if (!S.draft) return start();
+  const f = signIn(async () => {
+    if (S.session.user !== user) return start();
+    try { await rejoin(); } catch (e) { if (S.session.user) toast(e.message, "bad"); }
+    d.close();
+  }, "", "Sua sessão terminou. Entre de novo para continuar de onde parou."); f.el.classList.add("stack");
+  const d = dialog("box", "Entrar no ARGOS", f.el); d.classList.add("again"); d.querySelector("header button").remove();
+  d.addEventListener("cancel", (e) => e.preventDefault()); d.addEventListener("close", () => S.session.user || start());
+  f.ctl.username.input.value = user; f.ctl.password.input.focus();
+});
 start();

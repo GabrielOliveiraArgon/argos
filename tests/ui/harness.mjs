@@ -3,9 +3,10 @@ import { spawn } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { launch, sleep } from "./browser.mjs";
 
-export async function run(name, port, body) {
+/** With `real` ({base, password}) the server is already up: a lab ARGOS, or panel.py. */
+export async function run(name, port, body, at = process.env.REAL && { base: process.env.REAL, password: process.env.PASSWORD }) {
   // REAL=https://... PASSWORD=...: a running ARGOS in the lab instead of the mock. It has a session cookie, so requests leave from the page.
-  const real = process.env.REAL, base = real || `http://127.0.0.1:${port}`, mock = real ? null : spawn(process.env.PYTHON || "python3", [fileURLToPath(new URL("mock.py", import.meta.url)), String(port)], { stdio: ["ignore", "ignore", "inherit"], env: { ...process.env, PYTHONDONTWRITEBYTECODE: "1" } });
+  const real = at?.base, base = real || `http://127.0.0.1:${port}`, mock = real ? null : spawn(process.env.PYTHON || "python3", [fileURLToPath(new URL("mock.py", import.meta.url)), String(port)], { stdio: ["ignore", "ignore", "inherit"], env: { ...process.env, PYTHONDONTWRITEBYTECODE: "1" } });
   // node FILE PORT 1/2 runs every second test. Only for files whose tests do not depend on each other.
   const [part, parts] = (process.argv[3] || "1/1").split("/").map(Number);
   let up = false, bad = 0, total = 0, turn = 0, page;
@@ -17,7 +18,7 @@ export async function run(name, port, body) {
     async login(username = "admin") {
       if (!real) return post("/api/login", { username, password: "argos-demo-1" });
       await page.goto(base);
-      const code = await page.eval(async (body) => (await fetch("/api/login", { method: "POST", headers: { "Content-Type": "application/json", "X-Argos": "1" }, body })).status, JSON.stringify({ username, password: process.env.PASSWORD }));
+      const code = await page.eval(async (body) => (await fetch("/api/login", { method: "POST", headers: { "Content-Type": "application/json", "X-Argos": "1" }, body })).status, JSON.stringify({ username, password: at.password }));
       if (code !== 200) throw new Error("login: " + code);
     },
     config: async () => (real ? await page.eval(async () => (await fetch("/api/config")).json()) : await (await fetch(base + "/api/config")).json()).config,

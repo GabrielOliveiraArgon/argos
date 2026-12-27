@@ -41,6 +41,15 @@ def files(cfg, node="a"):
 
 
 # ---------- renderers ----------
+def test_a_pair_needs_a_local_network_that_is_on():
+    doc = json.loads(config().json())
+    doc["interfaces"][1]["enabled"] = False
+    ha.module.render(Config.parse_obj(doc), "a")     # a virtual IP on another network still lets them hear each other
+    doc["ha"]["virtual_ips"] = doc["ha"]["virtual_ips"][:1]
+    with pytest.raises(ValueError, match="uma rede local precisa ficar ligada"):
+        ha.module.render(Config.parse_obj(doc), "a")
+
+
 def test_keepalived_moves_everything_together():
     a, b = (files(config(), n)["keepalived.conf"].content for n in "ab")
     assert "priority 150" in a and "priority 100" in b

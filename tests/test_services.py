@@ -847,6 +847,10 @@ def test_real_programs_accept_the_files(box, tmp_path):
         pytest.skip("haproxy and chronyd are not installed here")
 
 
+def test_status_before_the_start_has_everything_the_screens_read():
+    assert set(type(sv.module)().status()) == {"units", "clock", "ddns", "balancers", "ups", "warnings"}
+
+
 # ---------- Zabbix and NetFlow ----------
 def test_zabbix_and_netflow_files(box):
     cfg = config(("zabbix", "netflow"), dict(zabbix_clients=["10.9.0.5", "10.9.1.0/24"], netflow_collector="10.9.0.6:2055", netflow_interface="lan"))

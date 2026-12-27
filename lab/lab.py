@@ -12,6 +12,7 @@ LAN or another VM. mgmt0 (VirtualBox NAT) is for SSH only. Needs pycdlib (pip).
   lab.py push NAME fw1 SRC DST     copy a file or directory into the VM
   lab.py kill NAME fw1             power loss (hard power off), for failover tests
   lab.py link NAME fw1 wan0 off|on unplug or plug a virtual cable
+  lab.py cable NAME fw1 lan0 wan0  plug the cable of one card into the switch of another
   lab.py down NAME                 stop this lab's VMs and delete its disks
   lab.py ls
 
@@ -286,6 +287,12 @@ def link(name, vm, seg, state):
     vbox("controlvm", vmname(name, vm), f"setlinkstate{SEGS.index(seg) + 2}", state, stderr=subprocess.DEVNULL)
 
 
+def cable(name, vm, port_, seg):
+    """The cable of card PORT_ goes to the switch of SEG, as when somebody swaps two of them."""
+    vbox("controlvm", vmname(name, vm), f"nic{SEGS.index(port_) + 2}", "intnet", f"argoslab-{name}-{seg}", stderr=subprocess.DEVNULL)
+    vbox("controlvm", vmname(name, vm), f"nicpromisc{SEGS.index(port_) + 2}", "allow-all", stderr=subprocess.DEVNULL)
+
+
 def main(a):
     if not a:
         sys.exit(__doc__)
@@ -305,6 +312,8 @@ def main(a):
         kill(*rest)
     elif c == "link":
         link(*rest)
+    elif c == "cable":
+        cable(*rest)
     elif c == "down":
         down(rest[0])
     elif c == "ls":
