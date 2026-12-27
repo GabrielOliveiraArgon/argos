@@ -8,7 +8,10 @@ const bus = new EventTarget();
 export const emit = (name, detail) => bus.dispatchEvent(new CustomEvent(name, { detail }));
 export const on = (name, fn, signal) => bus.addEventListener(name, (e) => fn(e.detail), { signal });
 export const now = () => Date.now() / 1000 + S.skew;
-export const canEdit = () => S.writable && S.session?.role === "admin" && !S.pending;
+/** What an editor changes on the screen that is open. The server decides; this only hides what it would refuse. */
+const AREA = { regras: "firewall", nat: "firewall", grupos: "firewall", sites: "dns", aparelhos: "devices", "rede/dhcp": "dhcp", "rede/aparelhos": "dhcp", vpn: "vpn", banda: "qos", portal: "portal" };
+const mine = () => { const [a, b] = location.hash.replace(/^#\/?/, "").split("/"), u = S.base?.system.users.find((x) => x.username === S.session.user); return u?.role === "editor" && u.areas.includes(AREA[a] || AREA[`${a}/${b}`]); };
+export const canEdit = () => S.writable && !S.pending && (S.session?.role === "admin" || S.session?.role === "editor" && mine());
 
 /** May this user see which computer asked for each site? The server decides; this only avoids asking in vain. */
 export const seesClients = () => S.session?.role === "admin" || !!S.base?.system.users.find((u) => u.username === S.session?.user)?.site_reports;
@@ -38,7 +41,7 @@ export function edit(change) {
   const run = queue.then(async () => {
     if (!canEdit()) throw new ApiError(S.pending ? "Confirme ou desfaça a alteração em teste antes de editar." : S.reason || "Seu usuário só pode consultar.");
     const next = structuredClone(S.draft), base = S.base;
-    change(next); next.firewall.rules.forEach(complete); for (const p of next.dns.policies) for (const k of ["clients", "blocklists", "blocked_domains", "allowed_domains", "blocked_services", "allowed_addresses"]) p[k] ??= [];
+    change(next); next.firewall.rules.forEach(complete); for (const p of next.dns.policies) for (const k of ["clients", "blocklists", "blocked_domains", "allowed_domains", "blocked_patterns", "blocked_services", "allowed_addresses"]) p[k] ??= [];
     const r = await api("config/validate", { config: next }, { again: true });
     if (!r.ok) throw new ApiError("Esta alteração não é válida.", { errors: r.errors });
     if (!S.base) return;                             // signed out meanwhile
@@ -127,7 +130,7 @@ const LISTS = [
   ["interfaces", "Interface", (x) => x.description || x.id], ["gateways", "Link", (x) => x.description || x.id], ["static_routes", "Rota", (x) => x.network],
   ["firewall.aliases", "Grupo", (x) => x.description || x.id], ["firewall.rules", "Regra", (x) => x.description || x.id], ["firewall.port_forwards", "Redirecionamento", (x) => x.description || (x.external_port ? `porta ${x.external_port}` : x.protocol.toUpperCase())],
   ["firewall.outbound", "NAT de saída", (x) => x.description || x.id], ["dns.blocklists", "Lista de bloqueio", (x) => x.name], ["dns.policies", "Política de sites", (x) => x.name],
-  ["dns.records", "Nome local", (x) => x.name], ["dhcp", "Faixa DHCP", (x) => `${x.range_start} a ${x.range_end}`], ["ha.virtual_ips", "IP virtual", (x) => x.address], ["system.users", "Usuário", (x) => x.username],
+  ["dns.records", "Nome local", (x) => x.name], ["dhcp", "Faixa DHCP", (x) => `${x.range_start} a ${x.range_end}`], ["dhcp_relays", "Repasse de DHCP", (x) => x.servers.join(", ")], ["ha.virtual_ips", "IP virtual", (x) => x.address], ["system.users", "Usuário", (x) => x.username],
   ["firewall.one_to_one", "NAT um para um", (x) => x.description || x.external], ["dns.forward_zones", "Domínio encaminhado", (x) => x.domain],
   ["vpn.wireguard", "VPN WireGuard", (x) => x.description || x.id], ["vpn.openvpn", "VPN OpenVPN", (x) => x.description || x.id], ["vpn.openvpn_links", "Conexão OpenVPN", (x) => x.description || x.id], ["vpn.ipsec", "VPN IPsec", (x) => x.description || x.id],
   ["qos.classes", "Classe de banda", (x) => x.description || x.id], ["qos.limits", "Limite de banda", (x) => x.description || x.clients.join(", ")],

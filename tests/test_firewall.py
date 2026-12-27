@@ -487,7 +487,7 @@ def test_locked_group_reaches_only_what_the_dns_gave_out():
                             "ip saddr 192.168.50.0/25 meta l4proto { tcp, udp } redirect to :5401", "return"]
     # That port is for the group only, whatever the user's rules say.
     assert "ip saddr 192.168.50.0/25 th dport 5401 accept" in c["dns_ports"] and c["dns_ports"][-1] == "return"
-    at = [n for n, x in enumerate(c["input"]) if "5401" in x]
+    at = [n for n, x in enumerate(c["input"]) if "5401" in x and "@asks" not in x]
     assert len(at) == 2 and at[1] == at[0] + 1 and c["input"][at[1]].endswith("drop")
     # The lock comes before the user's allow, only on the way to a WAN, and ends in a refusal.
     [lock] = lines(c["forward"], "jump dns_lock")
@@ -604,3 +604,11 @@ def test_check_and_counters(monkeypatch, tmp_path):
     monkeypatch.setattr(firewall, "_nft", Nft(fail=("-c",)))
     assert "boom" in module.check({PATH: tmp_path / "x"})[0] and module.check({}) == []
     assert module.counters() == {"x": {"packets": 3, "bytes": 9}, "pf_y": {"packets": 1, "bytes": 2}}
+
+
+def test_dns_question_limit():
+    rules = chains(dns=dict(rate_limit=50, rate_limit_exempt=["192.168.50.10", "2001:db8::1"]))["input"]
+    asks = [r for r in rules if "@asks" in r]
+    assert len(asks) == 2 and rules.index(asks[-1]) < next(n for n, r in enumerate(rules) if "established" in r)
+    assert "ip saddr != { 192.168.50.10/32 } add @asks4 { ip saddr limit rate over 50/second burst 250 packets }" in asks[0]
+    assert not lines(chains(dns=dict(rate_limit=0))["input"], "@asks")

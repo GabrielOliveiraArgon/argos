@@ -14,6 +14,7 @@ import unicodedata
 import xml.etree.ElementTree as ET
 from typing import Any, Dict, List, Optional, Tuple
 from urllib.parse import parse_qs, urlsplit
+from zoneinfo import ZoneInfo
 from xml.parsers import expat
 
 from pydantic.v1 import ValidationError
@@ -34,6 +35,9 @@ PROTOCOLS = {"": "any", "tcp/udp": "tcp_udp", "carp": "vrrp", "ipv6": "41", "eth
 BONDS = {"lacp": "802.3ad", "loadbalance": "balance-xor"}
 FAMILIES = {"": "ipv4", "inet": "ipv4", "inet6": "ipv6", "inet46": "any"}
 
+SPARE = {"mtu": "o MTU", "ipv6_subnet": "o número da sub-rede IPv6", "loss_down_pct": "o limite de perda", "latency_down_ms": "o limite de atraso",
+         "weight": "o peso", "lease_minutes": "o tempo de empréstimo"}
+
 # Sections that are only reported, when they have something inside.
 LEFT_OUT = {
     "ipsec": "Túneis IPsec: crie de novo em VPN.", "wireguard": "Túneis WireGuard: crie de novo em VPN.",
@@ -43,16 +47,17 @@ LEFT_OUT = {
     "notifications": "Avisos por e-mail ou Telegram: configure de novo em Serviços.", "wol": "Lista de computadores para ligar pela rede.",
     "bridges": "Bridges: monte de novo em Rede e DHCP.", "qinqs": "VLAN dentro de VLAN (QinQ): não existe no ARGOS.",
     "gifs": "Túneis GIF: não existem no ARGOS.", "gres": "Túneis GRE: não existem no ARGOS.",
-    "dhcrelay": "Repasse de DHCP: não existe no ARGOS.", "igmpproxy": "Proxy IGMP: configure de novo em Serviços.",
+    "igmpproxy": "Proxy IGMP: configure de novo em Serviços.",
 }
-KNOWN = {"version", "lastchange", "revision", "system", "interfaces", "staticroutes", "dhcpd", "dhcpdv6", "snmpd", "diag", "syslog", "nat",
+KNOWN = {"version", "lastchange", "revision", "system", "interfaces", "staticroutes", "dhcpd", "dhcrelay", "dhcpdv6", "snmpd", "diag", "syslog", "nat",
          "filter", "aliases", "proxyarp", "cron", "rrd", "widgets", "openvpn", "unbound", "dnsmasq", "vlans", "laggs", "ppps", "gateways",
          "ntpd", "ca", "cert", "crl", "virtualip", "hasync", "dhcpbackend", "installedpackages", "dyndnses", "sshdata", "schedules",
          "ifgroups", "theme", *LEFT_OUT}
 PACKAGES = {"squid": "", "squidguard": "", "nrpe": "", "openvpn client export utility": "",
             "pfblockerng": "escolha as listas de bloqueio em Sites e DNS e os países em Grupos de IPs e portas",
             "suricata": "configure de novo em Detecção de invasões", "snort": "configure de novo em Detecção de invasões", "haproxy": "configure de novo em Serviços",
-            "wireguard": "crie de novo os túneis em VPN", "acme": "configure de novo em Serviços"}
+            "wireguard": "crie de novo os túneis em VPN", "acme": "configure de novo em Serviços",
+            "softflowd": "instale o pacote NetFlow e informe o coletor em Serviços"}
 BUILT_IN = {"lightsquid": "os acessos por computador já ficam em Registros e Aparelhos", "ntopng": "o tráfego por computador já fica em Métricas e Aparelhos",
             "traffic totals": "o consumo de cada link já fica em Métricas", "backup": "o ARGOS já faz uma cópia por dia, depois que você define a senha dela em Serviços",
             "service watchdog": "o ARGOS já religa sozinho um serviço que parar", "system patches": "eram correções do próprio pfSense",
@@ -189,13 +194,13 @@ class Import:
         self.ports: Dict[str, List[str]] = {}
         self.done: Dict[str, List[str]] = {}         # section -> what came as it was
         self.used: Dict[str, set] = {}
-        self.doc: Dict[str, Any] = {"schema_version": 1, "interfaces": [], "gateways": [], "static_routes": [], "dhcp": [], "packages": [],
+        self.doc: Dict[str, Any] = {"schema_version": 1, "interfaces": [], "gateways": [], "static_routes": [], "dhcp": [], "dhcp_relays": [], "packages": [],
                                     "firewall": {k: [] for k in ("aliases", "rules", "port_forwards", "outbound", "one_to_one")},
                                     "dns": {}, "ha": {}, "vpn": {}, "services": {}, "system": {}}
         self.fw = self.doc["firewall"]
         self.names = {e.tag: clean(text(e, "descr"), 60) or e.tag.upper() for e in self.all("interfaces/*")}
         for step in (self.interfaces, self.virtual_ips, self.gateways, self.vpn, self.routes, self.aliases, self.schedules, self.rules,
-                     self.forwards, self.outbound, self.one_to_one, self.filter, self.dhcp, self.dns, self.ddns, self.nrpe, self.system,
+                     self.forwards, self.outbound, self.one_to_one, self.filter, self.dhcp, self.relay, self.dns, self.ddns, self.nrpe, self.system,
                      self.rest):
             step()
         self.notes[:0] = [{"status": IMPORTED, "section": s, "text": f"{len(x)}: {', '.join(x[:30])}" + (" e outros." if len(x) > 30 else ".")}
@@ -225,6 +230,10 @@ class Import:
         try:
             item = kind(**fields)
         except ValidationError as e:
+            odd = {x["path"] for x in explain(e)}
+            if odd <= set(SPARE):                    # not worth a link, a network or its DHCP: only the value stays out
+                self.note(ADAPTED, section, f"{label}: valor fora do que o ARGOS aceita ({', '.join(SPARE[k] for k in sorted(odd))}). Ficou o padrão.")
+                return self.add(into, section, label, kind, **{k: v for k, v in fields.items() if k not in odd})
             why = "; ".join(f"{x['path']}: {x['message']}" if x["path"] else x["message"] for x in explain(e))
             self.note(SKIPPED, section, f"{label}: {clean(why, 300)}.")
             return None
@@ -695,7 +704,7 @@ class Import:
                     spans = []
                     break
                 a, b, c, d = map(int, hours.groups())
-                spans.append({"days": [int(x) - 1 for x in days.split(",")], "start": f"{a:02}:{b:02}", "end": "23:59" if c == 24 else f"{c:02}:{d:02}"})
+                spans.append({"days": [int(x) - 1 for x in days.split(",")], "start": f"{a % 24:02}:{b:02}", "end": "23:59" if c == 24 else f"{c:02}:{d:02}"})
             if spans:
                 self.when[name] = spans
             else:
@@ -1015,21 +1024,29 @@ class Import:
             self.note(SKIPPED, "Sites e DNS", f"{label}: não está no arquivo. Se era de uma lista pronta, escolha uma lista do ARGOS.")
             return self.categories.setdefault(name, ([], []))
         self.categories[name] = domains, ips = self.sites(text(c, "domains").split(), label)
-        urls, expression = len(text(c, "urls").split()), clean(text(c, "expressions"), 100)
-        if urls or expression:
-            what = [f"{urls} endereço(s) com caminho"] * bool(urls) + [f"a expressão {expression}"] * bool(expression)
-            self.note(SKIPPED, "Sites e DNS", f"{label}: {' e '.join(what)}. O filtro por DNS vê só o nome do site: libere ou bloqueie o domínio inteiro.")
+        urls = len(text(c, "urls").split())
+        self.expressions[name] = text(c, "expressions")
+        if urls:
+            self.note(SKIPPED, "Sites e DNS", f"{label}: {urls} endereço(s) com caminho. O filtro por DNS vê só o nome do site: libere ou bloqueie o domínio inteiro.")
         self.done.setdefault("Sites e DNS", []).append(f"categoria {clean(name, 60)} ({len(domains) + len(ips)})")
         return domains, ips
 
-    def access(self, dest: str) -> Tuple[List[str], List[str], List[str], bool]:
-        """(allowed domains, allowed addresses, blocked domains, is everything else open) of an access list."""
-        allowed, ips, blocked = [], [], []
+    def access(self, dest: str) -> Tuple[List[str], List[str], List[str], List[str], bool]:
+        """(allowed domains, allowed addresses, blocked domains, blocked expressions, is everything else open) of an access list."""
+        allowed, ips, blocked, patterns = [], [], [], []
         for w in dest.split():
             name = w.lstrip("!^")
             if name in ("all", "none", "in-addr"):
                 continue
             domains, addresses = self.category(name)
+            if said := self.expressions.get(name):
+                try:
+                    if not w.startswith("!") or "/" in said:       # squidGuard looks at the whole address, the DNS only at the name
+                        raise ValueError
+                    patterns.append(m.name_pattern(said))
+                except ValueError:
+                    self.note(SKIPPED, "Sites e DNS", f"Categoria {clean(name, 60)}: a expressão {clean(said, 100)}. O filtro por DNS vê só o nome "
+                                                      "do site, e uma expressão só bloqueia: libere ou bloqueie o domínio inteiro.")
             if not w.startswith("!"):
                 allowed += domains
                 ips += addresses
@@ -1038,10 +1055,11 @@ class Import:
             if addresses:
                 self.note(SKIPPED, "Sites e DNS", f"Categoria {clean(name, 60)}: {len(addresses)} endereço(s) IP bloqueado(s). "
                                                   "Bloqueie em Regras, se ainda precisar.")
-        return unique(allowed), unique(ips), unique(blocked), "all" in dest.split()
+        return unique(allowed), unique(ips), unique(blocked), unique(patterns), "all" in dest.split()
 
     def filter(self) -> None:
         self.categories: Dict[str, Tuple[List[str], List[str]]] = {}
+        self.expressions: Dict[str, str] = {}
         self.strict = False
         squid, extra, guard, default = (self.root.find(f"installedpackages/{x}/config")
                                         for x in ("squid", "squidnac", "squidguardgeneral", "squidguarddefault"))
@@ -1049,14 +1067,14 @@ class Import:
             return
         if text(squid, "enable_squid") != "on" or text(guard, "squidguard_enable") != "on":
             return self.note(SKIPPED, "Sites e DNS", "O filtro do Squid estava desligado.")
-        allowed, ips, danger, open_ = self.access(text(default, "dest"))
+        allowed, ips, danger, patterns, open_ = self.access(text(default, "dest"))
         self.strict = not open_
         white, white_ips = self.sites(decoded(text(extra, "whitelist")).split(), "Lista branca do Squid")
         black, _ = self.sites(decoded(text(extra, "blacklist")).split(), "Lista negra do Squid")
         passed, unread = self.addresses(words(text(squid, "defined_ip_proxy_off_dest")))
         named, _ = self.sites(unread, "Destinos fora do proxy")
         policies: List[dict] = []
-        if not self.add(policies, "Sites e DNS", "grupo Todos", m.DnsPolicy, id="default", name="Todos", default_action="allow" if open_ else "deny",
+        if not self.add(policies, "Sites e DNS", "grupo Todos", m.DnsPolicy, id="default", name="Todos", default_action="allow" if open_ else "deny", blocked_patterns=patterns,
                         allowed_domains=unique(allowed + white + named), allowed_addresses=unique(ips + white_ips + passed)):
             policies.append({"id": "default", "name": "Todos", "default_action": "deny"})      # refused by the model: closed, never open
         free, lost = self.addresses(words(text(squid, "defined_ip_proxy_off") + " " + decoded(text(extra, "unrestricted_hosts"))))
@@ -1071,9 +1089,15 @@ class Import:
             if lost or not clients:
                 self.note(SKIPPED, "Sites e DNS", f"{label}: a origem tem usuários, nomes ou nada. Só endereços são convertidos.")
                 continue
-            ok, addresses, no, all_ = self.access(text(a, "dest"))
+            before = {c for p in policies if p.get("enabled", True) for c in p.get("clients", [])}
+            if text(a, "disabled") != "on" and before & set(clients):      # squidGuard stops at the first group that matches
+                self.note(ADAPTED, "Sites e DNS", f"{label}: {clean(', '.join(sorted(before & set(clients))), 200)} já está em um grupo anterior, que é o que valia.")
+                clients = [c for c in clients if c not in before]
+                if not clients:
+                    continue
+            ok, addresses, no, patterns, all_ = self.access(text(a, "dest"))
             self.add(policies, "Sites e DNS", label, m.DnsPolicy, id=self.ident("policy", text(a, "name")), name=clean(text(a, "name"), 60) or "Grupo",
-                     clients=clients, default_action="allow" if all_ else "deny", allowed_domains=ok, allowed_addresses=addresses, blocked_domains=no,
+                     clients=clients, default_action="allow" if all_ else "deny", allowed_domains=ok, allowed_addresses=addresses, blocked_domains=no, blocked_patterns=patterns,
                      enabled=text(a, "disabled") != "on")
             if text(a, "time") not in ("", "none"):
                 self.note(ADAPTED, "Sites e DNS", f"{label}: vale o tempo todo, sem o horário do pfSense.")
@@ -1108,7 +1132,7 @@ class Import:
             seconds = text(e, "defaultleasetime")
             if seconds.isdigit() and int(seconds[:9]) >= 120:
                 f["lease_minutes"] = int(seconds[:9]) // 60
-            f.update(options=self.dhcp_options(e, name), **self.boot(e, name))
+            f.update(options=self.dhcp_options(e, name), known_only=has(e, "denyunknown") and text(e, "denyunknown") != "disabled", **self.boot(e, name))
             reservations: List[dict] = []
             for s in e.findall("staticmap"):
                 label = f"reserva {clean(text(s, 'hostname') or text(s, 'mac'), 60)}"
@@ -1119,6 +1143,11 @@ class Import:
                 if not inside:
                     self.note(SKIPPED, "DHCP", f"{name}, {label}: sem um endereço desta rede.")
                     continue
+                twice = next((x for x in reservations if x["address"] == text(s, "ipaddr") or x["mac"].lower() == text(s, "mac").lower()), None)
+                if twice or text(s, "ipaddr") in self.own:
+                    self.note(SKIPPED, "DHCP", f"{name}, {label}: " + (f"o MAC ou o IP já está na reserva de {twice['address']}." if twice
+                                                                         else f"{text(s, 'ipaddr')} é do próprio firewall."))
+                    continue
                 host = re.sub(r"[^a-z0-9-]+", "-", text(s, "hostname").lower())[:63].strip("-")
                 self.add(reservations, "DHCP", label, m.DhcpReservation, id=self.ident(f"dhcp_{e.tag}", text(s, "hostname") or f"r_{text(s, 'ipaddr')}"),
                          mac=text(s, "mac"), address=text(s, "ipaddr"), hostname=host, description=clean(text(s, "descr")))
@@ -1126,11 +1155,19 @@ class Import:
                      range_end=text(e, "range/to"), netmask=str(net.netmask), reservations=reservations, **f)
             if router:
                 self.done.setdefault("DHCP", []).append(f"gateway dos computadores de {name} ({clean(router, 45)})")
-            odd = ["faixas adicionais"] * has(e, "pool") + ["denyunknown"] * has(e, "denyunknown")
+            odd = ["faixas adicionais"] * has(e, "pool")
             odd += [k for k in ("mac_allow", "mac_deny", "tftp", "ldap", "winsserver", "ntpserver", "ddnsdomain")
                     if filled(e.find(k))]
             if odd:
                 self.note(SKIPPED, "DHCP", f"{name}: opções sem equivalente ({', '.join(odd)}).")
+
+    def relay(self) -> None:
+        e = self.root.find("dhcrelay")
+        if e is None or not has(e, "enable"):
+            return
+        for tag in words(text(e, "interface")):
+            if tag in self.names:
+                self.add(self.doc["dhcp_relays"], "DHCP", f"repasse de {self.names[tag]}", m.DhcpRelay, id=tag, interface=tag, servers=words(text(e, "server")))
 
     def dhcp_options(self, e: ET.Element, name: str) -> List[dict]:
         made: List[dict] = []
@@ -1306,8 +1343,13 @@ class Import:
     def system(self) -> None:
         out, services = self.doc["system"], self.doc["services"]
         remote = text(self.root, "syslog/remoteserver") if has(self.root, "syslog/enable") else ""
+        zone = text(self.root, "system/timezone")
+        try:
+            ZoneInfo(zone or "UTC")
+        except (ValueError, OSError, KeyError):
+            zone = " "                               # refused below, with its note
         for into, kind, field, value, label in (
-                (out, m.System, "timezone", text(self.root, "system/timezone"), "fuso horário"),
+                (out, m.System, "timezone", zone, "fuso horário"),
                 (out, m.System, "syslog_remote", remote if ":" in remote or not remote else f"{remote}:514", "servidor de registros"),
                 (services, m.Services, "ntp_upstreams", text(self.root, "system/timeservers").split(), "servidores de hora")):
             if value:
@@ -1354,9 +1396,11 @@ class Import:
             name = clean(text(e, "name"), 60)
             key = re.sub(r"(-devel|\d)$", "", name.lower())
             hint = PACKAGES.get(key, "sem equivalente importado")
-            if key == "node_exporter":
-                self.doc["packages"].append(key)
-                self.note(ADAPTED, "Pacotes", f"{name}: o pacote é instalado sozinho depois de aplicar. O pfSense não guarda quem consulta: informe os servidores Prometheus em Serviços.")
+            if key == "node_exporter" or key.startswith("zabbix-agent"):
+                ours, server = ("zabbix", "o servidor Zabbix") if key.startswith("zabbix") else (key, "os servidores Prometheus")
+                if ours not in self.doc["packages"]:
+                    self.doc["packages"].append(ours)
+                self.note(ADAPTED, "Pacotes", f"{name}: o pacote é instalado sozinho depois de aplicar. Informe {server} em Serviços: só ele poderá consultar.")
             elif key == "pfblockerng" and not any(filled(e) for e in self.root.find("installedpackages") if e.tag.startswith("pfblockerng")):
                 self.note(COVERED, "Pacotes", f"{name}: estava instalado sem nenhuma lista. As do ARGOS ficam em Sites e DNS.")
             elif key in BUILT_IN:

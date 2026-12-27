@@ -1,5 +1,7 @@
 """The compiled filters are checked against View.verdict through a small model of unbound's tag matching.
 lab/test_dns.sh proves the same against the real unbound."""
+import base64
+import tomllib
 import asyncio
 import re
 import time
@@ -53,7 +55,7 @@ def build(cfg, now=datetime(2026, 12, 23, 10, 0)):
 
 def unbound(conf, records):
     """What unbound does with the file: the closest zone sharing a tag, first tag in definition order."""
-    order = re.search(r'define-tag: "(.*)"', conf).group(1).split()
+    order = " ".join(re.findall(r'define-tag: "(.*)"', conf)).split()
     zones = {n: t.split() for n, t in re.findall(r'local-zone-tag: "(.*)\." "(.*)"', conf)}
     tags = {n: t.split() for n, t in re.findall(r'access-control-tag: (\S+) "(.*)"', conf)}
     acts = {(n, t): a for n, t, a in re.findall(r"access-control-tag-action: (\S+) (\S+) (\S+)", conf)}
@@ -199,6 +201,19 @@ def test_render_upstreams_and_records():
     assert "trust-anchor" not in text(dnssec=False)
 
 
+def test_upstream_over_https():
+    """The stamp follows dnscrypt.info/stamps-specifications; the lab asks real servers with it."""
+    assert D.doh_stamp("1.1.1.1@853#cloudflare-dns.com") == "sdns://AgAAAAAAAAAABzEuMS4xLjEAEmNsb3VkZmxhcmUtZG5zLmNvbQovZG5zLXF1ZXJ5"
+    assert base64.urlsafe_b64decode(D.doh_stamp("fd00::5@8443#dns.lan/outro")[7:] + "==").endswith(b"\x0e[fd00::5]:8443\0\x07dns.lan\x06/outro")
+    files = {f.path: f.content for f in D.module.render(Config.parse_obj({"packages": ["doh"], "dns": {"upstream_mode": "forward_https"}}), "a")}
+    assert "forward-addr: 127.0.0.1@5053\n" in files[D.CONF] and "do-not-query-localhost: no" in files[D.CONF] and "forward-tls" not in files[D.CONF]
+    assert tomllib.loads(files[D.DOH])["static"]["s1"]["stamp"] == D.doh_stamp("9.9.9.9#dns.quad9.net")
+    with pytest.raises(ValueError, match="needs the package"):
+        Config.parse_obj({"dns": {"upstream_mode": "forward_https"}})
+    with pytest.raises(ValueError, match="precisa do nome"):
+        D.doh_stamp("1.1.1.1")
+
+
 def test_check_needs_tls_name(tmp_path, monkeypatch):
     f = tmp_path / "u"
     f.write_text(D.module.render(config(upstreams=["1.1.1.1"]), "a")[0].content)
@@ -230,7 +245,7 @@ def test_update_keeps_the_old_copy_on_failure(monkeypatch):
     cfg = config(blocklists=BL[:1])
     answers = [(["a.com"], "e1"), httpx.ConnectError("x"), (None, "e1")]
 
-    def fake(url, etag):
+    def fake(url, etag, allows=False):
         a = answers.pop(0)
         if isinstance(a, Exception):
             raise a
@@ -424,3 +439,87 @@ def test_a_pause_of_the_other_node_starts_and_ends(monkeypatch, tmp_path):
         t.cancel()
     asyncio.run(go())
     assert seen == [False, True, False]              # start of the daemon, pause, end by itself; nothing in between
+
+
+# ---------- expressions and lists that let through ----------
+def test_block_by_expression_in_one_group():
+    cfg = config(records=[{"id": "r", "name": "cassino.lan", "value": "192.168.50.7"}], policies=[
+        {"id": "default", "name": "Todos", "blocked_patterns": ["cassino", r"(^|[.-])bets?\d*[.-]"], "allowed_domains": ["cassino.gov.br"]},
+        {"id": "balcao", "name": "B", "clients": ["192.168.50.0/28"], "blocked_patterns": ["^www\\.google\\."], "safe_search": True},
+        {"id": "ti", "name": "TI", "clients": ["192.168.50.9"], "filtering": False, "blocked_patterns": ["cassino"]}])
+    view, _ = build(cfg)
+    c = "192.168.50.200"
+    for name, why in {"www.cassino-legal.com": "pattern", "CASSINO.com.": "pattern", "bet365.com": "pattern", "bet.br": "pattern", "alphabet.com": "",
+                      "x.cassino.gov.br": "allowed", "cassino.lan": "record", "example.org": ""}.items():
+        assert view.verdict(name, c)[1] == why, name
+    assert view.verdict("cassino.com", "192.168.50.9") == ("allowed", "", "ti")          # exempt
+    assert view.verdict("cassino.com", "192.168.50.5") == ("allowed", "", "balcao")      # another group
+    assert view.verdict("www.google.com", "192.168.50.5")[1] == "safe_search"
+    text = D.module.render(cfg, "a")[0].content
+    assert 'module-config: "python validator iterator"' in text and "python-script: " in text
+    assert "python" not in D.module.render(config(), "a")[0].content
+    paused = D.View(cfg, datetime(2026, 12, 23, 10, 0), paused=True)
+    assert D.compile_patterns(cfg, paused) == "" and paused.verdict("cassino.com", c)[0] == "allowed"
+
+
+def test_unbound_answers_like_the_verdict(tmp_path, monkeypatch):
+    """unbound_filter with stand-ins for what unbound gives it."""
+    from argos import unbound_filter as F
+    cfg = config(block_mode="zero", policies=[
+        {"id": "default", "name": "Todos", "blocked_patterns": ["cassino"], "allowed_domains": ["ok.cassino.com"]},
+        {"id": "ti", "name": "TI", "clients": ["192.168.50.9"]}])
+    (tmp_path / "patterns.json").write_text(D.compile_patterns(cfg, build(cfg)[0]))
+    for n, v in dict(MODULE_EVENT_NEW=0, MODULE_EVENT_PASS=1, MODULE_EVENT_MODDONE=2, MODULE_WAIT_MODULE="wait", MODULE_FINISHED="done", MODULE_ERROR="error",
+                     RCODE_NOERROR=0, RCODE_NXDOMAIN=3, RR_TYPE_A=1, RR_TYPE_AAAA=28, RR_CLASS_IN=1, PKT_QR=1, PKT_RA=2).items():
+        setattr(F, n, v)
+    F.DNSMessage = lambda *a: SimpleNamespace(answer=[], set_return_msg=lambda q: setattr(q, "sent", a))
+    F.group.cache_clear(), F.blockers.cache_clear()
+    assert F.FILE == str(D.PATTERNS)
+    monkeypatch.setattr(F, "FILE", str(tmp_path / "patterns.json"))
+    F.init_standard(0, None)
+
+    def ask(name, client, kind=1):
+        reply = SimpleNamespace(query_reply=SimpleNamespace(addr=client)) if client else None
+        q = SimpleNamespace(qinfo=SimpleNamespace(qname_str=name + ".", qtype=kind), mesh_info=SimpleNamespace(reply_list=reply), ext_state={}, no_cache_store=0,
+                            return_rcode=None, sent=None)
+        F.operate(0, 0, q, None)
+        return q.ext_state[0], q.no_cache_store, bool(q.sent)
+    assert ask(F.PROBE, None) == ("done", 1, True)
+    assert ask("www.Cassino.com", "192.168.50.200") == ("done", 1, True)
+    assert ask("www.cassino.com", "192.168.50.200", 15) == ("done", 1, True)             # a message even without an address, or it is SERVFAIL
+    assert ask("www.cassino.com", "192.168.50.9") == ("wait", 1, False)                  # let through, and never cached for the others
+    assert ask("www.cassino.com", None) == ("wait", 1, False)                            # unbound's own question
+    assert ask("a.ok.cassino.com", "192.168.50.200") == ("wait", 0, False)
+    assert ask("example.org", "192.168.50.200") == ("wait", 0, False)
+    (tmp_path / "patterns.json").write_text("{")
+    F.log_err = lambda *a: None
+    F.blockers.cache_clear()
+    F.init_standard(0, None)
+    assert ask(F.PROBE, None) == ("wait", 0, False)                                      # and the panel hears of it
+    assert ask("cassino.com", "192.168.50.200") == ("wait", 0, False)                    # damaged file: DNS goes on
+
+
+@pytest.mark.parametrize("bad", ["", "(", "a b", ".*", "a*", "gov", "(?=x)y", "x" * 201, "ação"])
+def test_expressions_that_are_refused(bad):
+    with pytest.raises(ValueError):
+        config(policies=[{"id": "default", "name": "T", "blocked_patterns": [bad]}])
+
+
+def test_list_that_lets_through():
+    allow = {"id": "ok", "name": "Ok", "url": "https://x.example/ok", "allows": True}
+    put("ads", "banco.com", "ads.com", "loja.com")
+    put("ok", "banco.com", "cdn.ads.com", "jogo.com", "loja.com", "site.com")
+    cfg = config(blocklists=[BL[0], allow], danger_domains=["loja.com"], policies=[
+        {"id": "default", "name": "Todos", "blocklists": ["ads", "ok"], "blocked_domains": ["jogo.com", "ads.site.com"], "blocked_patterns": ["banco"]},
+        {"id": "x", "name": "X", "clients": ["192.168.50.9"], "blocklists": ["ads"]}])
+    view, conf = build(cfg)
+    ask, c = unbound(conf, view.records), "192.168.50.200"
+    for name, status in {"www.banco.com": "allowed", "cdn.ads.com": "allowed", "ads.com": "blocked", "jogo.com": "blocked", "ads.site.com": "blocked",
+                         "loja.com": "blocked"}.items():
+        assert view.verdict(name, c)[0] == status, name
+        assert (ask(name, c) == "always_nxdomain") == (status == "blocked"), name
+    assert view.verdict("banco.com", "192.168.50.9")[0] == "blocked"
+    with pytest.raises(ValueError):
+        config(blocklists=[{**allow, "beats_allowed": True}])
+    text = ["@@||a.com^", "||b.com^", "c.com", "0.0.0.0 d.com", "# x", "com.br"]
+    assert lists.parse(text, allows=True) == ["a.com", "b.com", "c.com", "d.com"]

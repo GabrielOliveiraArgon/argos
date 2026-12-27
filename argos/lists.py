@@ -17,9 +17,18 @@ from .model import Dns, norm_domain
 DIR = VAR / "lists"
 MAX_BYTES = 64 * 1024 * 1024
 MAX_ENTRIES = 1_000_000
+MAX_ALLOWED = 50_000                                 # held in memory by the daemon
 RETRY_S = 900
-SINKHOLES = {"0.0.0.0", "127.0.0.1", "::", "::1"}
-ADBLOCK = re.compile(r"(?:\|\|)([^\^/$*|]+)\^?(?:\$important)?\Z")
+JUMP = 1000                                          # smaller changes of a list are not worth a notice
+SINKHOLE = re.compile(r"(0|0\.0\.0\.0|127\.\d+\.\d+\.\d+|::1?)\Z")
+WHOLE = r"(?:important|all|doc|document)"            # options that still mean the whole site
+ADBLOCK = re.compile(rf"\|\|((?:\*\.)?[^\^/$*|]+)\^?(?:\${WHOLE}(?:,{WHOLE})*)?\Z")
+COSMETIC = re.compile(r"\S#[@?$%]*#")                # a rule about the inside of a page: site.com##.banner
+DNSMASQ = re.compile(r"(?:address|local|server)=/(.+)/([^/]*)\Z")
+UNBOUND = re.compile(r'local-zone:\s*"([^"]+)"\s+(?:always_nxdomain|always_null|always_refuse|refuse|static|deny|redirect)\s*(?:#.*)?\Z')
+RPZ = re.compile(r"(\S+)\s+(?:\d+\s+)?(?:IN\s+)?CNAME\s+(\S+)\Z", re.I)
+# com.br, gov.br, co.uk: a broken list must not close a whole country.
+PUBLIC = re.compile(r"(?:com|gov|org|net|edu|mil|co|ac|jus|leg|mp|not)\.[a-z]{2}\Z")
 
 
 @lru_cache(maxsize=None)
@@ -44,25 +53,32 @@ def write(path: Path, chunks: Iterable[str], mode: int = 0o644) -> None:
         raise
 
 
-def parse(lines: Iterable[str]) -> List[str]:
-    """Hosts files, plain or wildcard domains, and the ||domain^ form. Anything else is skipped."""
+def _names(line: str) -> Tuple[bool, List[str]]:
+    """(is it an exception, names) of one line, in any of the formats lists are published in."""
+    allow = line.startswith("@@")
+    if allow or line.startswith("||"):
+        m = ADBLOCK.match(line[2:] if allow else line)
+        return allow, [m.group(1)] if m else []
+    if m := DNSMASQ.match(line):
+        return False, m.group(1).split("/") if m.group(2) in ("", "#") or SINKHOLE.match(m.group(2)) else []
+    if m := UNBOUND.match(line):
+        return False, [m.group(1)]
+    if m := RPZ.match(line):
+        return m.group(2) == "rpz-passthru.", [m.group(1)] if m.group(2) in (".", "*.", "rpz-drop.", "rpz-passthru.") else []
+    names = line.split("#", 1)[0].split()
+    if len(names) > 1:
+        names = names[1:] if SINKHOLE.match(names[0]) else []
+    return False, names
+
+
+def parse(lines: Iterable[str], allows: bool = False) -> List[str]:
+    """allows: a list of sites to let through, where a plain name and an exception mean the same. Hosts files, plain or wildcard domains, the ||domain^ form, and dnsmasq, unbound and RPZ files. Anything else is skipped."""
     block, allow = set(), set()
     for line in lines:
-        line = line.strip()
-        if not line or line[0] in "#![" or "##" in line:
+        line = line.strip().lstrip("\ufeff")
+        if not line or line[0] in "#![;" or COSMETIC.search(line):
             continue
-        target = block
-        if line.startswith("@@"):
-            target, line = allow, line[2:]
-        if line.startswith("||"):
-            m = ADBLOCK.match(line)
-            names = [m.group(1)] if m else []
-        elif target is allow:
-            names = []
-        else:
-            names = line.split("#", 1)[0].split()
-            if len(names) > 1:
-                names = names[1:] if names[0] in SINKHOLES else []
+        exception, names = _names(line)
         for n in names:
             n = n[2:] if n.startswith("*.") else n.lstrip(".")
             try:
@@ -70,15 +86,19 @@ def parse(lines: Iterable[str]) -> List[str]:
             except ValueError:
                 continue
             # A bare "com" or an address is never a legitimate entry.
-            if "." in n and not n.rsplit(".", 1)[1].isdigit() and "*" not in n:
-                target.add(n)
+            if "." in n and not n.rsplit(".", 1)[1].isdigit() and "*" not in n and not PUBLIC.match(n):
+                (allow if exception else block).add(n)
                 if len(block) > MAX_ENTRIES:
                     raise ValueError(f"a lista passa do limite de {MAX_ENTRIES} domínios")
+    if allows:
+        if len(block | allow) > MAX_ALLOWED:
+            raise ValueError(f"uma lista de liberados pode ter até {MAX_ALLOWED} domínios")
+        return sorted(block | allow)
     # shortcut: a list's own exception removes the exact name only, not a name under a blocked parent.
     return sorted(block - allow)
 
 
-def _download(url: str, etag: str) -> Tuple[Optional[List[str]], str]:
+def _download(url: str, etag: str, allows: bool = False) -> Tuple[Optional[List[str]], str]:
     """(domains, etag), or (None, etag) when the server says nothing changed."""
     end = time.monotonic() + 180
     headers = {"User-Agent": "argos", **({"If-None-Match": etag} if etag else {})}
@@ -97,38 +117,46 @@ def _download(url: str, etag: str) -> Tuple[Optional[List[str]], str]:
                     raise ValueError("a lista demorou demais para baixar")
                 tmp.write(chunk)
             tmp.seek(0)
-            domains = parse(b.decode("utf-8", "replace") for b in tmp)
+            domains = parse((b.decode("utf-8", "replace") for b in tmp), allows)
     if not domains:
         raise ValueError("nenhum domínio válido encontrado neste endereço")
     return domains, r.headers.get("etag", "")
 
 
+BLANK = {"url": "", "entries": 0, "updated": None, "error": None, "etag": "", "tried": 0}
+
+
 def state() -> Dict[str, dict]:
+    """{list id: what the last download gave}. A damaged entry is left out."""
     try:
-        return json.loads((DIR / "state.json").read_text())
-    except (OSError, ValueError):
+        found = json.loads((DIR / "state.json").read_text())
+        return {k: {**BLANK, **v} for k, v in found.items() if isinstance(v, dict)}
+    except (OSError, ValueError, AttributeError):
         return {}
 
 
 def update(dns: Dns, force: bool = False) -> Tuple[bool, List[Tuple[str, str]]]:
     """Refresh the lists that are due. A failed download keeps the previous copy.
-    Returns (content changed, [(list name, new error)])."""
+    Returns (content changed, [(list name, new error or odd change)])."""
     old, new, now, changed, errors = state(), {}, time.time(), False, []
     for bl in (b for b in dns.blocklists if b.enabled):
         s = dict(old.get(bl.id, {}))
-        if s.get("url") != bl.url:
-            s = {"url": bl.url, "entries": 0, "updated": None, "error": None, "etag": "", "tried": 0}
+        if (s.get("url"), s.get("allows", False)) != (bl.url, bl.allows):
+            s = {**BLANK, "url": bl.url, "allows": bl.allows}
             (DIR / f"{bl.id}.txt").unlink(missing_ok=True)
         new[bl.id] = s
-        age = now - (s["updated"] or 0)
-        if not force and (age < dns.list_update_hours * 3600 or now - s["tried"] < RETRY_S):
+        have = (DIR / f"{bl.id}.txt").exists()
+        fresh = have and 0 <= now - (s["updated"] or 0) < dns.list_update_hours * 3600
+        if not force and (fresh or 0 <= now - s["tried"] < RETRY_S):     # 0 <=: the clock was ahead when it was written
             continue
         s["tried"] = now
         try:
-            have = (DIR / f"{bl.id}.txt").exists()
-            domains, s["etag"] = _download(bl.url, s["etag"] if have else "")
+            domains, s["etag"] = _download(bl.url, s["etag"] if have else "", bl.allows)
             if domains is not None:
                 write(DIR / f"{bl.id}.txt", (d + "\n" for d in domains))
+                was, n = s["entries"], len(domains)
+                if was and abs(n - was) > JUMP and not was / 2 <= n <= was * 2:      # its owner may have changed what it blocks
+                    errors.append((bl.name, f"mudou muito de tamanho, de {was} para {n} domínios. Confira se sites de trabalho continuam abrindo"))
                 s["entries"], changed = len(domains), True
             s["updated"], s["error"] = now, None
         except (httpx.HTTPError, httpx.InvalidURL, ValueError, OSError) as e:

@@ -61,6 +61,7 @@ RELEASED = RUN / "ha.released"                       # the same switch the panel
 RELEASE = re.compile(r"[0-9]{1,5}\.[0-9]{1,5}\.[0-9]{1,5}")
 MAX_TAR = 10 << 20                                   # it also travels to the peer inside one request
 MAX_UNPACKED = 100 << 20
+MIN_FREE = 500 << 20                                 # the release, Debian packages and the copies for the way back
 TRIAL_S, STEADY_S = 90, 20                           # healthy for 20 s in a row, within 90 s
 CHECK_S, RETRY_S = 6 * 3600, 600
 HANDOVER_S, PEER_WAIT_S = 60, 900
@@ -74,7 +75,8 @@ BLOCK = b"# BEGIN ARGOS"
 
 
 class UpdateError(Exception):
-    """The message is for the panel, in Portuguese."""
+    """The message is for the panel, in Portuguese. wait: how long until it is worth trying again."""
+    wait = 0.0
 
 
 # ---------- versions, download, signature ----------
@@ -107,6 +109,18 @@ def get(url: str, limit: int) -> bytes:
     return data
 
 
+def refusal(e: urllib.error.HTTPError, what: str = "") -> UpdateError:
+    """GitHub counts the requests of one internet address, so a whole building may share the limit."""
+    left, reset, after = (e.headers.get(h, "") if e.headers else "" for h in ("X-RateLimit-Remaining", "X-RateLimit-Reset", "Retry-After"))
+    if e.code != 429 and not (e.code == 403 and (left == "0" or after)):
+        return UpdateError(f"o GitHub respondeu com erro {e.code}{what}")
+    wait = int(after) if after.isdigit() else int(reset) - time.time() if reset.isdigit() else 3600
+    wait = min(max(wait, RETRY_S), CHECK_S)
+    out = UpdateError(f"o GitHub recusou por excesso de acessos deste endereço de internet, nova tentativa em {round(wait / 60)} min")
+    out.wait = wait
+    return out
+
+
 def latest() -> Optional[Tuple[str, str]]:
     """(version, notes) of the newest release, or None. Only a hint: what counts is the signed file."""
     try:
@@ -116,7 +130,7 @@ def latest() -> Optional[Tuple[str, str]]:
     except urllib.error.HTTPError as e:
         if e.code == 404:                            # nothing published yet
             return None
-        raise UpdateError(f"o GitHub respondeu com erro {e.code}")
+        raise refusal(e)
     except (ValueError, KeyError, TypeError, AttributeError):
         raise UpdateError("resposta inesperada do GitHub")
     if not RELEASE.fullmatch(version) or not {p.name for p in files(version)} <= assets:
@@ -160,7 +174,7 @@ def fetch(version: str) -> None:
     try:
         got = [get(f"{DOWNLOAD}/v{version}/{p.name}", n) for p, n in zip(files(version), (MAX_TAR, 64 << 10))]
     except urllib.error.HTTPError as e:
-        raise UpdateError(f"o GitHub respondeu com erro {e.code} ao baixar a versão {version}")
+        raise refusal(e, f" ao baixar a versão {version}")
     store_files(version, *got)
 
 
@@ -280,6 +294,10 @@ def install(version: str) -> None:
         if not newer(version):
             raise UpdateError(f"a versão {version} não é mais nova que a instalada")
         verify(*files(version))
+        for path in (OPT, DIR):          # a full disk half way would also spoil the way back
+            free = shutil.disk_usage(path).free
+            if free < MIN_FREE:
+                raise UpdateError(f"há só {free >> 20} MB livres no disco e a atualização precisa de {MIN_FREE >> 20} MB")
         shutil.rmtree(OPT / ".incoming", ignore_errors=True)
         (OPT / ".incoming").mkdir(mode=0o700)
         src = unpack(files(version)[0], OPT / ".incoming", version)
@@ -446,7 +464,7 @@ class Updater:
         try:
             got = latest()
         except UpdateError as e:
-            self.next_check = time.monotonic() + RETRY_S
+            self.next_check = time.monotonic() + (e.wait or RETRY_S)
             self.put(error=str(e), unchecked=True)
             raise
         self.next_check = time.monotonic() + CHECK_S
@@ -594,7 +612,7 @@ class Updater:
             if version and version not in rejected() and not self.peer_down():
                 self.request(version)
         except UpdateError as e:
-            self.next_try = now + RETRY_S
+            self.next_try = now + (e.wait or RETRY_S)
             self.put(error=str(e))
 
     # ---------- pair: the backup first, then this node, never both ----------

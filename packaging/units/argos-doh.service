@@ -1,0 +1,23 @@
+[Unit]
+Description=ARGOS: consulta de DNS por HTTPS
+After=network.target
+Before=argos-unbound.service
+ConditionPathExists=/etc/argos/rendered/doh.toml
+StartLimitIntervalSec=0
+
+[Service]
+DynamicUser=yes
+ExecStart=/usr/sbin/dnscrypt-proxy -config /etc/argos/rendered/doh.toml
+Restart=always
+RestartSec=3
+CapabilityBoundingSet=
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateDevices=yes
+ProtectKernelModules=yes
+ProtectKernelTunables=yes
+ProtectControlGroups=yes
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+RestrictSUIDSGID=yes
+LockPersonality=yes

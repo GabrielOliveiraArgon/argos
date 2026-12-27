@@ -9,7 +9,7 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional
 
 from ..contracts import RENDERED, VAR, Context, File
-from ..model import Config, DhcpScope
+from ..model import Config, DhcpRelay, DhcpScope
 from .dns import run, tool_errors
 
 log = logging.getLogger("argos.dhcp")
@@ -25,14 +25,19 @@ def scopes(cfg: Config) -> List[DhcpScope]:
     return [s for s in cfg.dhcp if s.enabled and (i := cfg.iface(s.interface)) and i.enabled]
 
 
+def relays(cfg: Config) -> List[DhcpRelay]:
+    return [r for r in cfg.dhcp_relays if r.enabled and (i := cfg.iface(r.interface)) and i.enabled]
+
+
+def _own4(cfg: Config, interface: str, node: str) -> List[ipaddress.IPv4Interface]:
+    """This machine's addresses there, the virtual ones first."""
+    own = [v.address for v in cfg.vips_on(interface)] + cfg.iface(interface).addresses.get(node, [])
+    return [i for i in map(ipaddress.ip_interface, own) if i.version == 4]
+
+
 def router(cfg: Config, s: DhcpScope, node: str) -> str:
     """The virtual address when there is one, so clients survive a failover. 0.0.0.0 is dnsmasq for "this machine"."""
-    own = cfg.iface(s.interface).addresses.get(node, [])
-    for a in [v.address for v in cfg.vips_on(s.interface)] + own:
-        i = ipaddress.ip_interface(a)
-        if i.version == 4 and ipaddress.ip_address(s.range_start) in i.network:
-            return str(i.ip)
-    return "0.0.0.0"
+    return next((str(i.ip) for i in _own4(cfg, s.interface, node) if ipaddress.ip_address(s.range_start) in i.network), "0.0.0.0")
 
 
 def _lines(lines: Any) -> List[str]:
@@ -72,8 +77,19 @@ class DhcpModule:
     def render(self, cfg: Config, node: str) -> List[File]:
         out = ["# Written by ARGOS. Changes here are lost.", "port=0", "no-resolv", "no-hosts", "bind-dynamic",
                "dhcp-authoritative", f"dhcp-leasefile={LEASES}", "log-facility=-"]
-        for dev in sorted({cfg.iface(s.interface).l3_device for s in scopes(cfg)}):
+        for dev in sorted({cfg.iface(s.interface).l3_device for s in scopes(cfg) + relays(cfg)}):
             out.append(f"interface={dev}")
+        for r in relays(cfg):
+            own = _own4(cfg, r.interface, node)
+            if not own:
+                raise ValueError("O repasse de DHCP precisa de um IP fixo do ARGOS nessa rede.")
+            out += [f"dhcp-relay={own[0].ip},{server}" for server in r.servers]
+        if any(s.known_only for s in scopes(cfg)):
+            # A tag of the range comes too late for dhcp-ignore; the interface's own is there from the start.
+            out += [f"dhcp-ignore=tag:{dev},tag:!known,tag:!known-othernet"
+                    for dev in sorted({cfg.iface(s.interface).l3_device for s in scopes(cfg) if s.known_only})]
+            reserved = {r.mac.lower() for s in scopes(cfg) for r in s.reservations if r.enabled}
+            out += [f"dhcp-host={mac},set:registered" for d in cfg.devices.known if d.enabled and not d.blocked for mac in d.macs if mac not in reserved]
         if any(s.boot_file_uefi for s in scopes(cfg)):
             out += [f"dhcp-match=set:boot-uefi,option:client-arch,{n}" for n in UEFI]
         for s in scopes(cfg):
@@ -108,12 +124,13 @@ class DhcpModule:
             nets.append(net)
             if ipaddress.ip_address(end) not in net or ipaddress.ip_address(end) < ipaddress.ip_address(start):
                 errors.append(f"DHCP: a faixa {start} a {end} não cabe na rede {net}")
-        for mac, address in re.findall(r"^dhcp-host=([^,\n]+),([^,\n]+)", text, re.M):
-            if not any(ipaddress.ip_address(address) in n for n in nets):
+        for mac, address in re.findall(r"^dhcp-host=([^,\n]+),([\d.]+)", text, re.M):
+            net = next((n for n in nets if ipaddress.ip_address(address) in n), None)
+            if not net:
                 errors.append(f"DHCP: a reserva {address} está fora das redes atendidas")
-            if mac in seen or address in seen:
+            if (mac, net) in seen or address in seen:            # the same machine may have one address in each network
                 errors.append(f"DHCP: reserva repetida: {mac} {address}")
-            seen |= {mac, address}
+            seen |= {(mac, net), address}
         return errors or tool_errors(run("dnsmasq", "--test", "-C", str(staged[CONF])), "DHCP")
 
     def apply(self, cfg: Config, node: str, changed: List[str]) -> None:
@@ -130,7 +147,7 @@ class DhcpModule:
         role = self.state.get("ha_role")
         if role is None or self.cfg is None:                             # just started: leave things as they are until ha speaks
             return
-        want = bool(scopes(self.cfg)) and role in ("standalone", "master")
+        want = bool(scopes(self.cfg) or relays(self.cfg)) and role in ("standalone", "master")
         active = run("systemctl", "is-active", "--quiet", UNIT).returncode == 0
         if want and not active and self.cfg.ha.enabled:
             _take_over()
@@ -173,19 +190,24 @@ class DhcpModule:
 
     def leases(self) -> List[Dict[str, Any]]:
         """Current leases plus the reservations that are not in use."""
-        fixed = {r.mac.lower(): r for s in (scopes(self.cfg) if self.cfg else []) for r in s.reservations if r.enabled}
+        fixed = {(r.mac.lower(), ipaddress.ip_network(f"{s.range_start}/{s.netmask}", strict=False)): r
+                 for s in (scopes(self.cfg) if self.cfg else []) for r in s.reservations if r.enabled}
         out, now = [], time.time()
         try:
             lines = LEASES.read_text().splitlines()
         except OSError:
             lines = []
         for f in (line.split() for line in lines):
-            if len(f) < 4 or not f[0].isdigit() or "." not in f[2] or 0 < int(f[0]) < now:
+            try:
+                expires, mac, address, name = int(f[0]), f[1], ipaddress.IPv4Address(f[2]), f[3]
+            except (IndexError, ValueError):         # an IPv6 lease, or a line cut short by a power loss
                 continue
-            r = fixed.pop(f[1], None)
-            out.append({"mac": f[1], "address": f[2], "hostname": "" if f[3] == "*" else f[3],
-                        "expires": int(f[0]) or None, "static": bool(r and r.address == f[2])})
-        out += [{"mac": m, "address": r.address, "hostname": r.hostname, "expires": None, "static": True} for m, r in fixed.items()]
+            if 0 < expires < now:
+                continue
+            r = next((fixed.pop(k) for k in list(fixed) if k[0] == mac and address in k[1]), None)
+            out.append({"mac": mac, "address": str(address), "hostname": "" if name == "*" else name,
+                        "expires": expires or None, "static": bool(r and r.address == str(address))})
+        out += [{"mac": m, "address": r.address, "hostname": r.hostname, "expires": None, "static": True} for (m, _), r in fixed.items()]
         return sorted(out, key=lambda x: ipaddress.ip_address(x["address"]))
 
     def status(self) -> Dict[str, Any]:

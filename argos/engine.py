@@ -181,6 +181,16 @@ _MODEL = [(re.compile(a), b) for a, b in (
     (r"a VLAN uses the MAC address of its card", "a VLAN usa o endereço MAC da placa dela"),
     (r"up to 500 names, and no wildcards", "use até 500 nomes, sem curinga"),
     (r"an SRV record needs a port, and only it has one", "o registro SRV precisa de uma porta, e só ele tem porta"),
+    (r"invalid expression", "expressão inválida: confira parênteses, colchetes e barras"),
+    (r"this expression matches every name", "esta expressão pega sites demais, inclusive gov.br"),
+    (r"a list either allows or blocks", "uma lista libera ou bloqueia, não os dois"),
+    (r"not a PEM file", "cole o texto do arquivo inteiro, com as linhas BEGIN e END"),
+    (r"the panel's certificate needs its key", "o certificado do painel precisa do certificado e da chave"),
+    (r"unreadable panel certificate", "não foi possível ler o certificado ou a chave. A chave não pode ter senha"),
+    (r"the panel's certificate and key do not match", "a chave não é a deste certificado. O certificado do painel vem primeiro, e os da autoridade depois"),
+    (r"one network has two sources of DHCP", "a mesma rede tem duas origens de DHCP: escolha entre a faixa e o repasse"),
+    (r"DNS over HTTPS needs the package doh", "o DNS por HTTPS usa o pacote DNS por HTTPS: instale-o em Pacotes, ou escolha outro modo em Sites e DNS"),
+    (r"an editor needs an area", "escolha pelo menos uma área que o usuário pode alterar"),
     (r"invalid text record", "texto do registro inválido: use até 255 caracteres, sem acento, aspas ou barra invertida"),
     (r"DHCP option (\S+) is set by ARGOS", r"a opção \1 do DHCP já é preenchida pelo ARGOS"),
     (r"invalid DHCP option", "opção de DHCP inválida: texto sem acento, vírgula, aspas ou barra invertida; ou só números"),
@@ -208,6 +218,32 @@ def explain(e: Exception) -> List[Dict[str, str]]:
         known = _PT.get(x["type"])                   # only these are templates: the others may quote what was typed
         msg = known.format(next((x["ctx"][k] for k in _LIMITS if k in x.get("ctx", {})), "")) if known else _portuguese(x["msg"])
         out.append(_err(".".join(str(p) for p in x["loc"] if p != "__root__"), msg))
+    return out
+
+
+def contradictions(cfg: Config) -> List[Dict[str, str]]:
+    """What would be accepted and then not work. Asked only of a change: a stored configuration must always load."""
+    out, groups = [], {}
+    for p in cfg.dns.policies:
+        for c in p.clients if p.enabled else []:
+            if groups.setdefault(c, p.name) != p.name:
+                out.append(_err("dns.policies", f"{c} está em dois grupos: {groups[c]} e {p.name}"))
+    records = [r for r in cfg.dns.records if r.enabled]
+    alias = {r.name: r.value for r in records if r.type == "CNAME"}
+    for r in records:
+        if r.name in alias and (r.type != "CNAME" or r.value != alias[r.name]):
+            out.append(_err("dns.records", f"{r.name} é um apelido e não pode ter outro registro"))
+    for name in alias:
+        seen, target = set(), name
+        while target in alias and target not in seen:
+            seen.add(target)
+            target = alias[target]
+        if target == name:
+            out.append(_err("dns.records", f"o apelido {name} aponta para ele mesmo"))
+    own = {a.partition("/")[0] for i in cfg.interfaces for l in i.addresses.values() for a in l} | {
+        v.address.partition("/")[0] for v in cfg.ha.virtual_ips}
+    out += [_err("dhcp", f"a reserva {r.address} usa o endereço do próprio firewall")
+            for s in cfg.dhcp if s.enabled for r in s.reservations if r.enabled and r.address in own]
     return out
 
 
@@ -264,7 +300,7 @@ def _stamp(path: Path) -> Optional[Tuple[int, int, int]]:
 def account_changes(old: list, new: list) -> List[str]:
     """What happened to the accounts, for the audit log. Never a secret, only that it changed."""
     before, after = {u.username: u for u in old}, {u.username: u for u in new}
-    role = {"admin": "administrador", "viewer": "consulta"}
+    role = {"admin": "administrador", "editor": "alteração por área", "viewer": "consulta"}
     out = [f"Conta {n} removida" for n in before if n not in after]
     for n, u in after.items():
         b = before.get(n)
@@ -273,6 +309,7 @@ def account_changes(old: list, new: list) -> List[str]:
             continue
         out += [f"Conta {n}: {text}" for changed, text in (
             (b.role != u.role, f"perfil agora é {role[u.role]}"),
+            (b.areas != u.areas, f"pode alterar: {', '.join(u.areas) or 'nenhuma área em especial'}"),
             (b.password_hash != u.password_hash, "senha trocada"),
             (b.totp_secret != u.totp_secret, "código do autenticador " + ("ligado ou trocado" if u.totp_secret else "desligado")),
             (b.site_reports != u.site_reports, "acesso aos relatórios por pessoa " + ("liberado" if u.site_reports else "retirado")),
@@ -327,7 +364,7 @@ class Engine:
 
     def pending(self) -> Optional[Dict[str, Any]]:
         got = self._read(self._pending)
-        return {"revision": got[0]["revision"], "expires_at": got[0]["expires_at"]} if got else None
+        return {"revision": got[0]["revision"], "expires_at": got[0]["expires_at"], "user": got[0].get("user", "")} if got else None
 
     def revisions(self) -> List[Dict[str, Any]]:
         out = [_meta_cached(str(p), _stamp(p)) for p in self._revisions.glob("[0-9]*.json")]
@@ -476,6 +513,9 @@ class Engine:
         had_admin, has_admin = (any(u.role == "admin" for u in c.system.users) for c in (self.current()[1], cfg))
         if had_admin and not has_admin:              # would lock everyone out and reopen the first-access page
             return [_err("system.users", "é preciso manter ao menos um administrador")]
+        errors = contradictions(cfg)
+        if errors:
+            return errors
         files, errors = self.render(cfg)
         return errors or self._check(files)
 

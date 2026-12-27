@@ -26,7 +26,7 @@ CLOUD = LAB / "debian-13-genericcloud-amd64.qcow2"
 BASE = LAB / "argos-base-v4.vdi"
 KEY = LAB / "id_lab"
 VM_MB = int(os.environ.get("ARGOS_LAB_MEM", 512))
-PACKAGES = ("linux-image-amd64 ppp pppoe nftables unbound dns-root-data keepalived conntrackd conntrack dnsmasq-base "
+PACKAGES = ("linux-image-amd64 ppp pppoe nftables unbound python3-unbound python3-re2 dns-root-data keepalived conntrackd conntrack dnsmasq-base "
             "python3-fastapi python3-uvicorn python3-pydantic python3-httpx python3-pytest "
             "iproute2 iputils-ping iputils-arping curl ca-certificates openssl git tcpdump "
             "bind9-dnsutils python3-cryptography python3-ldap3 netcat-openbsd iperf3 ulogd2 ulogd2-json rsync ethtool traceroute isc-dhcp-client openssh-server").split()
@@ -199,12 +199,14 @@ def free_mb():
 
 
 def turn(name, *cmd):
-    """One lab at a time on this machine. The turn ends when COMMAND ends, or after 20 minutes (ARGOS_LAB_LIMIT seconds, up to an hour)."""
+    """One lab at a time on this machine. The turn ends when COMMAND ends, or after 20 minutes (ARGOS_LAB_LIMIT seconds, up to an hour).
+    ARGOS_LAB_SECOND=1 runs beside the round that has the turn: only with memory to spare, and for tests that measure no time."""
+    second = bool(os.environ.get("ARGOS_LAB_SECOND"))
     limit = min(int(os.environ.get("ARGOS_LAB_LIMIT", 1200)), 3600)
     lab_index(name)
-    lock = open(LAB / "turn.lock", "a+")
+    lock = open(LAB / ("turn2.lock" if second else "turn.lock"), "a+")
     fcntl.flock(lock, fcntl.LOCK_EX)                 # blocking: the kernel serves the waiters in order of arrival
-    while any(x.startswith("argoslab-") and not x.startswith(f"argoslab-{name}-") for x in
+    while not second and any(x.startswith("argoslab-") and not x.startswith(f"argoslab-{name}-") for x in
               subprocess.run(["VBoxManage", "list", "runningvms"], capture_output=True, text=True).stdout.split('"')):
         time.sleep(3)                                # a lab started without a turn: wait, never stop it
     lock.truncate(0)
