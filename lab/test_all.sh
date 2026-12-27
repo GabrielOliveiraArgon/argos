@@ -135,12 +135,12 @@ if [ "$PART" = pair ]; then
     echo "== $FAILS falha(s)"; [ "$FAILS" = 0 ]; exit
 fi
 if [ "$PART" = mixed ]; then
-    phase role 1 master; phase role 2 backup
+    phase role 1 master; phase filter; phase role 2 backup
     to() { # firewall, tarball, words: one firewall changes version while the office works
         echo "== $3 ($(date +%T))"; fw $1 "rm -f /root/up.rc; systemd-run -q sh -c 'umask 077; bash /root/push/install.sh --source /root/push/$2 >/root/up.log 2>&1; echo \$? >/root/up.rc'"
         phase one_gateway "$3" 75
         fw $1 'cat /root/up.rc; grep -h ^__version__ /opt/argos/current/argos/__init__.py; tail -2 /root/up.log' | tee "$T/up"; [ "$(head -1 "$T/up")" = 0 ]; ok $? "$3: a troca terminou"; }
-    reboots() { echo "== $1"; lab kill "$L" fw1; phase role 2 master; lab up "$L" fw1 >/dev/null 2>&1; phase one_gateway "$1" 75; phase role 1 master; phase role 2 backup; }
+    reboots() { echo "== $1"; lab kill "$L" fw1; phase role 2 master; lab up "$L" fw1 >/dev/null 2>&1 & phase one_gateway "$1" 120; wait; phase role 1 master; phase role 2 backup; }
     to 2 new.tar.gz "só o reserva na versão nova"; reboots "o principal, na antiga, cai e volta"
     to 2 argos.tar.gz "o reserva volta para a antiga"
     to 1 new.tar.gz "só o principal na versão nova"; reboots "o principal, na nova, cai e volta"

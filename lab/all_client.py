@@ -356,6 +356,7 @@ def phase_one_gateway(what, seconds):
     twice = [a for a, b in zip(rows, rows[1:]) if min(a[0], b[0]) > 1 or min(a[1], b[1]) > 1]
     print(f"MEASURED {what}: {len(rows)} medidas, dois no comando em {sum(max(r[:2]) > 1 for r in rows)}, sem internet em {sum(not r[2] for r in rows)}")
     check(f"{what}: um só firewall no comando", len(rows) > 10 and not twice, rows)
+    check(f"{what}: a internet abre", sum(not r[2] for r in rows) <= 3, rows)
 
 
 def phase_link(want):
