@@ -469,9 +469,9 @@ def test_unbound_answers_like_the_verdict(tmp_path, monkeypatch):
                             return_rcode=None, sent=None)
         F.operate(0, 0, q, None)
         return q.ext_state[0], q.no_cache_store, bool(q.sent)
-    assert ask(F.PROBE, None) == ("done", 1, False)
+    assert ask(F.PROBE, None) == ("done", 1, True)
     assert ask("www.Cassino.com", "192.168.50.200") == ("done", 1, True)
-    assert ask("www.cassino.com", "192.168.50.200", 15) == ("done", 1, False)
+    assert ask("www.cassino.com", "192.168.50.200", 15) == ("done", 1, True)             # a message even without an address, or it is SERVFAIL
     assert ask("www.cassino.com", "192.168.50.9") == ("wait", 1, False)                  # let through, and never cached for the others
     assert ask("www.cassino.com", None) == ("wait", 1, False)                            # unbound's own question
     assert ask("a.ok.cassino.com", "192.168.50.200") == ("wait", 0, False)

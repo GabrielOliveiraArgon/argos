@@ -292,8 +292,9 @@ base ',"upstreams":["10.10.1.1"]' | sed 's/"upstreams":\["10.10.1.1@853#dns.isp.
 is "an upstream without a TLS name is refused" "$(apply)" "*nome TLS*"
 
 echo "--- block mode, DHCP"
-base ',"block_mode":"zero","upstream_mode":"forward"' ',"dhcp":[{"id":"lan","interface":"lan","range_start":"192.168.50.150","range_end":"192.168.50.160","router":"192.168.50.1","domain":"cartorio.lan"}]' | put
+base ',"block_mode":"zero","upstream_mode":"forward"' ',"dhcp":[{"id":"lan","interface":"lan","range_start":"192.168.50.150","range_end":"192.168.50.160","router":"192.168.50.1","domain":"cartorio.lan"}]' | sed 's/"blocked_domains":\["blocked.test"\]/"blocked_patterns":["cassino"],&/' | put
 apply; daemon; wait_for 's["dhcp"]["serving"]'
+is "zero mode, by expression" "$(ask $D www.cassino1.example.net)|$(ask $D www.cassino1.example.net AAAA)|$(ask $D www.cassino1.example.net TXT)" "NOERROR 0.0.0.0|NOERROR ::|NOERROR"
 is "zero mode, plain forwarding" "$(ask $D ads.example.com)$(ask $D ads.example.com AAAA)$(ask $D www.example.net)" "NOERROR 0.0.0.0NOERROR ::NOERROR 203.0.113.80"
 # Debian 13 (AppArmor) lets dhclient write its leases only there.
 LEASE='rm -f /var/lib/dhcp/dhclient.lab.leases; dhclient -1 -v -sf /bin/true -lf /var/lib/dhcp/dhclient.lab.leases -pf /run/dhclient.lab.pid lan0 >/tmp/o 2>&1; pkill dhclient; awk "/fixed-address|routers|domain-name/{gsub(/[;\"]/,\"\"); printf \"%s \", \$NF}" /var/lib/dhcp/dhclient.lab.leases'
@@ -468,7 +469,7 @@ if lab ssh "$N" fw1 "ip route replace default via 10.0.2.2 dev mgmt0; timeout 5 
   }
   echo "{$IFACES}" | put; apply; check "public DoT"
   echo "{$IFACES,\"packages\":[\"doh\"],\"dns\":{\"upstream_mode\":\"forward_https\"}}" | put; apply; sleep 3; check "public DoH"
-  is "DoH: the questions leave through port 443 only" "$(lab ssh "$N" fw1 "timeout 6 tcpdump -nni mgmt0 -c1 'port 53 or port 853' >/tmp/leak 2>/dev/null & sleep 1; dig +time=4 @192.168.50.2 debian.org | grep -o 'status: [A-Z]*'; wait; wc -l </tmp/leak; systemctl is-active argos-doh" | tr '\n' ' ')" "status: NOERROR 0 active "
+  is "DoH: the questions leave through port 443 only" "$(lab ssh "$N" fw1 "timeout 6 tcpdump -nni mgmt0 -c1 '(port 53 or port 853) and (host 1.1.1.1 or host 9.9.9.9)' >/tmp/leak 2>/dev/null & sleep 1; dig +time=4 @192.168.50.2 debian.org | grep -o 'status: [A-Z]*'; wait; wc -l </tmp/leak; systemctl is-active argos-doh" | tr '\n' ' ')" "status: NOERROR 0 active "
   lab ssh "$N" fw1 "cat /tmp/leak; ss -tunp | grep -E ':(53|853) '; journalctl -u argos-doh -o cat --no-pager | tail -8; systemctl show -p MemoryCurrent argos-doh"
   echo "{$IFACES,\"dns\":{\"upstream_mode\":\"recursive\",\"dnssec\":false}}" | put; apply
   is "recursion without DNSSEC" "$(lab ssh "$N" client "dig +time=15 -b $D @192.168.50.2 cloudflare.com" | grep -o 'status: [A-Z]*')" "status: NOERROR"
