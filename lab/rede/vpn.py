@@ -26,6 +26,7 @@ def V(area, situacao, esperado):
                 isp(n, True)
             no.sh("sed -i /filial.example/d /etc/hosts")
             no.aplica(conf(gateways=FAST))           # or a tunnel of the case before, now without its other end, would be reused
+            ate(320, lambda: all(g["up"] for g in no.estado()["gateways"].values()), "links no ar")   # one that fell in the case before waits 20 s or more
             try:
                 return f()
             finally:

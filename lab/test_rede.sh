@@ -27,8 +27,9 @@ lab push "$L" fw1 "${ARGOS_SRC:-argos}/" /opt/a/argos/ && lab push "$L" fw1 pack
 [ -z "${HOLD:-}" ] || { echo ready; while [ -e "$HOLD" ]; do sleep 1; done; finish; }      # a VM to work in by hand while the file exists
 for spec in $areas; do
   area=${spec%:*}; n=${spec#*:}; n=$((n * mem / want)); [ $n -ge 1 ] || n=1
+  own="--pid --fork --kill-child --mount-proc"; [ $area != modem ] || own=      # modem reaches the cards of the VM through its process 1
   lab ssh "$L" fw1 "cd /opt/a; ulimit -n 65536; mkdir -p /root/r; for i in \$(seq $n); do REDE_ESPERA=${REDE_ESPERA:-0.8} REDE_PARTE=\$i/$n \
-    unshare -nm --pid --fork --kill-child --mount-proc python3 lab/rede/rodar.py $area '$only' /root/r/$area-\$i.json >/root/r/$area-\$i.log 2>&1 & done; wait
+    unshare -nm $own python3 lab/rede/rodar.py $area '$only' /root/r/$area-\$i.json >/root/r/$area-\$i.log 2>&1 & done; wait
     cat /root/r/$area-*.log | grep -v '^==' | sort -k2; cat /root/r/$area-*.log | grep '^=='" || failed=1
 done
 lab ssh "$L" fw1 'tar c -C /root r; rm -r /root/r' | { run=$out/$(date +%m%d-%H%M%S); mkdir -p "$run"; tar x -C "$run" --strip-components=1; }      # a round of a few cases must not erase the others
