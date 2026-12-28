@@ -615,14 +615,29 @@ class _Ruleset:
             # Packets coming in from a WAN go to the inside: the gateway tables have no route for that.
             out += [f"iifname {_names(self.wan)} ct mark & 0xf00000 != 0 meta mark set ct mark & 0xf00000",
                     f"iifname != {_names(self.wan)} ct mark & 0xf00fff != 0 meta mark set ct mark & 0xf00fff"]
-        return out
+        shared = self.wireguard_shared()
+        if shared:
+            self._declare("set wg_called { type ifname . ipv4_addr . inet_service; size 65535; flags dynamic,timeout; timeout 10s; }")
+        return out + [f"iifname {d} ip daddr {vip} udp dport {_set(ports)} update @wg_called {{ iifname . ip saddr . udp sport }}"
+                      for d, vip, ports in shared]
+
+    def wireguard_shared(self) -> List[Any]:
+        """(device, virtual IP, ports) of each link where a phone calls WireGuard at the virtual IP."""
+        ports = [str(t.port) for t in self.cfg.vpn.wireguard if t.enabled] if self.cfg.has("wireguard") else []
+        return [(f'"{i.l3_device}"', v.address.split("/")[0], ports) for i in self.cfg.by_role("wan") for v in self.cfg.vips_on(i.id)
+                if ports and _net(v.address).version == 4]
 
     def mark_pin(self) -> List[str]:
         """A routed connection stays on the link it left by, even after the default route changes. Also when a rule had asked
         for another link that is down: the mark of that one would take the connection there, with this one's address."""
         return [f'oifname {d} ct state new ct mark & 0xfff != {m:#x} fib saddr type != local '
                 f'ct mark set ct mark & 0xfffff000 | {0x2000000 | m:#x}'
-                for d, m in self._link_marks()] + ["jump stamp"]
+                for d, m in self._link_marks()] + [
+            # In a planned switch the virtual IP leaves before the tunnel does. Whoever got an answer from this firewall's own
+            # address in between would keep calling it, and never reach the one that took over.
+            f"oifname {d} ip saddr != {vip} fib saddr type local udp sport {_set(ports)} "
+            "oifname . ip daddr . udp dport @wg_called drop"
+            for d, vip, ports in self.wireguard_shared()] + ["jump stamp"]
 
     def route_by_rule(self) -> List[str]:
         """Repeats the forward rules before routing, up to the last one that picks a gateway."""

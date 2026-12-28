@@ -4,6 +4,7 @@ import asyncio
 import json
 import os
 import secrets
+import subprocess
 import sys
 import time
 from pathlib import Path
@@ -11,7 +12,7 @@ from pathlib import Path
 sys.path.insert(0, "/opt/argos-test")
 from argos.contracts import Context  # noqa: E402
 from argos.model import Config  # noqa: E402
-from argos.modules import vpn  # noqa: E402
+from argos.modules import firewall, vpn  # noqa: E402
 
 vpn.ready = lambda package: True
 LAB = Path(os.environ.get("VPN_LAB", "/root/lab"))
@@ -133,6 +134,14 @@ async def run(node):
     if errors:
         sys.exit(str(errors))
     m.apply(cfg, node, [f.path for f in files])
+    called = [r.strip() for f in firewall.module.render(cfg, node) for r in f.content.splitlines() if "wg_called" in r]     # of the firewall, only this
+    of = lambda word: "\n".join(r for r in called if word in r)
+    subprocess.run(["nft", "-f", "-"], check=True, text=True, input=f"""table inet called {{
+        {of("set wg_called")}
+        chain in {{ type filter hook prerouting priority mangle; {of("update")}
+        }}
+        chain out {{ type filter hook postrouting priority mangle; {of("drop")}
+        }} }}""")
     task = asyncio.create_task(m.run(ctx))
     while not task.done():
         gw = Path("/run/gw").read_text().strip() if Path("/run/gw").exists() else "g0"

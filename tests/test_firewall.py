@@ -351,6 +351,16 @@ def test_link_where_argos_is_the_client_gets_no_service(monkeypatch):
     assert not ours and lines(c["input"], '"wg_wg"')
 
 
+def test_wireguard_never_answers_from_an_address_other_than_the_virtual_one():
+    ha = {"enabled": True, "secret": "s" * 32, "nodes": {"a": {"sync_address": "172.31.0.1"}, "b": {"sync_address": "172.31.0.2"}},
+          "virtual_ips": [{"id": "w", "interface": "wan1", "address": "198.51.100.4/24", "vrid": 11}]}
+    vpn = {"wireguard": [{"id": "casa", "private_key": "A" * 43 + "=", "address": "10.99.0.1/24"}]}
+    c = chains(ha=ha, vpn=vpn, packages=["wireguard"])
+    [called], [cut] = lines(c["mark_in"], "@wg_called"), lines(c["mark_pin"], "@wg_called")
+    assert "ip daddr 198.51.100.4 udp dport { 51820 }" in called and "ip saddr != 198.51.100.4" in cut and cut.endswith("drop")
+    assert "wg_called" not in chains(vpn=vpn, packages=["wireguard"])["text"] + chains(ha=ha, vpn=vpn)["text"]
+
+
 def test_description_is_never_emitted():
     assert "segredo" not in chains({"rules": [rule(description="segredo")]})["text"]
 
