@@ -672,9 +672,9 @@ class Vpn:
             self._take_down()
 
     def _take_down(self):
+        self._devices([], [])                # first: the units take seconds to stop, and WireGuard would go on calling from here
         self._units({})
         self._ipsec([])
-        self._devices([], [])
         self._routes([])
         self._rules({})
         self.serving, self.clean = False, True
