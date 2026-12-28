@@ -155,6 +155,7 @@ place_files() {
     # -P: never import from the directory the command is typed in
     printf '#!/bin/sh\nPYTHONPATH=/opt/argos/current exec /usr/bin/python3 -P -m argos "$@"\n' >/usr/local/bin/argos
     chmod 755 /usr/local/bin/argos
+    journalctl --namespace=argos-dns --vacuum-size=8M >/dev/null 2>&1 || true      # a full one, of up to 0.2.2, makes the next line fail with little memory
     systemctl daemon-reload
     local add profile
     for add in "$DEST"/current/packaging/apparmor/*; do

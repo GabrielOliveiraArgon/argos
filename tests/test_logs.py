@@ -3,9 +3,11 @@ import csv
 import io
 import json
 import os
+import re
 import socket
 import stat
 import time
+from pathlib import Path
 from zoneinfo import ZoneInfo
 
 from argos import logs, metrics
@@ -225,3 +227,9 @@ def test_export_route(ready, tmp_path):                                         
                        {"user": "admin", "kind": "dns", "status": "allowed", "client": "192.168.50.7", "since": 1.0})
     assert [d["user"] for _, d in said] == ["admin", "ver", "ver", "ver"]           # what was refused is not an export
     store.close()
+
+
+def test_the_dns_journal_leaves_room_in_run():
+    """systemd 257 refuses daemon-reload with less than 16 MB free in /run, which has 10% of the memory: 47 MB with 512 MB."""
+    conf = (Path(__file__).parents[1] / "packaging/journald@argos-dns.conf").read_text()
+    assert 47 - int(re.search(r"^RuntimeMaxUse=(\d+)M$", conf, re.M)[1]) >= 16 + 20

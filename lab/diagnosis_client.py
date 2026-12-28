@@ -235,7 +235,8 @@ def insists():
     tried = lambda: fw("python3 -c 'import json; print(json.load(open(\"/var/lib/argos/diagnosis.json\"))[\"tries\"])'").strip()
     was = tried(); fw("systemctl restart argos"); time.sleep(3); until(60, lambda: a.login()[0] == 200); time.sleep(100)
     check("reiniciar o ARGOS não dá tentativas novas", "unit.log" in was and tried().count(",") == was.count(","), (was, tried()))
-    fw("rm -r /run/systemd/system/argos-ulogd.service.d; systemctl daemon-reload; systemctl restart argos-ulogd")
+    said = fw("rm -r /run/systemd/system/argos-ulogd.service.d && systemctl daemon-reload && systemctl restart argos-ulogd && echo certo")
+    check("o conserto entrou", said.strip() == "certo", said)
     check("consertado por uma pessoa, o aviso some", until(90, lambda: "unit.log" not in kinds(items(a))), short(items(a)))
 
 
@@ -360,6 +361,8 @@ def names(only=""):
         print(f"MEASURED {k}, {rate} por segundo: {len(late)} perguntas, {lost} sem resposta, metade em {ok[len(ok) // 2] * 1000:.1f} ms, 99% em {ok[len(ok) * 99 // 100] * 1000:.1f} ms, a pior em {ok[-1] * 1000:.0f} ms | {said[-200:]}")
         worst[f"{k} {rate}"] = lost; check(f"  {k} rodou mesmo", "erro" not in said and "Traceback" not in said, said[-300:])
     check("nenhuma verificação, repetida sem parar, deixa nome sem resposta", not any(worst.values()), worst)
+    left = fw("systemctl daemon-reload; echo rc=$?; df -k --output=size,avail /run | tail -1; du -sk /run/log/journal/*.argos-dns"); print("INFO /run:", left.split())
+    check("depois de tantos nomes, o Linux ainda aceita mudanças de serviço", "rc=0" in left, left)
 
 
 def absent():
