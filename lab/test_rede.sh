@@ -4,9 +4,11 @@
 # AREA:WORLDS says in how many worlds at once an area runs. One JSON per world goes to $OUT (default lab/rede/resultado).
 # ARGOS_SRC=directory tests another copy of argos/, for example the version before a fix.
 # Needs internet in the VM for the VPN packages.
+# banda is not in the default list: it needs a VM with one processor (ARGOS_LAB_CPUS=1, "banda:1"). With four, some VMs of VirtualBox
+# wake up to a second late, and then even the kernel's own limiter, without ARGOS, delivers from 0 to 94% of its speed.
 set -u
 cd "$(dirname "$0")/.." || exit 1
-L=${1:-rede}; areas=${2:-"regras:4 nat:4 rotas:4 links:24 ha:8 vpn:6 banda:1 ipv6:4 diversos:3 parear:1 havpn:6 nomes:5 modem:1"}; only=${3:-}; failed=0
+L=${1:-rede}; areas=${2:-"regras:4 nat:4 rotas:4 links:24 ha:8 vpn:6 ipv6:4 diversos:3 parear:1 havpn:6 nomes:5 modem:1"}; only=${3:-}; failed=0
 out=${OUT:-lab/rede/resultado}; mkdir -p "$out"
 lab() { "${PYTHON:-python3}" lab/lab.py "$@"; }
 finish() { [ -n "${KEEP:-}" ] || lab down "$L"; exit $failed; }
