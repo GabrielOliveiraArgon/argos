@@ -123,7 +123,8 @@ lab ssh "$L" fw1 "systemd-run -q sh -c 'umask 077; bash /root/push/install.sh --
 [ "$PART" != solo ] && [ "$PART" != small ] && [ "$PART" != diag1 ] || fw() { lab ssh "$L" "fw$1" "$2"; }      # alone, it has the address the pair would share
 wait_install 1 >"$T/out" 2>&1; r=$?; ok $r "instala o firewall 1 com as respostas"; [ $r = 0 ] || { cat "$T/out"; exit 1; }
 echo "MEASURED instalação do firewall 1: $((SECONDS - start)) s"
-[ "$(fw 1 'cat /proc/sys/net/ipv4/conf/all/arp_ignore')" = 1 ]; ok $? "cada placa responde só pelos seus endereços"
+own_addresses() { [ "$(lab ssh "$L" client "$KEY root@192.168.50.$1 cat /proc/sys/net/ipv4/conf/all/arp_ignore")" = 1 ]; ok $? "cada placa responde só pelos seus endereços"; }
+case $PART in small|solo|diag1) own_addresses 1 ;; publicada) ;; *) own_addresses 2 ;; esac      # 0.2.2 did not have it: there, after the update
 if [ "$PART" = small ]; then phase small; echo "== $FAILS falha(s)"; [ "$FAILS" = 0 ]; exit; fi
 if [ "$PART" = diag1 ]; then                         # the self-diagnosis, one firewall: DIAG=... picks the phases
     for p in ${DIAG:-start changing truth causes network links fixes heals names cost absent insists}; do
@@ -270,6 +271,7 @@ if [ "$PART" = energia ] || [ "$PART" = publicada ]; then     # the power cut in
     if [ "$PART" = publicada ]; then     # the published updater takes the pair to this code, by the button
         site() { fw 1 "grep -o '\"site_name\": *\"[^\"]*\"' /etc/argos/config.json"; }
         was=$(current 1); name=$(site); offer 90.0.1; phase update 90.0.1; settled 900; [ "$was $a $b" = "$(o=${OLD:-v0.2.2}; echo "${o#v}") 90.0.1 90.0.1" ]; ok $? "a versão publicada atualiza os dois ($was, agora $a e $b)"
+        own_addresses 2
         [ "$name" ] && [ "$(site)" = "$name" ]; ok $? "a configuração continua ($name)"
         phase role 1 master; phase role 2 backup; phase sane "depois de atualizar" 0; phase state; [ "$FAILS" = 0 ] || { look 1; look 2; }
         echo "== $FAILS falha(s)"; [ "$FAILS" = 0 ]; exit
