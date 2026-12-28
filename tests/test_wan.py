@@ -86,6 +86,7 @@ def test_goes_down_at_the_configured_loss():
 
 def test_goes_down_on_latency():
     assert play(link(latency_down_ms=100), 100, [5] * 6 + [300] * 4) == [(9, "latência acima de 100 ms")]
+    assert play(link(latency_down_ms=100), 100, [5] * 6 + [None] + [300] * 3) == [(9, "1 de 10 sondas perdidas e latência acima de 100 ms")]
 
 
 def test_a_crowded_link_is_down_but_not_dead():

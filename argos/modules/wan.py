@@ -152,7 +152,8 @@ class Link:
         if self.up:
             if not problem and 100 * len(bad) >= self.loss_down * WINDOW:
                 lost = sum(p[2] is None for p in bad)
-                problem = f"{lost} de {WINDOW} sondas perdidas" if lost else f"latência acima de {self.limit} ms"
+                why = [f"{lost} de {WINDOW} sondas perdidas"] * (lost > 0) + [f"latência acima de {self.limit} ms"] * (len(bad) > lost)
+                problem = " e ".join(why)
             if problem:
                 self.up, self.since = False, time.time()
                 self.downs.append(now)
