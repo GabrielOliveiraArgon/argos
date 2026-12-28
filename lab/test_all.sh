@@ -124,7 +124,7 @@ lab ssh "$L" fw1 "systemd-run -q sh -c 'umask 077; bash /root/push/install.sh --
 wait_install 1 >"$T/out" 2>&1; r=$?; ok $r "instala o firewall 1 com as respostas"; [ $r = 0 ] || { cat "$T/out"; exit 1; }
 echo "MEASURED instalação do firewall 1: $((SECONDS - start)) s"
 own_addresses() { [ "$(lab ssh "$L" client "$KEY root@192.168.50.$1 cat /proc/sys/net/ipv4/conf/all/arp_ignore")" = 1 ]; ok $? "cada placa responde só pelos seus endereços"; }
-case $PART in small|solo|diag1) own_addresses 1 ;; publicada) ;; *) own_addresses 2 ;; esac      # 0.2.2 did not have it: there, after the update
+case $PART in small|solo|diag1) own_addresses 1 ;; publicada|mixed) ;; *) own_addresses 2 ;; esac      # 0.2.2 did not have it: there, after the update
 if [ "$PART" = small ]; then phase small; echo "== $FAILS falha(s)"; [ "$FAILS" = 0 ]; exit; fi
 if [ "$PART" = diag1 ]; then                         # the self-diagnosis, one firewall: DIAG=... picks the phases
     for p in ${DIAG:-start changing truth causes network links fixes heals names cost absent insists}; do
@@ -191,7 +191,7 @@ if [ "$PART" = mixed ]; then
     reboots() { echo "== $1"; lab kill "$L" fw1; phase role 2 master; lab up "$L" fw1 >/dev/null 2>&1 & phase one_gateway "$1" 120; wait; phase role 1 master; phase role 2 backup; }
     to 2 new.tar.gz "só o reserva na versão nova"; reboots "o principal, na antiga, cai e volta"
     to 2 argos.tar.gz "o reserva volta para a antiga"
-    to 1 new.tar.gz "só o principal na versão nova"; reboots "o principal, na nova, cai e volta"
+    to 1 new.tar.gz "só o principal na versão nova"; reboots "o principal, na nova, cai e volta"; own_addresses 2
     to 2 new.tar.gz "os dois na versão nova"
     to 1 argos.tar.gz "o principal volta para a antiga"
     phase role 1 master; phase role 2 backup
