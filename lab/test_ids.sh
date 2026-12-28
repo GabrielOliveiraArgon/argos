@@ -135,6 +135,7 @@ NET
 cat >/root/internet.sh <<'NET'
 ip route replace default via 10.0.2.2 dev mgmt0; rm -f /etc/resolv.conf; echo nameserver 10.0.2.3 >/etc/resolv.conf
 NET
+echo 1000 >/sys/kernel/mm/lru_gen/min_ttl_ms       # as the network module does
 sh /root/internet.sh
 export DEBIAN_FRONTEND=noninteractive
 systemctl mask suricata.service 2>/dev/null

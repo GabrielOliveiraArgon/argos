@@ -64,7 +64,7 @@ on isp 'ip addr add 9.9.9.9/32 dev lo; for a in 10.7.0.1 10.71.0.1 10.72.0.1 10.
   systemctl restart strongswan && swanctl --load-all >/dev/null'; ok $? "the other sides are up"
 
 VIPS="192.168.50.1/24,lan0 10.10.1.4/24,wan0 10.10.2.4/24,wan1"
-promote() { on "$1" "for v in $VIPS; do ip addr replace \${v%,*} dev \${v#*,}; arping -q -U -c1 -I \${v#*,} \${v%/*}; done; echo master >/run/role"; }
+promote() { on "$1" "for v in $VIPS; do ip addr replace \${v%,*} dev \${v#*,}; arping -q -U -c3 -I \${v#*,} \${v%/*}; done; echo master >/run/role"; }
 demote() { on "$1" "echo backup >/run/role; for v in $VIPS; do ip addr del \${v%,*} dev \${v#*,}; done"; }
 BIG='ping -q -c2 -i.2 -W1 -s 1000 -p 00'                 # one repeated byte: compresses well
 all_pass() { # NODE SECONDS: every tunnel carries traffic both ways

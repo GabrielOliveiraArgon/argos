@@ -4,6 +4,7 @@ systemd-networkd and pppd do the work, so the links come up at boot without the 
 Interfaces in mode "unmanaged" stay with Debian.
 """
 import asyncio
+import contextlib
 import hashlib
 import ipaddress
 import json
@@ -30,6 +31,7 @@ IFUPDOWN = Path("/etc/default/networking")
 WAIT_ONLINE = "systemd-networkd-wait-online.service"
 PREFIX = "05-argos-"                # sorts before netplan's 10-*, so ours wins
 SYS = Path("/sys/class/net")
+MIN_TTL = Path("/sys/kernel/mm/lru_gen/min_ttl_ms")
 PROTO = "240"                       # marks our static routes in the kernel
 # The gateway module owns rules and default routes: networkd must not clean them up.
 DROPIN_TEXT = "[Network]\nManageForeignRoutes=no\nManageForeignRoutingPolicyRules=no\n"
@@ -348,6 +350,10 @@ class Network:
         # A card answers only for its own addresses. Linux answers for all of them on any card: with a cable in the wrong
         # one, this firewall would take the virtual IP from the one that is working. Also in argos-firewall-load, for the boot.
         Path("/proc/sys/net/ipv4/conf/all/arp_ignore").write_text("1")
+        # With the memory full, Linux reads the same files from the disk over and over before it ends the program that took
+        # it: up to 53 s with no internet. Now it ends one as soon as what was used in the last second does not fit.
+        with contextlib.suppress(OSError):           # a kernel without it, or /sys closed in a container
+            MIN_TTL.write_text("1000")
         self._sessions({i.id for i in managed(cfg) if i.mode == "pppoe"}, changed)
         self._wait(cfg, node)
         self._routes(cfg)
