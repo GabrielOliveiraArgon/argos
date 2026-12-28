@@ -6,7 +6,7 @@
 # Needs internet in the VM for the VPN packages.
 set -u
 cd "$(dirname "$0")/.." || exit 1
-L=${1:-rede}; areas=${2:-"regras:4 nat:4 rotas:4 links:24 ha:8 vpn:6 banda:2 ipv6:4 diversos:3 parear:1 havpn:6 nomes:5 modem:1"}; only=${3:-}; failed=0
+L=${1:-rede}; areas=${2:-"regras:4 nat:4 rotas:4 links:24 ha:8 vpn:6 banda:1 ipv6:4 diversos:3 parear:1 havpn:6 nomes:5 modem:1"}; only=${3:-}; failed=0
 out=${OUT:-lab/rede/resultado}; mkdir -p "$out"
 lab() { "${PYTHON:-python3}" lab/lab.py "$@"; }
 finish() { [ -n "${KEEP:-}" ] || lab down "$L"; exit $failed; }

@@ -29,6 +29,7 @@ Os campos da configuração estão em `argos/model.py` (classe `Vpn`).
 
 - WireGuard com celular e filial, OpenVPN para pessoas, três servidores OpenVPN remotos (sem compressão, LZO e LZ4 enviado pelo servidor) e IPsec, todos com tráfego.
 - Troca planejada e queda de energia: tudo volta no outro firewall. WireGuard em cerca de 16 segundos, OpenVPN das pessoas em cerca de 10, o resto em menos de 1 depois disso.
+- Era defeito: na troca planejada, o firewall que saía às vezes chamava o celular pelo próprio IP, e o celular não chegava ao outro. Falhou em 7 de 12 trocas. Corrigido: 6 de 6 voltaram em cerca de 16 segundos.
 - Troca de link de internet, pessoa revogada, túnel derrubado que se refaz, nenhuma chave nos registros, AppArmor sem recusas.
 
 ## O que falta testar
