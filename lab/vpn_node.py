@@ -141,7 +141,9 @@ async def run(node):
         chain in {{ type filter hook prerouting priority mangle; {of("update")}
         }}
         chain out {{ type filter hook postrouting priority mangle; {of("drop")}
-        }} }}""")
+        }}
+        }}
+""")
     task = asyncio.create_task(m.run(ctx))
     while not task.done():
         gw = Path("/run/gw").read_text().strip() if Path("/run/gw").exists() else "g0"
