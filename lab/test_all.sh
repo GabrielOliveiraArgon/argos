@@ -205,7 +205,8 @@ if [ "$PART" = crowd ]; then                         # both providers crowded: s
     sleep 100; after=$(turns)
     [ "$before" = "$after" ]; ok $? "links lotados por 100 s: o comando não troca de firewall ($before; $after)"
     phase events caiu; phase role 1 master
-    for w in wan0 wan1; do isp "tc qdisc del dev $w root"; done; phase link 10.10.1; phase state
+    for w in wan0 wan1; do isp "tc qdisc del dev $w root"; done; phase link 10.10.      # by either link, the internet is back at once
+    phase link 10.10.1 330; phase state                  # a link that fell many times waits up to 5 minutes (HOLD_MAX_S)
     echo "== $FAILS falha(s)"; [ "$FAILS" = 0 ]; exit
 fi
 if [ "$PART" = ui ]; then                            # the panel in a browser of this computer, through the client

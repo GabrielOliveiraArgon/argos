@@ -396,7 +396,7 @@ Em todas, o motor real do ARGOS aplica a configuração e pacotes reais atravess
 | LK-026 | Principal volta com a opção ligada e uma regra que manda um computador pelo reserva (R16) | a conexão dele não cai | passou (falhava antes) | VM |
 | LK-027 | Regra manda pelo principal, ele cai, e depois volta com a conexão aberta no reserva | a conexão aberta no reserva não é partida ao meio | passou (falhava antes) | VM |
 | LK-028 | Principal volta e cai de novo dentro da carência | o tráfego não volta antes da hora | passou | VM |
-| LK-029 | Principal volta | só recebe tráfego depois de cerca de 20 s sem falha | passou | VM |
+| LK-029 | Principal volta | só recebe tráfego depois de cerca de 20 s sem falha; com quedas seguidas, a espera dobra até 5 minutos | passou | VM |
 | LK-030 | Link que cai duas vezes em 10 minutos | a segunda volta espera o dobro | passou | VM |
 | LK-031 | Serviço publicado nos dois links, principal fora (R11) | continua abrindo pelo reserva | passou | VM |
 | LK-032 | Serviço publicado nos dois links, reserva fora (R11) | continua abrindo pelo principal | passou | VM |

@@ -359,8 +359,8 @@ def phase_one_gateway(what, seconds):
     check(f"{what}: a internet abre", sum(not r[2] for r in rows) <= 3, rows)
 
 
-def phase_link(want):
-    check(f"sai pelo link {want}", until(40, lambda: (opens(OTHER) or opens(WEB)).startswith(want)), (opens(OTHER), opens(WEB)))
+def phase_link(want, wait=40):
+    check(f"sai pelo link {want}", until(int(wait), lambda: (opens(OTHER) or opens(WEB)).startswith(want)), (opens(OTHER), opens(WEB)))
 
 
 def phase_serve():
