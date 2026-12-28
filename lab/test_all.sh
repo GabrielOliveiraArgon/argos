@@ -123,7 +123,7 @@ lab ssh "$L" fw1 "systemd-run -q sh -c 'umask 077; bash /root/push/install.sh --
 [ "$PART" != solo ] && [ "$PART" != small ] && [ "$PART" != diag1 ] || fw() { lab ssh "$L" "fw$1" "$2"; }      # alone, it has the address the pair would share
 wait_install 1 >"$T/out" 2>&1; r=$?; ok $r "instala o firewall 1 com as respostas"; [ $r = 0 ] || { cat "$T/out"; exit 1; }
 echo "MEASURED instalação do firewall 1: $((SECONDS - start)) s"
-lab ssh "$L" fw1 'cat /proc/sys/net/ipv4/conf/all/arp_ignore /sys/kernel/mm/lru_gen/min_ttl_ms | xargs | grep -qx "1 1000"'; ok $? "cada placa responde só pelos seus endereços, e memória cheia não trava"
+[ "$(fw 1 'cat /proc/sys/net/ipv4/conf/all/arp_ignore')" = 1 ]; ok $? "cada placa responde só pelos seus endereços"
 if [ "$PART" = small ]; then phase small; echo "== $FAILS falha(s)"; [ "$FAILS" = 0 ]; exit; fi
 if [ "$PART" = diag1 ]; then                         # the self-diagnosis, one firewall: DIAG=... picks the phases
     for p in ${DIAG:-start changing truth causes network links fixes heals names cost absent insists}; do

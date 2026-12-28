@@ -88,7 +88,7 @@ Com o mesmo computador sobrecarregado por outros testes, a tela mais lenta levou
 | Atualização de um firewall só, energia cortada em 1, 8, 14 e 25 s, em duas rodadas | em 1 e 8 s volta a antiga, em 14 e 25 s a nova termina de entrar; sempre uma versão inteira, com internet, nomes e o painel dos dois firewalls |
 | Cabos trocados no principal, as seis trocas entre rede local, internet, reserva e SYNC | era defeito em uma: com rede local e SYNC trocados, o principal ainda respondia pelo IP virtual e até 34 de 40 conexões falhavam. Corrigido: 20 de 20 abrem nas seis, e tudo volta com os cabos no lugar |
 | SYNC ou reserva ligados no mesmo switch da rede local, ou os dois links no mesmo switch, nos dois firewalls | a rede continua, 20 de 20 |
-| Um programa de fora come toda a memória do firewall | era defeito: o Linux podia travar antes de encerrar um programa, até 53 s sem internet. Corrigido: três vezes seguidas, no máximo 1,4 s |
+| Um programa de fora come toda a memória do firewall | limite conhecido: o Linux pode demorar a encerrar o programa, e a internet para nesse tempo. Foram de 1 a 53 s; depois volta sozinha |
 | Um firewall só: cabos trocados e devolvidos, e placas no mesmo switch | com o cabo no lugar a rede volta sozinha; no mesmo switch ela não para |
 | Dupla: IP da rede local trocado e ainda não confirmado | era defeito: os dois firewalls respondiam pelo mesmo endereço, e cerca de 1 em cada 4 ou 5 conexões novas falhava. Corrigido; a mesma prova passou |
 

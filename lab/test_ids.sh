@@ -135,7 +135,6 @@ NET
 cat >/root/internet.sh <<'NET'
 ip route replace default via 10.0.2.2 dev mgmt0; rm -f /etc/resolv.conf; echo nameserver 10.0.2.3 >/etc/resolv.conf
 NET
-echo 1000 >/sys/kernel/mm/lru_gen/min_ttl_ms       # as the network module does
 sh /root/internet.sh
 export DEBIAN_FRONTEND=noninteractive
 systemctl mask suricata.service 2>/dev/null
@@ -300,7 +299,7 @@ within 10 "and blocks" cant ARGOS-ATTACK
 
 echo "== out of memory"
 pid=$(on fw1 "systemctl show -P MainPID lab-argos"); probe
-on fw1 "dmesg -C; systemd-run -q --unit=hog -p RuntimeMaxSec=15 python3 /root/hog.py"      # it ends by itself: without memory ssh may not get in to stop it
+on fw1 "dmesg -C; systemd-run -q --unit=hog -p RuntimeMaxSec=60 python3 /root/hog.py"      # it ends by itself: without memory ssh may not get in to stop it
 oom() { on fw1 "dmesg | grep -q 'Out of memory: Killed'"; }
 within 90 "memory ran out" oom
 hog_over() { on fw1 "! systemctl is-active -q hog"; }
@@ -308,7 +307,9 @@ within 90 "the program that eats the memory is gone" hog_over
 r=$(on fw1 "dmesg | grep 'Out of memory: Killed'"); echo "MEASURED killed, in order: $(sed 's/, UID.*//' <<<"$r" | tr '\n' ';')"
 grep -m1 . <<<"$r" | grep -qi suricata; ok $? "Suricata was the first to go" "$r"
 now=$(on fw1 "systemctl show -P MainPID lab-argos"); [ "$now" = "$pid" ]; ok $? "the ARGOS service was not touched" "$pid, now $now"
-gap 5 "out of memory"
+# Linux may read the same files over and over before it kills anyone: 1 to 53 s measured. lru_gen/min_ttl_ms ends that, but with
+# 1 GB it kills ARGOS itself while a big list is being loaded, so it stays off.
+gap 75 "out of memory"
 within 60 "protection is back" ids_is fw1 on
 
 echo "== speed, one CPU, one connection"
