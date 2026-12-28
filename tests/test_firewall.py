@@ -357,7 +357,7 @@ def test_wireguard_never_answers_from_an_address_other_than_the_virtual_one():
     vpn = {"wireguard": [{"id": "casa", "private_key": "A" * 43 + "=", "address": "10.99.0.1/24"}]}
     c = chains(ha=ha, vpn=vpn, packages=["wireguard"])
     [called], [cut] = lines(c["mark_in"], "@wg_called"), lines(c["mark_pin"], "@wg_called")
-    assert "ip daddr 198.51.100.4 udp dport { 51820 }" in called and "ip saddr != 198.51.100.4" in cut and cut.endswith("drop")
+    assert "ip daddr 198.51.100.4 udp dport { 51820 }" in called and "ip saddr != { 198.51.100.4 }" in cut and cut.endswith("drop")
     assert "wg_called" not in chains(vpn=vpn, packages=["wireguard"])["text"] + chains(ha=ha, vpn=vpn)["text"]
 
 

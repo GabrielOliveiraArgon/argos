@@ -617,8 +617,8 @@ class _Ruleset:
                     f"iifname != {_names(self.wan)} ct mark & 0xf00fff != 0 meta mark set ct mark & 0xf00fff"]
         shared = self.wireguard_shared()
         if shared:
-            self._declare("set wg_called { type ifname . ipv4_addr . inet_service; size 65535; flags dynamic,timeout; timeout 10s; }")
-        return out + [f"iifname {d} ip daddr {vip} udp dport {_set(ports)} update @wg_called {{ iifname . ip saddr . udp sport }}"
+            self._declare("set wg_called { type ipv4_addr . inet_service; size 65535; flags dynamic,timeout; timeout 3s; }")
+        return out + [f"iifname {d} ip daddr {vip} udp dport {_set(ports)} update @wg_called {{ ip saddr . udp sport }}"
                       for d, vip, ports in shared]
 
     def wireguard_shared(self) -> List[Any]:
@@ -630,14 +630,15 @@ class _Ruleset:
     def mark_pin(self) -> List[str]:
         """A routed connection stays on the link it left by, even after the default route changes. Also when a rule had asked
         for another link that is down: the mark of that one would take the connection there, with this one's address."""
+        shared = self.wireguard_shared()
         return [f'oifname {d} ct state new ct mark & 0xfff != {m:#x} fib saddr type != local '
                 f'ct mark set ct mark & 0xfffff000 | {0x2000000 | m:#x}'
                 for d, m in self._link_marks()] + [
             # In a planned switch the virtual IP leaves before the tunnel does. Whoever got an answer from this firewall's own
-            # address in between would keep calling it, and never reach the one that took over.
-            f"oifname {d} ip saddr != {vip} fib saddr type local udp sport {_set(ports)} "
-            "oifname . ip daddr . udp dport @wg_called drop"
-            for d, vip, ports in self.wireguard_shared()] + ["jump stamp"]
+            # address in between would keep calling it, and never reach the one that took over. Such an answer leaves by the
+            # default route, whichever link was called. Three seconds, so that a site can still move to another link.
+            f"oifname {_names(self.wan)} ip saddr != {_set(vip for _, vip, _ in shared)} fib saddr type local "
+            f"udp sport {_set(shared[0][2])} ip daddr . udp dport @wg_called drop"] * bool(shared) + ["jump stamp"]
 
     def route_by_rule(self) -> List[str]:
         """Repeats the forward rules before routing, up to the last one that picks a gateway."""
