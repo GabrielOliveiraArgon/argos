@@ -77,10 +77,21 @@ def test_ulogd_trouble_is_a_warning_not_an_error(tmp_path, monkeypatch):
     monkeypatch.setattr(logs, "UNIT", "argos-does-not-exist.service")
     m = logs.Logs()
     calls = []
-    monkeypatch.setattr(logs.subprocess, "run", lambda a, **k: calls.append(a) or (_ for _ in ()).throw(
-        logs.subprocess.CalledProcessError(5, a)))
+    done, up = logs.subprocess.CompletedProcess, []
+
+    def run(a, **k):
+        calls.append(a)
+        if a[1] == "is-active":
+            return done(a, 0 if up else 3)
+        raise logs.subprocess.CalledProcessError(5, a)
+    monkeypatch.setattr(logs.subprocess, "run", run)
     m.apply(Config(), "a", [])
     assert calls[0][:2] == ["systemctl", "start"] and "argos-ulogd" in m.status()["warnings"][0]
+    up.append(True)                                  # somebody repairs it by hand: nothing is applied, and the notice goes
+    assert m.status()["warnings"] == []
+    calls.clear()
+    m.apply(Config(), "a", [])
+    calls[1:] = []
     monkeypatch.setattr(logs.subprocess, "run", lambda a, **k: calls.append(a))
     m.apply(Config(), "a", [str(logs.CONF)])
     assert calls[1][1] == "restart" and m.status()["warnings"] == []

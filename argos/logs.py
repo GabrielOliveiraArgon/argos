@@ -227,6 +227,8 @@ class Logs:
 
     def status(self) -> Dict[str, Any]:
         r = self._reader
+        if self._warnings and subprocess.run(["systemctl", "is-active", "-q", UNIT], timeout=10).returncode == 0:
+            self._warnings = []                       # somebody started it by hand
         return {"fw_lines": r.lines if r else 0, "fw_lost": r.lost if r else 0, "warnings": self._warnings}
 
     def router(self, engine, ctx: Context):
